@@ -8,44 +8,11 @@ Three agents rotate: **Claude Code**, **Grok CLI** and **Antigravity CLI**. The 
 
 One task moves through nine stations and five states. This is the single-task workflow of aaf, with the engine's work done by the author and the engine's fences replaced by rules the author keeps.
 
-```mermaid
-flowchart LR
-    S0["<b>0 · Spec</b><br/>work · scope · AC-1..N<br/>priority · kind · base"]
-    S1["<b>1 · Challenged plan</b><br/>contract · tier S/M/L<br/>self-check · 2 challengers"]
-    S2["<b>2 · Worktree</b><br/>one task · one branch"]
-    S3["<b>3 · Write</b><br/>RED → GREEN tests<br/>root-cause fix"]
-    S4{"<b>4 · Gate</b><br/>10 steps<br/>real commands"}
-    S5{"<b>5 · Dual review</b><br/>2 blind reviewers<br/>7 gold standards"}
-    S6["<b>6 · PR</b><br/>trial merge · CI"]
-    S7["<b>7 · Handover</b><br/>DONE / NOT DONE<br/>repo memory"]
-    S8(["<b>8 · Done</b><br/>on base · cleaned up"])
-    U["<b>Unblock ladder</b><br/>T1 classify → T2 fix<br/>→ T3 fresh context<br/>→ T4 split → T5 vote"]
-    X(["<b>Blocked</b><br/>needs_human"])
+<p align="center">
+  <a href="docs/images/task-workflow.png"><img src="docs/images/task-workflow.png" alt="AutoAgentSkill single-task execution workflow: the six-stage pipeline, who does what among the three agents, the ten steps inside the gate, and the unblock ladder T1 to T5" width="100%"></a>
+</p>
 
-    S0 --> S1 --> S2 --> S3 --> S4
-    S4 -->|CLEAR| S5
-    S5 -->|PASS on this diff| S6 --> S7 --> S8
-    S5 -->|"REWORK (max 3)"| S3
-    S4 -->|"BLOCKED / UNVERIFIED"| U
-    S6 -->|"red CI · PR feedback · conflict"| U
-    U -->|"fixed: new commit, gate again"| S3
-    U -->|"re-plan · narrowed once"| S1
-    U -->|T5 stop| X
-    X -.->|"user unblocks"| S0
-
-    classDef ready fill:#dbeafe,stroke:#1d4ed8,color:#0b1f44
-    classDef running fill:#cffafe,stroke:#0e7490,color:#083344
-    classDef gating fill:#fef3c7,stroke:#d97706,color:#451a03
-    classDef review fill:#f3e8ff,stroke:#7e22ce,color:#3b0764
-    classDef done fill:#bbf7d0,stroke:#166534,color:#052e16
-    classDef stop fill:#fee2e2,stroke:#b91c1c,color:#450a0a
-    class S0,S1 ready
-    class S2,S3 running
-    class S4,S5,U gating
-    class S6,S7 review
-    class S8 done
-    class X stop
-```
+Click the diagram for the full-size image (a vector copy is at [`docs/images/task-workflow.svg`](docs/images/task-workflow.svg)). The six stages group the nine stations: Spec is station 0, Plan Debate is 1, Implementer is 2–3, Quality Gate is 4, Dual Review is 5, Landing is 6–8.
 
 States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → `review` (6–7) → `done`. Every new commit sends the task back to the gate, and a review `PASS` is bound to the fingerprint of exactly one diff.
 
