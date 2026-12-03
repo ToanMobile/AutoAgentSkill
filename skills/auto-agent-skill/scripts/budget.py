@@ -11,7 +11,8 @@ carries the user's words (any `unblocked:` line except the resume forms
 Unblock steps: every `unblock[T2]`, `unblock[T3]` and `unblock[T4]` line,
 written `unblock[T<n>] <class> digest=<digest>: …`. A line of class `infra`
 or `quota` is not counted; class `flaky_test` counts once per digest; a line
-whose class cannot be read is counted.
+whose class cannot be read is counted. Every such line is counted however its
+class and digest are written: the parse never drops a step.
 
 Active minutes: the sum of the session intervals, each from a
 `session: start` line to its `session: end` line. A session with no end line
@@ -44,7 +45,9 @@ MINUTES = 180
 TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 LINE = re.compile(rf"^\s*(?:[-*]\s+)?({TIME})\s+(.*)$")
 RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)
-STEP = re.compile(r"^unblock\[T(\d)\]\s*([a-z_]+)?\s*(?:digest=(\S+?))?\s*:")
+STEP = re.compile(r"^unblock\[T(\d)\]")
+CLASS = re.compile(r"^\]\s*([A-Za-z][A-Za-z_-]*)(?=\s|:|$)")
+DIGEST = re.compile(r"\bdigest=(.*?)(?::\s|:$|$)")
 
 
 class BadInput(Exception):
@@ -100,11 +103,14 @@ def compute(lines, subtasks, now):
         m = STEP.match(text)
         if not m or m.group(1) not in ("2", "3", "4"):
             continue
-        cls, digest = m.group(2), m.group(3)
+        head = text[m.end() - 1:]
+        c, d = CLASS.match(head), DIGEST.search(head)
+        cls = c.group(1).lower().replace("-", "_") if c and not c.group(1).startswith("digest") else None
+        digest = d.group(1).strip() if d else None
         if cls in ("infra", "quota"):
             out.append(f"step not counted ({cls}): {text[:100]}")
             continue
-        if cls == "flaky_test":
+        if cls == "flaky_test" and digest:
             if digest in flaky:
                 out.append(f"step not counted (flaky_test digest counted once): {text[:100]}")
                 continue

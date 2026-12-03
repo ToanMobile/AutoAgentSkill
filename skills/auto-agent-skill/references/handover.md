@@ -23,9 +23,9 @@ First compute the fingerprint of the diff you are reporting and save what the fo
 
 ```sh
 python3 "$SKILL/scripts/diff_fingerprint.py" <base sha>     # prints: <sha256> <number of paths>
-python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --out "$EV/ci-checks.json" --err "$EV/ci-checks.err" -- \
+python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --touch "$LOCK" --out "$EV/ci-checks.json" --err "$EV/ci-checks.err" -- \
   gh pr checks <number> --json name,state,workflow,link      # exit 8: checks pending; exit 1 with no output: no checks
-python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --out "$EV/pr-view.json" --err "$EV/pr-view.err" -- \
+python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --touch "$LOCK" --out "$EV/pr-view.json" --err "$EV/pr-view.err" -- \
   gh pr view <number> --json state,headRefOid,reviews,mergeable
 python3 "$SKILL/scripts/done_check.py" --journal "$ROOT/.aas/tasks/<slug>.md" --merged "$EV/review-merged.json" \
   --receipt "$G/receipt.txt" --ev "$EV" --head <head sha> --fingerprint <sha256> \
@@ -59,9 +59,9 @@ Each of the following adds one item. The ones marked *(you)* are not visible in 
 - that merged result is not bound to the **current diff fingerprint**: the newest `review:` line of either reviewer carries a different `diff=` value from the one computed above;
 - **the score of the merged result** (`review.md` §10): effective under 95, a standard under 90, or a score missing;
 - fewer than 2 review seats, or both seats from the same provider (a review with one independent reviewer has one seat and is listed by its own item above);
-- a big `decision:` line: no `vote_self:` line, or a `vote_self:` line written after a `call:` of its vote round or after the `decision:` line (a re-vote has its own `vote_self:` line before its calls); no vote file of yours for the deciding round; fewer than two other agents' vote files, unless one is missing for a recorded reason (a `reviewer_down:` line or a failed vote call, the two-voter rule of `SKILL.md`); or another option for you than the newest `vote_self:` line;
+- a big `decision:` line: no `vote_self:` line, or a `vote_self:` line written after a `call:` of its vote round or after the `decision:` line (a re-vote has its own `vote_self:` line before its calls); no vote file of yours for the deciding round; fewer than two other agents' votes — a vote file, or a vote on `Q<n>` in the `decisions` of a challenger's plan answer whose `plan-check-w<k>-r<n>-<agent>.json` is well formed, matches the answer's sha256 and has its `call:` line after your `vote_self:` — unless one is missing for a recorded reason (a `reviewer_down:` line or a failed vote call, the two-voter rule of `SKILL.md`); or another option for you than the newest `vote_self:` line;
 - a `review:` line has no answer file in the evidence directory, the file does not match its recorded sha256, the image-only answer file the merged result names for that reviewer is missing or does not match its sha256, or it has no `check_review.py` output beside it: such a line does not count (`SKILL.md`, "States and the journal");
-- an active risk area that requires a run has no evidence file `prod-<AREA>-<n>.log` (`production.md` §2, `gate.md` step 10). The script reads the active areas from the receipt's `risk areas:` line and the areas that always require a run from `production.md` §2; an area whose run depends on what the diff does (`DATA`, `API`, `PERF`, `RELY`, `OBS`) is yours to add *(you)* when its condition holds. **Prose never excuses missing evidence**: section 5 of the report may explain it, and the item stays. When the run is impossible on this machine, the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log`, the journal carries `needs_human: run <what> for <AREA>` (for a missing audit tool: `needs_human: run a dependency audit for <manifest>`), the report is `NOT DONE` and the task is never auto-merged, until a `prod-<AREA>-<n>.log` exists;
+- an active risk area that requires a run has no evidence file `prod-<AREA>-<n>.log` (`production.md` §2, `gate.md` step 10). The script reads the active areas from the receipt's `risk areas:` line and the areas that always require a run from `production.md` §2; an area whose run depends on what the diff does (`DATA`, `API`, `PERF`, `RELY`, `OBS`, `PRIV`, `ROLLOUT`) is yours to add *(you)* when its condition holds. **Prose never excuses missing evidence**: section 5 of the report may explain it, and the item stays. When the run is impossible on this machine, the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log`, the journal carries `needs_human: run <what> for <AREA>` (for a missing audit tool: `needs_human: run a dependency audit for <manifest>`), the report is `NOT DONE` and the task is never auto-merged, until a `prod-<AREA>-<n>.log` exists;
 - the `PERF` area is active and `$EV/pr-body.md` has no line `load test: <what> — <where>` in section 5, naming the production-like load test still to run (`production.md` §5);
 - a hard-tier locked file whose review ended as `PASS` only after adjudication, with a stand-in seated, or as `PASS (one independent reviewer)` (`review.md` §1), until `needs_human: approve the locked-file diff <paths> on the PR` is approved; a human-only locked file, until `needs_human: approve the diff of <file> on the PR` is approved;
 - a receipt line `SEC-001 confirmed by a human: …` whose id is not a closed `confirm SEC-001 false positive at <path>:<line>` line. Before the human confirms, the gate stays `BLOCKED`, no PR is opened, and that `needs_human:` line is open;
@@ -101,7 +101,7 @@ gate: CLEAR (<scoped|full>) | BLOCKED: <reason> | UNVERIFIED: <reason> | NOT RUN
    memory to reinforce at station 8: <kind>:<key>, … | none
    pre-existing secrets redacted in the DIFF block: <path>:<line>, … — rotating them is human work | none
    sent to: <the providers that received the request, the plan and the diff>
-   config: land=<…> standin=<…> oracle_compile_red=<…> prod=<…> report_lang=<…> providers=<…> evidence=<…> continuous_deploy=<yes|no>
+   config: land=<…> standin=<…> oracle_compile_red=<…> prod=<…> report_lang=<…> providers=<…> evidence=<…> worktree_copy_files=<…> android_target_sdk_floor=<…> continuous_deploy=<yes|no>
 5. Open gaps / not verified
    <the missing list; unresolved store items; the gate's reasons; P2 findings not fixed; steps skipped>
    <work to verify in a production-like environment (production.md §5); UI states that could not be captured; items not measured>
@@ -162,6 +162,8 @@ Evidence: <path of the evidence directory> · bundle: posted to PR #<n> (<k> com
 - `Ready to merge — area <name>: a human clicks merge` (`production.md` §4; for the lines of that list that are not an area, name the line, for example `irreversible decision Q2` or `base deploys continuously`);
 - `Ready to merge — no independent CI: a human clicks merge` (`land: merge`, but no CI check is shown to run the test suite on the PR head);
 - `Ready to merge — install ran package scripts: a human clicks merge` (a human ran the install with package scripts, `SKILL.md` station 2; the report is `NOT DONE` until that `needs_human:` line is closed);
+- `Ready to merge — no full-mode CLEAR receipt: a human clicks merge` (`land: merge`, but no full-mode gate is `CLEAR` on the PR head or its trial merge);
+- `Ready to merge — tier S: a human clicks merge`;
 - `Ready to merge — tier XS: a human clicks merge`;
 - `Needs fixing: <the missing list>`;
 - `Needs a human: <the first item of section 7>`.
@@ -192,7 +194,7 @@ The template above is the English form. Under `report_lang: vi` (or `auto` with 
 |---|---|---|
 | `DONE` / `NOT DONE` (line 1) | `DONE — XONG` / `NOT DONE — CHƯA XONG` | The token before the dash |
 | Line 3 labels `gate:`, `CI:`, `images:`, `next step:` | `gate:`, `CI:`, `ảnh:`, `bước tiếp:` | `CLEAR`, `BLOCKED`, `UNVERIFIED`, `NOT RUN`, `scoped`, `full`, `green`, `red`, `running`, `none`, `MISSING` |
-| Next step `Handed over (done)` · `Ready to merge` · `Ready to merge — area <name>: a human clicks merge` · `Ready to merge — no independent CI: a human clicks merge` · `Ready to merge — install ran package scripts: a human clicks merge` · `Ready to merge — tier XS: a human clicks merge` · `Needs fixing: …` · `Needs a human: …` | `Đã bàn giao (done)` · `Sẵn sàng merge` · `Sẵn sàng merge — vùng <name>: người bấm merge` · `Sẵn sàng merge — chưa có CI độc lập: người bấm merge` · `Sẵn sàng merge — lệnh cài đã chạy script của gói: người bấm merge` · `Sẵn sàng merge — tier XS: người bấm merge` · `Cần sửa: …` · `Cần người: …` | Area names, item IDs |
+| Next step `Handed over (done)` · `Ready to merge` · `Ready to merge — area <name>: a human clicks merge` · `Ready to merge — no independent CI: a human clicks merge` · `Ready to merge — install ran package scripts: a human clicks merge` · `Ready to merge — no full-mode CLEAR receipt: a human clicks merge` · `Ready to merge — tier S: a human clicks merge` · `Ready to merge — tier XS: a human clicks merge` · `Needs fixing: …` · `Needs a human: …` | `Đã bàn giao (done)` · `Sẵn sàng merge` · `Sẵn sàng merge — vùng <name>: người bấm merge` · `Sẵn sàng merge — chưa có CI độc lập: người bấm merge` · `Sẵn sàng merge — lệnh cài đã chạy script của gói: người bấm merge` · `Sẵn sàng merge — chưa có receipt full-mode CLEAR: người bấm merge` · `Sẵn sàng merge — tier S: người bấm merge` · `Sẵn sàng merge — tier XS: người bấm merge` · `Cần sửa: …` · `Cần người: …` | Area names, item IDs |
 | Section 4 lines `sent to:` · `config:` | `đã gửi cho:` · `config:` | Provider names, every `key=value` pair |
 | 1. What was done | 1. Đã làm gì | `root_cause:` |
 | 2. Old bugs kept out | 2. Chặn lỗi cũ | `PASS`, `TIMEOUT`, `FAIL` |
@@ -232,7 +234,7 @@ Words in a PR title or body are not evidence that a change is on the base; only 
 
 The receipt and the review can only be checked by someone who can read them, and a proof image only by someone who can see it. So the evidence leaves the machine as files on an evidence branch, announced on the PR by **one** summary comment; where no branch can be pushed, the pieces themselves are posted as PR comments.
 
-**1. The pieces.** Pieces 1 to 8 are ready after the PR is opened (station 6), piece 9 at the close of station 7, because `done-check.json` needs the CI state and does not exist before ("Closing station 7, and station 8", step 3), and piece 10 at station 8. A tier XS task has pieces 1 and 2 only. In this order:
+**1. The pieces.** Pieces 1 to 8 are ready after the PR is opened (station 6), piece 9 at the close of station 7, because `done-check.json` needs the CI state and does not exist before ("Closing station 7, and station 8", step 3), and piece 10 at station 8. A tier XS task has pieces 1, 2 and 9 only. In this order:
 
 | # | Piece | Source | Size rule |
 |---|---|---|---|
@@ -258,13 +260,13 @@ The receipt and the review can only be checked by someone who can read them, and
                 "P0": 0, "P1": 0, "P2": 1, "scores": {"G1": 98, "G2": 100, "G3": 92, "G4": 95, "G5": 100, "G6": 96, "G7": 95}, "llm_avg": 96,
                 "answer_file": "review-w1-r2-grok.out", "answer_sha256": "<sha>",
                 "images_answer_file": null, "images_answer_sha256": null,
-                "check_file": "review-w1-r2-grok.check.json", "run_cmdline": "<the command line run_logged.py saved>"}],
+                "check_file": "review-w1-r2-grok.check.json", "run_cmdline": ["<argument>", "…"]}],
  "adjudication_files": [], "rework_findings": [],
  "ui_images_viewed_by": "<agent> | not applicable | none", "stand_in": false,
  "one_independent": null, "reversible_no": [], "needs_human": [], "adjudicate": [], "caller_coverage": {"Grok": "own"}}
 ```
 
-The top-level `scores` and `effective` are the score of the merged result (`review.md` §10): empty until the result is a `PASS`. `one_independent` is `null`, or the reason given to `--one-independent`. `reversible_no` names each big decision a reviewer says cannot be undone; `needs_human` lists what the review leaves to a human, each entry written as a `needs_human:` journal line that begins with the entry's text up to its first ` — ` ("When `DONE` may be written"). `adjudicate` is described in `review.md` §10; `caller_coverage` gives per reviewer `own`, `none` or `author_search` (whose search the caller coverage rests on); `run_cmdline` is the command line `run_logged.py` saved for that reviewer's call. `images_answer_file` and `images_answer_sha256` are `null`, or the name and sha256 of that reviewer's image-only answer. A prior finding that was `UPHELD` is counted in that reviewer's `P0` or `P1`.
+The top-level `scores` and `effective` are the score of the merged result (`review.md` §10): empty until the result is a `PASS`. `one_independent` is `null`, or the reason given to `--one-independent`. `reversible_no` names each big decision a reviewer says cannot be undone; `needs_human` lists what the review leaves to a human, each entry written as a `needs_human:` journal line that begins with the entry's text up to its first ` — ` ("When `DONE` may be written"). `adjudicate` is described in `review.md` §10; `caller_coverage` gives per reviewer `own`, `none` or `author_search` (whose search the caller coverage rests on); `run_cmdline` is the list of arguments `run_logged.py` saved for that reviewer's call. `images_answer_file` and `images_answer_sha256` are `null`, or the name and sha256 of that reviewer's image-only answer. A prior finding that was `UPHELD` is counted in that reviewer's `P0` or `P1`.
 
 Pieces 1 and 2 are never truncated: one that is longer than the forge accepts in a single comment is split over consecutive comments marked `part 1/2`, `part 2/2`. Pieces 3 to 8 are cut at 60 KB with `...(truncated)` (piece 8: each answer file on its own); the full files stay in `$EV`. Piece 9 is posted whole, split the same way as pieces 1 and 2 when it is too long for one comment.
 
@@ -319,7 +321,7 @@ In this order:
 2. Write repo memory as **pending** lines when the gate is `CLEAR` and the review is `PASS` ("Repo memory", Write).
 3. Write the report, save it as `$EV/report.md`, and print it to the user in full. Bring the PR body in line with it. Add piece 9 of the evidence bundle: push it and post the summary comment, or post the piece ("Evidence bundle").
 4. Write the journal line `handover: <DONE|NOT DONE> head=<sha> diff=<fingerprint> report=<path>`. This is the task's terminal marker: a later session reads it to tell a finished task from an interrupted one (`SKILL.md`, "Resuming an unfinished task"). A task that stopped before it had a branch writes `head=none diff=none`.
-5. **Merge, only under `land: merge`.** Merge only when `merge_blockers` in `done-check.json` is empty, and the conditions the files cannot show hold as well: the base has not moved since the gate (otherwise the receipt must be the full-mode `CLEAR` receipt of a trial merge, `gate.md`, "Before entering base"), and no conditional line of `production.md` §4 applies (`DATA` with a migration on real data, `SEC` that changes authentication or authorisation, `PRIV` with a new category of personal data, `API` with a breaking change, `ROLLOUT` without a default-off flag). Then merge the PR and do station 8 below. In every other case nothing is merged: the task stops at the open PR and the next-step value of line 3 says why. Station 6 never merges.
+5. **Merge, only under `land: merge`.** A merge needs a full-mode `CLEAR` receipt on the PR head (or its trial merge): when the receipt is scoped, run a full-mode gate (`gate.md`) and `done_check.py` again with its receipt. Merge only when `merge_blockers` in `done-check.json` is empty, and the conditions the files cannot show hold as well: the base has not moved since the gate (otherwise the receipt must be the full-mode `CLEAR` receipt of a trial merge, `gate.md`, "Before entering base"), and no conditional line of `production.md` §4 applies (`DATA` with a migration on real data, `SEC` that changes authentication or authorisation, `PRIV` with a new category of personal data, `API` with a breaking change, `ROLLOUT` without a default-off flag). Then merge the PR and do station 8 below. In every other case nothing is merged: the task stops at the open PR and the next-step value of line 3 says why. Station 6 never merges.
 6. Write `session: end <agent> <model>` and release the task lock: `python3 -B "$SKILL/scripts/lock.py" release "$LOCK"`.
 
 A `handover:` line is valid only for its `head`. A later commit makes it stale: gate, review and report again, and write a new `handover:` line.

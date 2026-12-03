@@ -92,6 +92,14 @@ Every reviewer's answer file, and its image-only answer file when the merged
 result names one, must be in the evidence directory with exactly the bytes
 whose sha256 the merged result recorded.
 
+Votes on a big decision Q<n>: a `vote-Q<n>-…` file (not `-discarded`), or a
+counted vote on Q<n> in a `plan-check-w*-r*-<agent>.json` that check_plan.py
+wrote (not a stand-in, verdict CONVERGED, REVISE or NEEDS_DECISION) whose
+answer file is in the evidence directory with its `answer_sha256`. Such an
+in-round vote counts when the first `call:` line naming the answer file comes
+after the newest `vote_self: Q<n>` line and before the decision; before the
+first `vote_self:` line it is an item.
+
 Prints one JSON object: `report` (DONE or NOT DONE), `missing`,
 `merge_blockers`, every needs_human line with its id, and what was read.
 Save it as `$EV/done-check.json`.
@@ -577,6 +585,22 @@ def build(args):
         found = VOTE_FILE.match(os.path.basename(path))
         if found and found.group(4) != "-discarded":
             files.setdefault((found.group(1), int(found.group(2))), set()).add(found.group(3).lower())
+    in_round = {}
+    for path in sorted(glob.glob(os.path.join(args.ev, "plan-check-w*-r*-*.json"))):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                check = json.load(handle)
+            answer = os.path.join(args.ev, os.path.basename(str(check.get("answer_file") or "")))
+            if (check.get("tool") != "check_plan.py check" or check.get("stand_in") is not False
+                    or check.get("verdict") not in ("CONVERGED", "REVISE", "NEEDS_DECISION")
+                    or not os.path.isfile(answer) or sha256(answer) != check.get("answer_sha256")):
+                continue
+            for vote in check.get("votes") or []:
+                if isinstance(vote, dict) and vote.get("counts") is True and isinstance(check.get("agent"), str):
+                    in_round.setdefault(str(vote.get("question")), []).append(
+                        (check["agent"].lower(), os.path.basename(answer)))
+        except (OSError, ValueError, AttributeError):
+            continue
     decided = set()
     for at, (prefix, text) in enumerate(journal):
         if prefix != "decision":
@@ -609,6 +633,12 @@ def build(args):
             missing.append(f"big decision {name}: the author's option on the decision: line differs from vote_self:")
         voters = files.get((name, len(own)), set())
         others = voters - {author.lower()}
+        for agent, answer in in_round.get(name, []):
+            calls = [j for j, (p, t) in enumerate(journal) if p == "call" and answer in t]
+            if calls and calls[0] < own[0][0]:
+                missing.append(f"big decision {name}: the in-round vote of {agent} was called before its vote_self: line")
+            elif calls and own[-1][0] < calls[0] < at and agent != author.lower():
+                others.add(agent)
         if author.lower() not in voters:
             missing.append(f"big decision {name} has no vote file of {author} for vote round {len(own)}")
         if len(others) == 1:

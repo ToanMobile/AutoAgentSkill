@@ -284,7 +284,7 @@ One challenge **wave** has at most **5 rounds**, including the extra rounds that
 
 ## 8. After convergence
 
-Save the converged contract to `$ROOT/.aas/tasks/<slug>.plan.md`, write `plan_approved: <summary> [sha256=<hash of that file>]`, then go on to station 2. Wait for nobody's approval. Its JSON block, without `dispositions` and `open_questions`, must be exactly the contract the converged round checked (`contract_sha256` of the `merge` output); for tier XS or S, the contract of a `PASS` self-check.
+Save the converged contract to `$ROOT/.aas/tasks/<slug>.plan.md`, write `plan_approved: <summary> sha256=<hash of that file>` (the hash is required), then go on to station 2. Wait for nobody's approval. Its JSON block, without `dispositions` and `open_questions`, must be exactly the contract the converged round checked (`contract_sha256` of the `merge` output); for tier XS or S, the contract of a `PASS` self-check.
 
 From here the plan file is not edited; changing the plan means opening a new challenge wave (§7), and code written under the old plan is re-gated and re-reviewed against the new one. Station 5 and every rework read the plan from this file and check the hash before using it. At the gate `ORACLE.json` is written from it (`gate.md` step 8):
 
@@ -293,7 +293,7 @@ python3 "$SKILL/scripts/check_plan.py" oracle-spec "$ROOT/.aas/tasks/<slug>.plan
   [--timeout <seconds>] [--setup "<install command>"] > "$G/ORACLE.json"
 ```
 
-It refuses (exit 2, nothing written) when the file's sha256 is not the one on the newest `plan_approved:` line, when a newer `spec:` line or `state: … → ready` line voided that approval, when no `plan-round-w*-r*.json` in `$EV` says `CONVERGED` for this contract with its `plan_round:` line in the journal, on a second `red_signal_amended:` line for one test or one whose old value is not the plan's, and on a guard test with no `guard_pinned:` line.
+It refuses (exit 2, nothing written) when the file's sha256 is not the one on the newest `plan_approved:` line, when a newer `spec:` or `narrowed:` line or a re-plan `state: … → ready` line voided that approval (a `blocked → ready` resume after quota, infra, T3 or an unblock keeps it, unless its reason names a spec change, re-plan, `SPEC-DRIFT`, narrowing or steer), when no `plan-round-w*-r*.json` in `$EV` says `CONVERGED` for this contract with its `plan_round:` line in the journal (tier XS or S: a `PASS` self-check of this contract), on a second `red_signal_amended:` line for one test or one whose old value is not the plan's, and on a guard test with no `guard_pinned:` line.
 
 The code author (you) and the later reviewers receive the contract without `dispositions` and `open_questions`.
 

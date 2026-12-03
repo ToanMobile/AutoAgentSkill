@@ -25,12 +25,15 @@ networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
 IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
 purpose string under 10 characters. Unresolved: a value behind a variable.
 
-The targetSdk floor is the key `android_target_sdk_floor: <n>` of
-<repo>/.aas/config when set, else the default below (store.md §2 says how it
+The targetSdk floor is the key `android_target_sdk_floor: <n>` of the main
+checkout's .aas/config (found through `git rev-parse --git-common-dir`, so a
+task worktree reads the same file) when set, else the default below (store.md §2 says how it
 moves). The line `floor: …` names the source.
 
---scoped-base: a critical finding on a line that `git diff <sha> HEAD` does
-not add is lowered to warn and marked [pre-existing].
+--scoped-base: a critical finding on a tracked line that `git diff <sha> HEAD`
+does not add is lowered to warn and marked [pre-existing]. A --merged-manifest
+finding is never lowered, unless it is the same code and text as a tracked
+finding lowered in the same run.
 --set-aside: an IOS-002 candidate that is not the API of the table (your own
 `creationDate` property); printed as `IOS-002 set-aside <path>:<line> — <reason>`
 and not counted. Only IOS-002 candidates can be set aside.
@@ -82,7 +85,9 @@ def line_of(text, pos):
 
 
 def floor_of(repo):
-    path = os.path.join(repo, ".aas", "config")
+    """The key of the main checkout's .aas/config: a task worktree has no .aas/ of its own."""
+    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    path = os.path.join(os.path.dirname(os.path.normpath(common)), ".aas", "config")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             vals = re.findall(r"(?m)^\s*android_target_sdk_floor\s*:\s*(.*?)\s*$", f.read())
@@ -120,8 +125,9 @@ def manifest_rules(path, text, add):
         end = text.find("</%s>" % m.group(1), m.end())
         body = text[m.end():end if end >= 0 else len(text)]
         if "<intent-filter" in body:
-            add("AND-002", "critical", path, line_of(text, m.start()), "<%s> with an intent-filter, no android:exported"
-                % m.group(1))
+            name = re.search(r'android:name\s*=\s*"([^"]*)"', attrs)
+            add("AND-002", "critical", path, line_of(text, m.start()), "<%s %s> with an intent-filter, no android:exported"
+                % (m.group(1), name.group(1) if name else "?"))
     for m in re.finditer(r'android:usesCleartextTraffic\s*=\s*"true"', text):
         if "android:networkSecurityConfig" not in text:
             add("AND-101", "warn", path, line_of(text, m.start()), m.group(0))
@@ -237,10 +243,20 @@ def run(a):
     if aside:
         raise Bad("--set-aside names no IOS-002 candidate: " + ", ".join("%s:%d" % k for k in aside))
     pre = 0
+    merged = set(a.merged_manifest)
+    lowered = set()
     for f in found:
-        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
+        if f[1] == "critical" and scoped is not None and f[2] not in merged and f[3] not in scoped.get(f[2], ()):
             f[1], f[5] = "warn", " [pre-existing]"
+            lowered.add((f[0], f[4]))
             pre += 1
+    for f in found:
+        # a merged-manifest finding is never lowered on its own (the build output has no diff lines); only the
+        # very finding of a tracked manifest line that was lowered above is the same pre-existing one
+        if f[1] == "critical" and f[2] in merged and (f[0], f[4]) in lowered:
+            f[1], f[5] = "warn", " [pre-existing: same as a tracked line]"
+            pre += 1
+    for f in found:
         print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
     crit = sum(1 for f in found if f[1] == "critical")
     warn = sum(1 for f in found if f[1] == "warn")

@@ -37,6 +37,8 @@ Check in order and take the **first** row that matches.
 - a tie that the conservative-option rule cannot break, or two voters who disagree on both the option and the conservative option (`SKILL.md`, decision rules): `needs_human` with the question and the options;
 - a plan debate that did not converge in its second wave, or that cannot be narrowed because the plan has fewer than 2 ACs (`plan.md` §7);
 - a bug that cannot be reproduced after two honest attempts (`SKILL.md`, station 0): `needs_human: reproduction steps for <symptom>`;
+- a T3 hand-off when the host has no subagents (T3 below): `needs_human: T3 needs a fresh session …`;
+- `worktree_files.py` exit 2 (`SKILL.md`, station 2): `needs_human: worktree_copy_files lists <path>, which is tracked or not ignored`;
 - **a disputed `SEC-001` hit** (`gate.md` step 3): you believe the finding is a false positive. No agent may clear it and it cannot be suppressed. The gate stays `BLOCKED`; write `needs_human: confirm SEC-001 false positive at <path>:<line>`; state `blocked`, reason `needs_human`; report `NOT DONE`. **No PR is opened and the branch is not pushed**: a real secret must not leave the machine. A hit you agree with is not this case: remove the secret and gate again.
 
 **Gate results that are not ladder cases.** In three cases the gate cannot become `CLEAR` by anything the author does, yet the work is finished and reviewable. None of them climbs the ladder or burns a step. The gate computes a provisional result without the missing piece (`gate.md`, "How the result is computed"); if the rest is `CLEAR`, stations 5 and 6 run, the PR is opened, the report is `NOT DONE`, and the task is **never auto-merged**:
@@ -44,14 +46,14 @@ Check in order and take the **first** row that matches.
 | Case | The line to write |
 |---|---|
 | A human-only locked file the request names, awaiting a human's approval (`gate.md` step 4) | `needs_human: approve the diff of <file> on the PR` |
-| A hard-tier locked file whose review reached `PASS` only after adjudication or with a stand-in seated, not by consensus of two independent reviewers (`gate.md` step 4) | `needs_human: approve the locked-file diff <paths> on the PR` |
+| A hard-tier locked file whose review reached `PASS` only after adjudication, with a stand-in seated or with one independent reviewer, not by consensus of two independent reviewers (`gate.md` step 4) | `needs_human: approve the locked-file diff <paths> on the PR` |
 | Evidence of a risk area that cannot be produced on this machine — no dependency audit tool, a planner that needs real credentials, no benchmark environment (`production.md` §2): the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log` | `needs_human: run <what> for <AREA>` (for `DEP`: `needs_human: run a dependency audit for <manifest>`) |
 
 Evidence that **could** be produced here and was not is different: the gate is `BLOCKED`, reason `prod: evidence missing for <AREA>`, class `gate_failed` — produce it.
 
 `quota` is not `blocked`: the session stops and a later session resumes the task in the state it was in. Every other failure climbs the ladder.
 
-**Failure digest:** reduce the failure to a comparable form: the gate's reason, the last 20 lines of the failing command, the finding codes; drop directory names, line numbers, hex strings and UUIDs. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
+**Failure digest:** reduce the failure to a comparable form: the gate's reason, the last 20 lines of the failing command, the finding codes; drop directory names, line numbers, hex strings and UUIDs. Write it on the `unblock[T#]` line as one token: the first 12 hex digits of the sha256 of that reduced form. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
 
 ## T2 to T5 — the next step by class
 
@@ -90,7 +92,7 @@ gate_diagnostic: <at most 3000 characters of the failing command's output — th
 Then redo the work with a context that is **actually** clean. In order of preference:
 
 1. **A fresh subagent** of your own CLI, when the host has subagents.
-2. **Otherwise** → stop and hand over to a human. Starting a new session yourself is not an option: one that runs headless needs its permission prompts switched off, and there is no sandbox here (`reviewers.md`, "Changing the author"). Write the prompt to `$EV/t3-<n>-prompt.md`, commit what is verified, write `state:` and `needs_human: T3 needs a fresh session — open <agent> and type "/auto-agent-skill continue task <slug>"; the prompt is at <path>`, write `session: end` and release the lock. The session a human opens resumes from the journal at T3 and writes `unblocked: t3 — resumed by <agent>`: that form closes only this hand-off line and resets neither the ladder nor the budget.
+2. **Otherwise** → stop and hand over to a human. Starting a new session yourself is not an option: one that runs headless needs its permission prompts switched off, and there is no sandbox here (`reviewers.md`, "Changing the author"). Write the prompt to `$EV/t3-<n>-prompt.md`, commit what is verified, write `state: <current> → blocked — T3 hand-off` (reason `needs_human`) and `needs_human: T3 needs a fresh session — open <agent> and type "/auto-agent-skill continue task <slug>"; the prompt is at <path>`, write `session: end` and release the lock. The session a human opens resumes from the journal at T3 and writes `unblocked: t3 — resumed by <agent>`: that form closes only this hand-off line and resets neither the ladder nor the budget.
 
 Never carry on in the current context and call it fresh: the point of T3 is to lose the assumptions that produced the failure, and a context that still holds them has not lost them.
 

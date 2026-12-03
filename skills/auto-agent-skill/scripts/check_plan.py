@@ -14,10 +14,10 @@ once approved) holds its fields in exactly one fenced ```json block; prose may
 surround it. The journal is `<slug>.md`; from its path the script takes the
 repository root (`<root>/.aas/tasks/<slug>.md`) and the evidence directory
 (`<slug>.evidence/`). It reads these journal lines: `request:`, `steer:`,
-the newest `spec:`, `derived:`, `state:`, `plan_round:`, `plan_approved:`,
-`guard_pinned:`, `red_signal_amended:`. The `spec:` line carries
-`kind=… priority=P<n> scope=<path>,<path> base=<branch>` and
-`request_ref=<file> sha256=<hash>` before its first AC, then
+the newest `spec:`, `derived:`, `state:`, `narrowed:`, `plan_round:`,
+`plan_approved:`, `guard_pinned:`, `red_signal_amended:`. The `spec:` line
+carries `kind=… priority=P<n> scope=<path>,<path> base=<branch>` before its
+first AC, `request_ref=<file> sha256=<hash>` anywhere on the line, then
 `AC-<n>: <text> | trace: "<verbatim sentence>"` per AC, then
 `not covered: "<sentence>" — <why>` for each sentence of the request no AC
 traces, and `non-goals: …`. One `derived:` line per spec field (scope,
@@ -62,8 +62,10 @@ oracle-spec
            with `pinned_at` from the newest `guard_pinned:` line of each guard
            test, production_paths, and --timeout / --setup when given. Refuses
            when the plan's sha256 is not the one on the newest `plan_approved:`
-           line, when that line is older than the newest `spec:` line or the
-           newest `state: … → ready` line, when no plan-round JSON with result
+           line, when a `spec:` or `narrowed:` line or a re-plan `state: … →
+           ready` line follows it (a `blocked → ready` resume whose reason
+           names no spec change, re-plan, SPEC-DRIFT, narrowing or steer keeps
+           the approval), when no plan-round JSON with result
            CONVERGED (tier XS or S: a PASS selfcheck) holds the plan's
            contract hash with its plan_round line in the journal, on a second
            amendment for one test, or a guard test with no pin.
@@ -184,7 +186,7 @@ def load_json(path, what):
 
 
 JOURNAL_PREFIXES = ("request", "spec", "plan_approved", "plan_round", "guard_pinned", "red_signal_amended", "derived",
-                    "state", "steer")
+                    "state", "steer", "narrowed")
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
 ENTRY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?(" + "|".join(JOURNAL_PREFIXES) + r"):\s?(.*)$")
 
@@ -222,23 +224,44 @@ def newest(entries, prefix):
     return found[-1] if found else None
 
 
+RESUME = re.compile(r"^\s*blocked\s*→\s*ready\b")
+REPLAN_WORDS = re.compile(r"spec\s+chang|re-?plan|SPEC-DRIFT|narrow|steer", re.I)
+
+
+def replans(state_text):
+    """A `state: … → ready` line voids the plan approval unless it is a resume
+    from `blocked` (quota, infra, T3, an unblock) whose reason names no re-plan."""
+    if not re.search(r"→\s*ready\b", state_text):
+        return False
+    return not RESUME.search(state_text) or bool(REPLAN_WORDS.search(state_text))
+
+
 # ---------------------------------------------------------------- the spec line
 
 MARKER = re.compile(r"(?:^|(?<=[\s|;]))(AC-(\d+):|not covered:|non-goals:)")
 
 
+REQUEST_REF = re.compile(r"[|;]?\s*request_ref=([^\s|;,]+)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
+
+
 def parse_spec(text):
+    raw = text
+    refs = REQUEST_REF.findall(text)  # anywhere on the line: before, between or after the ACs
+    text = REQUEST_REF.sub(" ", text)
     marks = list(MARKER.finditer(text))
     head = text[:marks[0].start()] if marks else text
-    spec = {"raw": text, "acs": [], "not_covered": [], "non_goals": None, "errors": []}
+    spec = {"raw": raw, "acs": [], "not_covered": [], "non_goals": None, "errors": []}
     for key in SPEC_FIELDS:
         tail = r"([^\s|;]+(?:\s*,\s*[^\s|;]+)*)" if key == "scope" else r"([^\s|;]+)"
         found = re.search(r"\b" + key + r"\s*[=:]\s*" + tail, head)
         spec[key] = found.group(1).strip("`,") if found else None
     spec["scope_paths"] = [p.strip().rstrip("/") for p in (spec["scope"] or "").split(",") if p.strip()]
-    spec["request_refs"] = re.findall(r"request_ref=(\S+)\s+sha256=([0-9a-fA-F]{64})", head)
-    if "request_ref=" in head and not spec["request_refs"]:
-        spec["errors"].append("request_ref= without `sha256=<64 hex>`")
+    spec["request_refs"] = [(name, digest) for name, digest in refs if digest]
+    for name, digest in refs:
+        if not digest:
+            spec["errors"].append(f"request_ref={name} without `sha256=<64 hex>`")
+    if "request_ref=" in text:
+        spec["errors"].append("request_ref= with no file name")
     for i, mark in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         seg = text[mark.end():end].strip().rstrip("|;,").strip()
@@ -1256,12 +1279,12 @@ def cmd_oracle_spec(args):
     approved = newest(entries, "plan_approved")
     if not approved:
         raise BadInput("the journal has no plan_approved: line")
-    spec_entry = newest(entries, "spec")
-    ready = [e for e in entries if e[1] == "state" and re.search(r"→\s*ready\b", e[2])]
-    if spec_entry and spec_entry[0] > approved[0]:
-        raise BadInput("a spec: line is newer than plan_approved: — the approval is void (plan.md section 7)")
-    if ready and ready[-1][0] > approved[0]:
-        raise BadInput("a `state: … → ready` line is newer than plan_approved: — the approval is void")
+    for e in (e for e in entries if e[0] > approved[0]):
+        if e[1] in ("spec", "narrowed"):
+            raise BadInput(f"a {e[1]}: line is newer than plan_approved: — the approval is void (plan.md section 7)")
+        if e[1] == "state" and replans(e[2]):
+            raise BadInput(f"`state: {e[2].strip()}` is a re-plan newer than plan_approved: — the approval is void "
+                           "(plan.md section 7)")
     found = re.search(r"sha256=([0-9a-fA-F]{64})", approved[2])
     if not found:
         raise BadInput("the plan_approved: line carries no sha256=<hash>")

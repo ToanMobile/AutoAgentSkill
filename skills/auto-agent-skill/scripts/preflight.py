@@ -250,7 +250,7 @@ def call_argv(agent, binary, checkout, prompt, root):
                 "--prompt-file", prompt], None
     settings = json.dumps({"permissions": {"allow": ["read_file(%s/**)" % checkout],
                                            "deny": ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)"]}})
-    return [binary, "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--print-timeout", "170s",
+    return [binary, "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--print-timeout", "900s",
             "-p=Read the file %s and follow it exactly. Output only what it asks for." % prompt], None
 
 

@@ -36,10 +36,12 @@ Computed, never declared:
   every PNG in $EV/proof: size, dimensions, sha256, not one colour, not older
   than this gate; the devices of `adb -s` in proof.txt against the base's
   .adb-allowlist and .adb-denylist;
-  ORACLE.json against `check_plan.py oracle-spec`; the oracle run directory
+  ORACLE.json against `check_plan.py oracle-spec` (a refusal is `oracle spec
+  refused — <its message>`); the oracle run directory
   <G>/oracle[-r<k>] (its exit code and result lines become <G>/oracle.txt);
   the `guard_pinned:` blobs against HEAD; the characterization runs <G>/char-<n>;
-  the mutation runs <G>/mutation-AC-<n> (tier L or P0);
+  the mutation runs <G>/mutation-AC-<n> (tier L or P0; only an exit from 1 to
+  123 counts as caught);
   area evidence $EV/prod-<AREA>-<n>.log with the exit code that run_logged.py
   printed into it, or $EV/prod-<AREA>-unavailable.log;
   the result, its reasons, and the "only blocking reason" line.
@@ -53,7 +55,8 @@ locked_files.py; every repo script a command runs directly must be one),
 hold; never SEC, MONEY, DEP, INFRA), --dep-advisories (high or critical
 advisories in packages the diff adds or upgrades; needed when the audit exits
 non-zero), --proof-not-needed (refused when UI is active), --visual-pair (the
-before and after capture of a visual-only change), --coverage, and
+before and after capture of a visual-only change; $G/visual.txt holds one
+`AC-<n>: <measurement> before <value> after <value>` line per AC), --coverage, and
 --trial-merge-of (checked: HEAD is a merge of BASE and that commit), and
 --sec001-confirmed (a SEC-001 hit of static.txt that a human confirmed as a
 false positive: N<k> must be the journal's k-th `needs_human:` line, `confirm
@@ -78,7 +81,8 @@ otherwise. A plan that says S or XS while the diff gives another tier is
 
 Exit codes: 0 receipt written, GATE CLEAR; 1 receipt written, GATE BLOCKED or
 UNVERIFIED (the "only blocking reason" line says when it waits for someone
-else); 2 bad input or git error, nothing written.
+else); 2 bad input or git error, nothing written, and an earlier receipt.txt,
+receipt.json and oracle.txt in <G> are removed.
 """
 import argparse
 import fnmatch
@@ -1019,20 +1023,38 @@ class Gate:
             for img in (before, after):
                 path = img if os.path.isabs(img) else os.path.join(self.ev, img)
                 if not os.path.isfile(path):
-                    raise BadInput(f"--visual-pair: no file {img}")
+                    side = "before" if img == before else "after"
+                    self.reason("UNVERIFIED", f"oracle: visual {side}-capture missing ({img})", 8)
+                    pair.append(None)
+                    continue
                 self.source(path)
                 problem = self.png_check(path)[2]
                 if problem:
                     self.reason("BLOCKED", f"oracle: visual capture invalid ({img}: {problem})", 8)
                 pair.append(sha256_file(path))
-            if pair[0] == pair[1]:
+            if pair[0] and pair[0] == pair[1]:
                 self.reason("BLOCKED", f"oracle: visual change not observable ({before} and {after} are identical)", 8)
-            visual.append(f"oracle: visual {before} sha256 {pair[0]} → {after} sha256 {pair[1]}")
+            visual.append(f"oracle: visual {before} sha256 {pair[0] or 'missing'} → {after} sha256 {pair[1] or 'missing'}")
+        if visual:
+            # $G/visual.txt: one line per AC, `AC-<n>: <measurement> before <value> after <value>`
+            measured = {}
+            path = os.path.join(self.g, "visual.txt")
+            for m in re.finditer(r"^AC-(\d+):\s*\S.*?\s+before\s+(\S.*?)\s+after\s+(\S.*?)\s*$",
+                                 read(path) if os.path.isfile(path) else "", re.M):
+                measured.setdefault(int(m.group(1)), []).append(m.group(2) != m.group(3))
+            for n in self.acs:
+                if n not in measured:
+                    self.reason("UNVERIFIED", f"oracle: visual measurement missing for AC-{n} ($G/visual.txt)", 8)
+                elif not all(measured[n]):
+                    self.reason("BLOCKED", f"oracle: visual change not observable for AC-{n}", 8)
         run = self.newest_run("oracle")
         self.proven = False
         if os.path.isfile(spec):
             self.source(spec)
             self.spec_check(spec)
+        elif self.kind == "behaviour" and not visual and not self.fast_path and before_ok and \
+                os.path.isfile(os.path.join(HERE, "check_plan.py")):
+            self.fresh_spec(os.path.join(HERE, "check_plan.py"))       # say why there is no ORACLE.json
         if run:
             code, _, _ = self.run_facts(run)
             self.env_check("oracle", run)
@@ -1096,9 +1118,17 @@ class Gate:
         if os.path.isfile(visual_txt):
             self.source(visual_txt)
             out_lines += read(visual_txt).splitlines()
-        with open(os.path.join(self.g, "oracle.txt"), "w", encoding="utf-8") as handle:
-            handle.write("\n".join(out_lines) + ("\n" if out_lines else ""))
-        self.source(os.path.join(self.g, "oracle.txt"))
+        self.oracle_text = "\n".join(out_lines) + ("\n" if out_lines else "")     # written by main, after every check
+
+    def fresh_spec(self, tool):
+        """Run check_plan.py oracle-spec on the plan; its refusal (exit 2) becomes a BLOCKED reason with its message."""
+        fresh = subprocess.run([sys.executable, "-B", tool, "oracle-spec", self.args.plan, "--journal",
+                                self.args.journal], capture_output=True, text=True)
+        if fresh.returncode == 2:
+            message = (fresh.stderr.strip().splitlines() or ["exit 2"])[-1]
+            message = re.sub(r"^check_plan\.py oracle-spec:\s*", "", message)
+            self.reason("BLOCKED", f"oracle spec refused — {message}", 8)
+        return fresh
 
     def spec_check(self, spec):
         try:
@@ -1114,10 +1144,8 @@ class Gate:
         if not os.path.isfile(tool):
             self.reason("UNVERIFIED", "oracle: check_plan.py is missing, ORACLE.json cannot be checked against the plan", 8)
             return
-        fresh = subprocess.run([sys.executable, "-B", tool, "oracle-spec", self.args.plan, "--journal",
-                                self.args.journal], capture_output=True, text=True)
+        fresh = self.fresh_spec(tool)
         if fresh.returncode == 2:
-            self.reason("BLOCKED", "plan: the plan is not the approved one (check_plan.py oracle-spec exit 2)", 8)
             return
         try:
             want = json.loads(fresh.stdout)
@@ -1147,10 +1175,10 @@ class Gate:
             code, _, _ = self.run_facts(run)
             if code == 0:
                 self.reason("BLOCKED", f"oracle: mutation survived — the test for AC-{n} still passes", 8)
-            elif code is None or code in (124, 125, 127) or code > 128:
-                self.reason("UNVERIFIED", f"oracle: mutation run for AC-{n} inconclusive (exit {code})", 8)
-            else:
+            elif code is not None and 1 <= code <= 123:          # a test failure; 124 and above prove nothing
                 killed += 1
+            else:
+                self.reason("UNVERIFIED", f"oracle: mutation run for AC-{n} inconclusive (exit {code})", 8)
         if not os.path.isfile(path):
             self.reason("BLOCKED", "oracle: mutation.txt (one line per AC: file:line and the mutation) is missing", 8)
         self.mutation_line = f"mutation: {killed} of {len(self.acs)} ACs killed"
@@ -1322,7 +1350,16 @@ def main(argv):
         result, receipt = gate.build()
     except (BadInput, OSError) as err:
         print(f"gate_receipt: {err}", file=sys.stderr)
+        # nothing written, and no earlier receipt left that would still match its receipt.json
+        for name in ("receipt.txt", "receipt.json", "oracle.txt"):
+            try:
+                os.remove(os.path.join(args.gate_dir, name))
+            except OSError:
+                pass
         return 2
+    with open(os.path.join(gate.g, "oracle.txt"), "w", encoding="utf-8") as handle:
+        handle.write(gate.oracle_text)
+    gate.source(os.path.join(gate.g, "oracle.txt"))
     path = os.path.join(gate.g, "receipt.txt")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(receipt)

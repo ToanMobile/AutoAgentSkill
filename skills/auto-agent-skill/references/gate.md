@@ -80,12 +80,15 @@ Only Critical blocks: `BLOCKED`, reason `static checks: N critical finding(s)`. 
 
 **A `SEC-001` hit you believe is a false positive.** No agent may clear it: not you, not a reviewer, not a vote, and there is no marker for it. If the value can be written another way that is still correct (read it from the environment, use a placeholder), do that and gate again. Otherwise the gate stays `BLOCKED`; write `needs_human: confirm SEC-001 false positive at <path>:<line>`; the task ends `NOT DONE` without entering the unblock ladder (`unblock.md`, direct exits). Once the human closes that line by its id (`unblocked: N<k> — …`), gate again with `--sec001-confirmed <path>:<line>=N<k>`: `gate_receipt.py` checks the journal, writes one line per confirmed hit, `SEC-001 confirmed by a human: <path>:<line> (N<k>)`, and does not count that hit as blocking; `done_check.py` checks that `N<k>` is that closed line. A secret scanner that reports the same value still blocks. **Do not push the branch and do not open a PR:** if the hit is real, the secret must not leave the machine.
 
-**Secret scanners.** Whenever `gitleaks` or `trufflehog` is installed, run it over the same range with redaction on, **whether or not the repo configures it**; `detect-secrets-hook` runs when the base configures it (`.secrets.baseline`). Each runs in its own directory, then `wait` on each:
+**Secret scanners.** Whenever `gitleaks` or `trufflehog` is installed, run it over the same range with redaction on, **whether or not the repo configures it**; `detect-secrets-hook` runs when the base configures it (`.secrets.baseline`). Each runs in its own directory, one at a time: `start` it, then `wait` on it until it ends before the next one starts:
 
 ```sh
-python3 "$SKILL/scripts/run_logged.py" start "$G/scan-gitleaks" --clean-env -- gitleaks detect --no-banner --redact --log-opts "$BASE..HEAD"            # exit 1 = findings
-python3 "$SKILL/scripts/run_logged.py" start "$G/scan-trufflehog" --clean-env -- trufflehog git "file://$PWD" --since-commit "$BASE" --fail --no-update   # exit 183 = findings
-python3 "$SKILL/scripts/run_logged.py" start "$G/scan-detect-secrets" --clean-env -- sh -c 'detect-secrets-hook --baseline .secrets.baseline $(git diff --name-only --diff-filter=AM "$0" HEAD)' "$BASE"
+python3 "$SKILL/scripts/run_logged.py" start "$G/scan-gitleaks" --register "$RUNS" --clean-env -- gitleaks detect --no-banner --redact --log-opts "$BASE..HEAD"            # exit 1 = findings
+python3 "$SKILL/scripts/run_logged.py" wait "$G/scan-gitleaks" --max 540 --total 1800 --idle 1200 --touch "$LOCK"
+python3 "$SKILL/scripts/run_logged.py" start "$G/scan-trufflehog" --register "$RUNS" --clean-env -- trufflehog git "file://$PWD" --since-commit "$BASE" --fail --no-update   # exit 183 = findings
+python3 "$SKILL/scripts/run_logged.py" wait "$G/scan-trufflehog" --max 540 --total 1800 --idle 1200 --touch "$LOCK"
+python3 "$SKILL/scripts/run_logged.py" start "$G/scan-detect-secrets" --register "$RUNS" --clean-env -- sh -c 'detect-secrets-hook --baseline .secrets.baseline $(git diff --name-only --diff-filter=AM "$0" HEAD)' "$BASE"
+python3 "$SKILL/scripts/run_logged.py" wait "$G/scan-detect-secrets" --max 540 --total 1800 --idle 1200 --touch "$LOCK"
 ```
 
 A finding → `BLOCKED: static checks: secret scanner: <tool> reported findings`; never copy a matched value anywhere. An installed scanner with no run directory → `UNVERIFIED`. A scanner the base configures (its file, or a hook entry in `.pre-commit-config.*`) that is not installed → `secret scanner: not run (tool missing)`, a Warn; with risk area `SEC` or `PRIV`, `UNVERIFIED: secret scanner configured but not installed`. Never add an ignore entry or a baseline entry to make a finding go away: the scanner's files are locked files.
@@ -175,7 +178,7 @@ Run this when the repo has an Android or iOS project. How to detect each rule, h
 { echo '$ store_check.py --repo . --scoped-base <base sha>'; python3 "$SKILL/scripts/store_check.py" --repo . --scoped-base "$BASE"; echo "exit $?"; } > "$G/store.txt" 2>&1     # full mode: no --scoped-base
 ```
 
-It reads tracked files only and ends with the line `store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>` (`store: not applicable` for a repo with no Android or iOS project); a value it cannot see is `unresolved`. Exit 2 with that line is a critical finding, exit 2 without it a failed run. When step 7 builds the app, run it once more with `--merged-manifest <file>` and append command, output and `exit` line under `merged manifest:` (`store.md` §1); the receipt reads each run up to its `exit` line; with no build, `unresolved` items stay `unresolved — no build in this gate`. A repo with a mobile project and no `store.txt` → `UNVERIFIED: store checks did not run`.
+It reads tracked files only and ends with the line `store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>` (`store: not applicable` for a repo with no Android or iOS project); a value it cannot see is `unresolved`. Exit 2 with that line is a critical finding, exit 2 without it a failed run. When step 7 builds the app, run it once more with step 5's own flags and `--merged-manifest <file>` and append command, output and `exit` line under `merged manifest:` (`store.md` §1); the receipt reads each run up to its `exit` line; with no build, `unresolved` items stay `unresolved — no build in this gate`. A repo with a mobile project and no `store.txt` → `UNVERIFIED: store checks did not run`.
 
 ## 6. UI evidence (proof)
 
@@ -287,10 +290,10 @@ Declaring `refactor` or `config` for a change that does alter behaviour is a fal
 
 ```sh
 python3 "$SKILL/scripts/check_plan.py" oracle-spec "$ROOT/.aas/tasks/<slug>.plan.md" --journal "$ROOT/.aas/tasks/<slug>.md" \
-  --timeout 600 --setup "<setup command>" > "$G/ORACLE.json"
+  --timeout 600 --setup "<setup command>" > "$G/ORACLE.json.tmp" && mv "$G/ORACLE.json.tmp" "$G/ORACLE.json"
 ```
 
-It prints one entry per red→green test of `red_green_tests` (`name`, `test_path`, `cmd`, `red_signal` copied unchanged), `unchanged_guards` with each guard's `pinned_at` from its newest `guard_pinned: <path> <commit>` journal line ("Characterization tests"), and `production_paths`. Exit 2 prints nothing (the plan changed after approval, the approval was voided, no converged round holds this contract, a second or wrong `red_signal_amended:`, a guard test without `guard_pinned:`): `UNVERIFIED: oracle spec refused — <its message>`; fix what it names. `gate_receipt.py` runs it again and blocks an `ORACLE.json` whose `tests`, `unchanged_guards` or `production_paths` differ (`BLOCKED: oracle: ORACLE.json … differs from check_plan.py oracle-spec`). It looks like this:
+It prints one entry per red→green test of `red_green_tests` (`name`, `test_path`, `cmd`, `red_signal` copied unchanged), `unchanged_guards` with each guard's `pinned_at` from its newest `guard_pinned: <path> <commit>` journal line ("Characterization tests"), and `production_paths`. Exit 2 prints nothing, so no `ORACLE.json` is written (the plan changed after approval, the approval was voided, no converged round, or for tier XS or S no `PASS` self-check, holds this contract, a second or wrong `red_signal_amended:`, a guard test without `guard_pinned:`); fix what its message names. `gate_receipt.py` runs it again: a refusal is `BLOCKED: oracle spec refused — <its message>`, and an `ORACLE.json` whose `tests`, `unchanged_guards` or `production_paths` differ is `BLOCKED: oracle: ORACLE.json `<key>` differs from check_plan.py oracle-spec`. It looks like this:
 
 ```json
 {"timeout": 600,
@@ -375,14 +378,14 @@ Then the same command on HEAD as `$G/char-1-head`. Each run must exit 0 and its 
 
 1. **Before:** build the base in a temporary worktree, run it locally, capture each screen and state the AC names with the step 6 command; take the measurements of `ui.md` §5.
 2. **After:** the same screens, states, viewport and device, from the build of HEAD.
-3. Each AC's measurement must differ between the two in the way the AC states, and the two images' hashes must differ. Pass each pair as `--visual-pair <before>=<after>` (paths under `$EV`) and write the measurements, per AC, in `$G/visual.txt`; the receipt checks the images and their hashes and copies both into `$G/oracle.txt`.
+3. Each AC's measurement must differ between the two in the way the AC states, and the two images' hashes must differ. Pass each pair as `--visual-pair <before>=<after>` (paths under `$EV`) and write one line per AC in `$G/visual.txt`: `AC-<n>: <measurement> before <value> after <value>`. The receipt checks the images, their hashes and that every AC has a line, and copies all of it into `$G/oracle.txt`; the reviewers judge whether the change is the one the AC states.
 
-A before capture that cannot be produced → `UNVERIFIED: oracle: visual before-capture missing`. A measurement that does not move → `BLOCKED: oracle: visual change not observable for AC-<n>`. Both reviewers answer `UI-VISUAL` on the pair (`ui.md` §6). A diff that mixes presentation with logic is not visual-only: the logic needs a red test.
+A capture that cannot be produced → `UNVERIFIED: oracle: visual before-capture missing (<path>)` (or `after-capture`). Two identical images → `BLOCKED: oracle: visual change not observable (<before> and <after> are identical)`. An AC with no line → `UNVERIFIED: oracle: visual measurement missing for AC-<n>`; a line whose two values are the same → `BLOCKED: oracle: visual change not observable for AC-<n>`. Both reviewers answer `UI-VISUAL` on the pair (`ui.md` §6). A diff that mixes presentation with logic is not visual-only: the logic needs a red test.
 
 **Mutation check — tier L or priority P0.** After `red_green=proven`, apply **one real mutation per AC** to prove the AC's test bites:
 
 1. In a temporary detached worktree of HEAD (never in the task worktree), change the production line that implements the AC: invert the condition, drop the guard, or return early.
-2. Run that AC's test with its `cmd` from `ORACLE.json` in that worktree, as `run_logged.py start "$G/mutation-AC-<n>" --clean-env -- sh -c '<cmd>'` and `wait`. It must **fail** (an exit from 1 to 123; a timeout or a kill proves nothing).
+2. Run that AC's test with its `cmd` from `ORACLE.json` in that worktree, as `run_logged.py start "$G/mutation-AC-<n>" --register "$RUNS" --clean-env -- sh -c '<cmd>'` and `wait`. It must **fail** (an exit from 1 to 123; any other exit, a timeout or a kill among them, proves nothing: `UNVERIFIED: oracle: mutation run for AC-<n> inconclusive`).
 3. Remove the worktree. Log one line per AC in `$G/mutation.txt`: `AC-<n> <file>:<line> <mutation> → <test name>`.
 
 A mutant that survives → `BLOCKED: oracle: mutation survived — the test for AC-<n> still passes`; an AC with no run → `BLOCKED: oracle: mutation check missing for AC-<n>`. Strengthen the assertion; never weaken the mutation. A mutation that does not compile proves nothing: pick another.
@@ -421,7 +424,7 @@ python3 "$SKILL/scripts/gate_receipt.py" "$G" --base "$BASE" --journal "$ROOT/.a
   [--sec001-confirmed <path>:<line>=N<k>]…
 ```
 
-Exit 0: `GATE CLEAR`. Exit 1: `BLOCKED` or `UNVERIFIED`, the reasons are on the receipt. Exit 2: bad input (a `spec:` line without `kind=`, `priority=` or `scope=`, a run directory with no `--role`…), nothing written: fix the call. It writes `$G/receipt.txt`, `$G/oracle.txt` and `$G/receipt.json` (the receipt's sha256, the sha256 of every file it read, every declared value); `mech_score.py` and `done_check.py` refuse a receipt that does not match its `receipt.json`. Paste the whole receipt into the report and the PR body. It never holds the text of a line a `SEC-*` rule or a scanner matched, only `file:line`.
+Exit 0: `GATE CLEAR`. Exit 1: `BLOCKED` or `UNVERIFIED`, the reasons are on the receipt. Exit 2: bad input (a `spec:` line without `kind=`, `priority=` or `scope=`, a run directory with no `--role`…): nothing is written and an earlier `receipt.txt`, `receipt.json` and `oracle.txt` in `$G` are removed; fix the call. It writes `$G/receipt.txt`, `$G/oracle.txt` and `$G/receipt.json` (the receipt's sha256, the sha256 of every file it read, every declared value); `mech_score.py` and `done_check.py` refuse a receipt that does not match its `receipt.json`. Paste the whole receipt into the report and the PR body. It never holds the text of a line a `SEC-*` rule or a scanner matched, only `file:line`.
 
 ```
 GATE <CLEAR|BLOCKED|UNVERIFIED> — mode <scoped|full>
@@ -458,7 +461,7 @@ A line that does not apply is left out (`scoped tests:` in full mode, `area trig
 
 The `risk areas:` line names only the **active** areas, written with the names of `production.md` §1 (`PERF`, `DATA`, `UI`, …): those the diff touches, whether the plan declared them or the recomputation of step 2 added them; `none` when there is none. Under `prod: always` an area answered `N/A — <why>` is not written on this line (it stays in the plan and in the report's "Risk areas" table), because `check_review.py` asks the reviewers every item of every area this line names; an area a path triggers cannot be answered `N/A` (step 2).
 
-The `locked files:` line is one line: one entry per locked file, joined by ` · `, each naming its tier. It never names an approver, because the receipt is written before the review and is not rewritten after it (step 4, "What lifts a lock"). `done_check.py` reads `human tier` (the word `locked_files.py` prints) and `human-only tier` alike.
+The `locked files:` line is one line: one entry per locked file, joined by ` · `, each naming its tier. It never names an approver, because the receipt is written before the review and is not rewritten after it (step 4, "What lifts a lock"). `done_check.py` reads the receipt's `human-only tier` (`locked_files.py` prints the tier as `human`).
 
 A second gate on **the same commit, the same base, and the same or a lower mode** reuses the earlier receipt without rerunning, when it is `CLEAR` or counts as `CLEAR` by step 4. Any difference means running again from the top, with new run directories (`cmd-<n>-r2`, `oracle-r2`), because `start` never reuses one.
 

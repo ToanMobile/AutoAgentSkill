@@ -206,12 +206,13 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 
 `SEC`, `PRIV`, `MONEY` and `INFRA` are also promoted to tier L whenever active, and `DATA`, `API` and `ROLLOUT` when the plan marks the case above as promoted (`plan.md` §3); a base that deploys continuously and an irreversible big decision do not change the tier.
 
-**Auto-merge needs independent CI.** Apart from the list, `land: merge` merges only when at least one CI check that runs the test suite finished green on the PR head, shown by a `CI: <job> runs <command> (<workflow file on base>:<line>)` line (`SKILL.md`, station 6). A gate you ran on your own machine is your own word; reviewers do not run tests. With no checks, checks that cannot be read, or no check that can be shown to run the tests (`CI: none`), the task stops at the PR and the third line of the report reads `Ready to merge — no independent CI: a human clicks merge`. This too is a normal ending, not `NOT DONE`.
+**Auto-merge needs independent CI.** Apart from the list, `land: merge` merges only on a full-mode `CLEAR` receipt of the tree being merged and when at least one CI check that runs the test suite finished green on the PR head, shown by a `CI: <job> runs <command> (<workflow file on base>:<line>)` line (`SKILL.md`, station 6). A gate you ran on your own machine is your own word; reviewers do not run tests. With no checks, checks that cannot be read, or no check that can be shown to run the tests (`CI: none`), the task stops at the PR and the third line of the report reads `Ready to merge — no independent CI: a human clicks merge`. This too is a normal ending, not `NOT DONE`.
 
 **Other stops at the PR**, each defined where it arises and none of them ever auto-merged:
 
 - tier XS (`SKILL.md`, "The stations"): `Ready to merge — tier XS: a human clicks merge`;
-- evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication or with a stand-in seated, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
+- tier S (`review.md` §1): `Ready to merge — tier S: a human clicks merge`;
+- evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication, with a stand-in seated or with one independent reviewer, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
 - a `UI` change whose required images no independent reviewer could view (`ui.md` §6): `NOT DONE` with `needs_human: view the proof images <files> — no independent reviewer could open them`;
 - a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`.
 
