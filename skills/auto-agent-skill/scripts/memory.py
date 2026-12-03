@@ -13,15 +13,27 @@ Line format (one memory per line):
       A line loses 3 conf per 14 days without an update; that effective value
       is what is compared. Lines of kind `convention` are the user's and never age.
 
-  memory.py add <memory.md> --key KIND:KEY --scope GLOB --conf N --text TEXT [--today YYYY-MM-DD]
+  memory.py add <memory.md> --key KIND:KEY --scope GLOB --conf N --text TEXT [--pending SLUG] [--today YYYY-MM-DD]
       Append one line stamped with today's date. A line with the same key is
       replaced (conf is not added up). Refused (exit 2): kind `convention`
       (only the user writes those), text over 512 bytes or with a line break,
       text that looks like a credential.
+      With --pending SLUG the line is stored as `pending:SLUG:KIND:KEY`: it
+      belongs to a task whose change is not on the base yet, and `select`
+      never returns it.
+
+  memory.py promote <memory.md> --slug SLUG [--today YYYY-MM-DD]
+      The task's change is on the base: turn each `pending:SLUG:KIND:KEY`
+      line into `KIND:KEY` (replacing an older line with that key) and stamp
+      today's date.
+
+  memory.py drop <memory.md> --slug SLUG
+      The task's pull request was closed without a merge: delete its pending lines.
 
   memory.py reinforce <memory.md> --key KIND:KEY [--today YYYY-MM-DD]
       Add 5 conf (capped at 100) to that line and stamp today's date.
-      Use only for a line that this task's gate or review confirmed.
+      Use only for a line that this task's gate or review confirmed, and only
+      once the task's change is on the base.
 
   memory.py prune <memory.md> [--today YYYY-MM-DD]
       Drop lines whose effective conf is under 20 or that are older than 90
@@ -50,6 +62,10 @@ CREDENTIAL = re.compile(
 
 def is_convention(item):
     return item["key"].strip().split(":", 1)[0] == "convention"
+
+
+def is_pending(item):
+    return item["key"].strip().startswith("pending:")
 
 
 def load(path):
@@ -118,6 +134,8 @@ def cmd_select(args):
         words = {w.lower() for w in re.findall(r"\w{4,}", open(args.spec, encoding="utf-8").read())}
     scored = []
     for item in entries:
+        if is_pending(item):
+            continue
         conf, age = effective(item, args.today)
         if conf < 40 or age > 90:
             continue
@@ -140,6 +158,10 @@ def cmd_add(args):
         problem = "the key must look like kind:key, without spaces, `|` or `]`"
     elif key.split(":", 1)[0] == "convention":
         problem = "only the user writes `convention` lines"
+    elif key.split(":", 1)[0] == "pending":
+        problem = "`pending` is not a kind; pass --pending SLUG"
+    elif args.pending is not None and not re.fullmatch(r"[A-Za-z0-9._-]+", args.pending):
+        problem = "the slug may hold only letters, digits, `.`, `_` and `-`"
     elif "|" in args.scope or "]" in args.scope or not args.scope.strip():
         problem = "the scope must be one glob without `|` or `]`"
     elif not 0 <= args.conf <= 100:
@@ -153,6 +175,8 @@ def cmd_add(args):
     if problem:
         print(f"memory: refused — {problem}", file=sys.stderr)
         return 2
+    if args.pending is not None:
+        key = f"pending:{args.pending}:{key}"
     entries, other = load(args.memory)
     replaced = any(item["key"].strip() == key for item in entries)
     entries = [item for item in entries if item["key"].strip() != key]
@@ -178,6 +202,32 @@ def cmd_reinforce(args):
         return 1
     save(args.memory, other, entries)
     print(f"memory: reinforced {args.key}")
+    return 0
+
+
+def cmd_promote(args):
+    entries, other = load(args.memory)
+    prefix = f"pending:{args.slug}:"
+    mine = [item for item in entries if item["key"].strip().startswith(prefix)]
+    if mine:
+        final = {item["key"].strip()[len(prefix):] for item in mine}
+        entries = [item for item in entries if item["key"].strip() not in final]
+        for item in entries:
+            if item["key"].strip().startswith(prefix):
+                item["key"] = item["key"].strip()[len(prefix):]
+                item["date"] = args.today
+        save(args.memory, other, entries)
+    print(f"memory: promoted {len(mine)} line(s) of {args.slug}")
+    return 0
+
+
+def cmd_drop(args):
+    entries, other = load(args.memory)
+    prefix = f"pending:{args.slug}:"
+    kept = [item for item in entries if not item["key"].strip().startswith(prefix)]
+    if len(kept) != len(entries):
+        save(args.memory, other, kept)
+    print(f"memory: dropped {len(entries) - len(kept)} pending line(s) of {args.slug}")
     return 0
 
 
@@ -220,6 +270,10 @@ def main(argv):
     p.add_argument("--scope", required=True)
     p.add_argument("--conf", type=int, required=True)
     p.add_argument("--text", required=True)
+    p.add_argument("--pending", metavar="SLUG", help="store the line as pending for this task until its change is on the base")
+    for name, func in (("promote", cmd_promote), ("drop", cmd_drop)):
+        p = common(name, func)
+        p.add_argument("--slug", required=True)
     p = common("reinforce", cmd_reinforce)
     p.add_argument("--key", required=True)
     common("prune", cmd_prune)

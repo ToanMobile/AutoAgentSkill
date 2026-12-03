@@ -10,6 +10,19 @@ matched text is never printed, so a secret does not end up in a log or receipt.
 Rules: SEC-001 (critical) SEC-002 LAZY-001 (critical) ERR-001 (critical)
 LOG-001 TEST-SKIP ALLOW-001.
 
+SEC-001 is checked on every added line, lockfiles and build directories
+included; the other rules skip those. A password inside a URL is not SEC-001
+when the password part is entirely one placeholder (`${...}`, `$NAME`, `{...}`,
+`{{...}}`, `%s`, `%(name)s`, `<...>`).
+
+LOG-001 is reported as `info`, not `warn`, for `console.log(` and
+`System.out.println(` when the base version of the same file already makes
+that call: the line is printed as `LOG-001 info path:line base=<line>` and
+costs nothing. A new file has no base version and gets no such exemption.
+
+An ALLOW-001 line ends with `suppresses=<RULE>` when the marker validly turns
+off a finding on its line, otherwise `suppresses=none`; mech_score.py reads it.
+
 Suppression marker, on the line itself: `aaf:allow(<RULE>) <reason>`. It turns
 off exactly that rule on exactly that line, and only when a reason follows it
 inside the same comment. SEC-001 cannot be suppressed. Every added marker is
@@ -39,6 +52,11 @@ COMMENT = re.compile(r"^(//|#(?!\[)|\*(?=\s|/|$)|/\*|--(?=\s|$)|<!--|;)")
 MARKER = re.compile(r"aaf:allow\(([^)\n]*)(\)?)")
 SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "LOG-001", "TEST-SKIP"}
 
+# The password part of a URL that is entirely one placeholder is not a secret.
+# build_prompt.py carries the same two lines.
+PLACEHOLDER = r"(?:\$\{[^}\s]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^}\s]*\}\}|\{[^{}\s]*\}|%s|%\([A-Za-z_][A-Za-z0-9_]*\)s|<[^<>\s]*>)"
+URL_PASSWORD = r"[a-z][a-z0-9+.-]*://[^/\s:@]+:(?!" + PLACEHOLDER + r"@)[^/\s:@]{4,}@"
+
 SEC_001 = [
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     r"\bAKIA[0-9A-Z]{16}\b",
@@ -46,7 +64,7 @@ SEC_001 = [
     r"\bgithub_pat_[A-Za-z0-9_]{22,}",
     r"\bsk-(ant-|proj-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}",
     r"\bglpat-[A-Za-z0-9_-]{20,}",
-    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s:@]{4,}@",
+    URL_PASSWORD,
     r"\bxox[a-z]-[A-Za-z0-9-]{10,}",
     r"\bAIza[0-9A-Za-z_-]{35}\b",
     r"\b[sr]k_live_[0-9A-Za-z]{16,}",
@@ -79,6 +97,8 @@ OPEN_BRACE = [
 ]
 OPEN_EXCEPT = r"\bexcept\b[^:]*:\s*$"
 LOGGING = [r"\bconsole\.log\(", r"\bSystem\.out\.println\(", r"\.printStackTrace\(", r"\bdbg!\("]
+# Calls that can be a program's output channel: exempt when the base file already uses them.
+OUTPUT_CHANNEL = LOGGING[:2]
 TEST_SKIP = [
     r"#\[ignore", r"\b(xit|fit|xdescribe)\(", r"\.(skip|only|todo)\(", r"mark\.(skip|skipif|xfail)",
     r"@(Ignore|Disabled)\b", r"\bt\.Skip(f|Now)?\(", r"\[Ignore\b", r"\bSkip\s*=", r"\bXCTSkip\b",
@@ -154,14 +174,16 @@ def added_lines(base, head):
     """
     diff = git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
                "--src-prefix=a/", "--dst-prefix=b/", "-M", base, head, "--")
-    path, line_no, in_header, after_minus = None, 0, False, False
+    path, old, line_no, in_header, after_minus = None, None, 0, False, False
     for raw in diff.split("\n"):
         if raw.startswith("diff --git "):
-            path, in_header, after_minus = None, True, False
+            path, old, in_header, after_minus = None, None, True, False
         elif in_header and raw.startswith("--- "):
-            after_minus = True
+            old, after_minus = header_path(raw), True
         elif in_header and after_minus and raw.startswith("+++ "):
             path, after_minus = header_path(raw), False
+            if path:
+                OLD_PATH[path] = old  # None for a new file
         elif raw.startswith("@@"):
             in_header, after_minus = False, False
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", raw)
@@ -171,6 +193,23 @@ def added_lines(base, head):
         elif raw.startswith("+") and path:
             yield path, line_no, raw[1:].rstrip("\r")
             line_no += 1
+
+
+OLD_PATH = {}  # new path -> path on the base (None for a new file), filled by added_lines()
+
+
+def base_output_line(base, path, pattern, cache):
+    """Line number of the first non-comment use of `pattern` in the base version of `path`, or None."""
+    old = OLD_PATH.get(path)
+    if not old:
+        return None
+    if old not in cache:
+        done = subprocess.run(["git", "show", f"{base}:{old}"], capture_output=True)
+        cache[old] = done.stdout.decode("utf-8", "replace").split("\n") if done.returncode == 0 else []
+    for number, line in enumerate(cache[old], 1):
+        if re.search(pattern, line) and not is_comment(line):
+            return number
+    return None
 
 
 def is_comment(text):
@@ -206,17 +245,19 @@ def suppressed_rules(text):
 def check(base, head):
     findings, suppressions = [], 0
     opener = {}  # path -> (line_no of the last line seen, text of the pending opener line)
+    base_files = {}
 
     for path, line_no, text in added_lines(base, head):
-        if is_lockfile(path):
-            continue
+        used = set()  # rules a marker on this line really turned off
 
-        def report(rule, severity, allowed=frozenset()):
-            if rule not in allowed:
-                findings.append({"rule": rule, "severity": severity, "path": path, "line": line_no})
+        def report(rule, severity, allowed=frozenset(), **extra):
+            if rule in allowed:
+                used.add(rule)
+            else:
+                findings.append({"rule": rule, "severity": severity, "path": path, "line": line_no, **extra})
 
         secret = any(re.search(p, text) for p in SEC_001)
-        if in_skip_dir(path):
+        if in_skip_dir(path) or is_lockfile(path):
             if secret:  # a secret is a secret wherever the file lives
                 report("SEC-001", "critical")
             continue
@@ -227,9 +268,8 @@ def check(base, head):
         prose = doc or comment
         allowed = suppressed_rules(text)
 
-        for _ in MARKER.finditer(text):
-            suppressions += 1
-            report("ALLOW-001", "warn")
+        markers = len(MARKER.findall(text))
+        suppressions += markers
         if secret:
             report("SEC-001", "critical")
         if re.search(SEC_002, text):
@@ -259,13 +299,29 @@ def check(base, head):
             if hit:
                 report("ERR-001", "critical", allowed)
             if not test and any(re.search(p, text) for p in LOGGING):
-                report("LOG-001", "warn", allowed)
+                base_line = None
+                if not any(re.search(p, text) for p in LOGGING[2:]):
+                    for pattern in OUTPUT_CHANNEL:
+                        if re.search(pattern, text):
+                            base_line = base_output_line(base, path, pattern, base_files)
+                            if base_line is None:
+                                break
+                if base_line is not None:
+                    findings.append({"rule": "LOG-001", "severity": "info", "path": path, "line": line_no,
+                                     "base_line": base_line})
+                else:
+                    report("LOG-001", "warn", allowed)
             if re.search(OPEN_EXCEPT, stripped) or any(re.search(p, stripped) for p in OPEN_BRACE):
                 opener[path] = (line_no, stripped)
             else:
                 opener.pop(path, None)
         if (test or path.endswith(".rs")) and not doc and any(re.search(p, text) for p in TEST_SKIP):
             report("TEST-SKIP", "warn", allowed)
+        # One ALLOW-001 per marker; each names the rule it really turned off, if any.
+        turned_off = sorted(used)
+        for i in range(markers):
+            findings.append({"rule": "ALLOW-001", "severity": "warn", "path": path, "line": line_no,
+                             "suppresses": turned_off[i] if i < len(turned_off) else "none"})
     return findings, suppressions
 
 
@@ -288,12 +344,19 @@ def main(argv):
         print(f"git failed: {detail}", file=sys.stderr)
         return 1
     critical = sum(1 for f in findings if f["severity"] == "critical")
-    warn = len(findings) - critical
+    warn = sum(1 for f in findings if f["severity"] == "warn")
+    info = len(findings) - critical - warn
     if args.json:
-        print(json.dumps({"critical": critical, "warn": warn, "suppressions": suppressions, "findings": findings}))
+        print(json.dumps({"critical": critical, "warn": warn, "info": info, "suppressions": suppressions,
+                          "findings": findings}))
     else:
         for f in findings:
-            print(f"{f['rule']} {f['severity']} {f['path']}:{f['line']}")
+            tail = ""
+            if "suppresses" in f:
+                tail = f" suppresses={f['suppresses']}"
+            elif "base_line" in f:
+                tail = f" base={f['base_line']}"
+            print(f"{f['rule']} {f['severity']} {f['path']}:{f['line']}{tail}")
         print(f"static checks: {critical} critical · {warn} warn · suppressions: {suppressions}")
     return 2 if critical else 0
 

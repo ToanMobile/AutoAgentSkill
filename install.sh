@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # AutoAgentSkill installer: copies the auto-agent-skill skill into a repository
 # (or into the user-level skill folders) so Claude Code, Grok CLI and
-# Antigravity CLI all load the same copy. Safe to re-run.
+# Antigravity CLI all load the same copy. Running it again updates what an
+# earlier run installed and never overwrites a copy that was edited by hand.
 set -euo pipefail
 
 NAME="auto-agent-skill"
+ARGS=("$@")
 SRC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$SRC_ROOT/skills/$NAME"
 STAMP=".aas-install"
@@ -12,26 +14,34 @@ MARK_BEGIN="<!-- auto-agent-skill:begin -->"
 MARK_END="<!-- auto-agent-skill:end -->"
 HOOK_MARK="auto-agent-skill-reminder"
 
-REPO="" GLOBAL=0 LINK=0 ACTIVATE=0 FORCE=0 UNINSTALL=0 DRY=0 HOSTS="claude,agents,agent"
+REPO="" GLOBAL=0 LINK=0 ACTIVATE="" PULL=1 FORCE=0 UNINSTALL=0 DRY=0 HOSTS="claude,agents,agent"
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-  (no option)        install into the git repository of the current directory
+  (no option)        install into the git repository of the current directory.
+                     Already installed there: update it. The newest version of
+                     this checkout is pulled first (git pull --ff-only), then every
+                     installed copy is replaced; activation stays as the target has it
   --repo <path>      install into that repository instead
   --global           install into the user-level skill folders instead of a repo
   --host <list>      repo folders to write, comma-separated: claude, agents, agent
                      (default: claude,agents,agent)
   --link             symlink to this checkout instead of copying (stays in sync)
-  --activate         also add the always-on rule to CLAUDE.md / AGENTS.md / GEMINI.md
-                     and a Claude Code UserPromptSubmit reminder hook
+  --activate         add the always-on rule to CLAUDE.md / AGENTS.md / GEMINI.md and a
+                     Claude Code UserPromptSubmit reminder hook, so every session is
+                     told to follow the skill (default for a repo install)
+  --no-activate      copy the skill only; the agent uses it when the request matches
+                     its description or you type /auto-agent-skill (default with --global)
+  --no-pull          update from this checkout as it is, without pulling
+  --force            also replace or remove a copy that was edited by hand; the
+                     edited copy is moved to a backup folder and its path is printed
   --uninstall        remove what this installer added
-  --force            overwrite or remove a copy that was edited locally
   --dry-run          print what would happen, change nothing
   -h, --help         this text
 
-Exit codes: 0 ok, 1 usage or environment error, 3 a locally edited copy was left alone.
+Exit codes: 0 ok, 1 usage or environment error, 3 a copy edited by hand was left alone.
 EOF
 }
 
@@ -42,7 +52,9 @@ while [ $# -gt 0 ]; do
     --global) GLOBAL=1; shift ;;
     --link) LINK=1; shift ;;
     --activate) ACTIVATE=1; shift ;;
+    --no-activate) ACTIVATE=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --no-pull) PULL=0; shift ;;
     --force) FORCE=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -64,44 +76,61 @@ tree_hash() {
 
 SKIPPED=0
 
+# Is this copy as the installer wrote it? A copy with other content was edited
+# by hand (or was not written by this installer).
+untouched() {
+  [ "$(tree_hash "$1")" = "$(cat "$1/$STAMP" 2>/dev/null || true)" ]
+}
+
+# Remove one installed copy. A hand-edited one is moved to a backup folder, so
+# --force never destroys work.
+remove_one() {
+  local dest="$1" keep
+  if [ -L "$dest" ]; then run rm "$dest"; return; fi
+  if ! untouched "$dest"; then
+    if [ "$DRY" = 1 ]; then say "  (dry-run) move the hand-edited $dest to a backup folder"; return; fi
+    keep="$(mktemp -d "${TMPDIR:-/tmp}/aas-edited.XXXXXX")"
+    mv "$dest" "$keep/"
+    say "! $dest was edited by hand; that copy is kept at $keep/$NAME"
+    return
+  fi
+  run rm -rf "$dest"
+}
+
 install_one() {
-  local dest="$1" want have stamp
+  local dest="$1" want again=""
   want="$(tree_hash "$SRC")"
   if [ -L "$dest" ]; then
     if [ "$LINK" = 1 ] && [ "$(readlink "$dest")" = "$SRC" ]; then say "= $dest (link, up to date)"; return; fi
-    run rm "$dest"
+    remove_one "$dest"; again=" (updated)"
   elif [ -d "$dest" ]; then
-    have="$(tree_hash "$dest")"
-    stamp="$(cat "$dest/$STAMP" 2>/dev/null || true)"
-    if [ "$LINK" = 0 ] && [ "$have" = "$want" ]; then say "= $dest (up to date)"; return; fi
-    if [ "$have" != "$stamp" ] && [ "$FORCE" = 0 ]; then
-      say "! $dest was edited locally; left alone (use --force to overwrite)"; SKIPPED=1; return
+    if [ "$LINK" = 0 ] && [ "$(tree_hash "$dest")" = "$want" ]; then say "= $dest (up to date)"; return; fi
+    if ! untouched "$dest" && [ "$FORCE" = 0 ]; then
+      say "! $dest was edited by hand; left alone (--force replaces it and keeps your copy in a backup folder)"; SKIPPED=1; return
     fi
-    run rm -rf "$dest"
+    remove_one "$dest"; again=" (updated)"
   elif [ -e "$dest" ]; then
     say "! $dest exists and is not a folder; left alone"; SKIPPED=1; return
   fi
   run mkdir -p "$(dirname "$dest")"
   if [ "$LINK" = 1 ]; then
-    run ln -s "$SRC" "$dest"; say "+ $dest -> $SRC"
+    run ln -s "$SRC" "$dest"; say "+ $dest -> $SRC$again"
   else
     run cp -R "$SRC" "$dest"
     # Caches and Finder files are not part of the skill.
     [ "$DRY" = 1 ] || { find "$dest" -type d -name '__pycache__' -prune -exec rm -rf {} + ; find "$dest" -type f \( -name '.DS_Store' -o -name '*.pyc' \) -delete; }
     [ "$DRY" = 1 ] || printf '%s\n' "$want" > "$dest/$STAMP"
-    say "+ $dest"
+    say "+ $dest$again"
   fi
 }
 
 uninstall_one() {
-  local dest="$1" have stamp
-  if [ -L "$dest" ]; then run rm "$dest"; say "- $dest"; return; fi
-  [ -d "$dest" ] || return 0
-  have="$(tree_hash "$dest")"; stamp="$(cat "$dest/$STAMP" 2>/dev/null || true)"
-  if [ "$have" != "$stamp" ] && [ "$FORCE" = 0 ]; then
-    say "! $dest was edited locally; left alone (use --force to remove)"; SKIPPED=1; return
+  local dest="$1"
+  [ -L "$dest" ] || [ -d "$dest" ] || return 0
+  if [ ! -L "$dest" ] && ! untouched "$dest" && [ "$FORCE" = 0 ]; then
+    say "! $dest was edited by hand; left alone (--force removes it and keeps your copy in a backup folder)"; SKIPPED=1; return
   fi
-  run rm -rf "$dest"; say "- $dest"
+  remove_one "$dest"; say "- $dest"
   # Drop the folders this installer created, if nothing else lives in them.
   [ "$DRY" = 1 ] || { rmdir "$(dirname "$dest")" 2>/dev/null && rmdir "$(dirname "$(dirname "$dest")")" 2>/dev/null; } || true
 }
@@ -156,15 +185,64 @@ else
   say "Target: $ROOT"
 fi
 
+INSTALLED=0
+for dest in "${DESTS[@]}"; do if [ -e "$dest" ] || [ -L "$dest" ]; then INSTALLED=1; fi; done
+
+# Already installed: this run is an update, so get the newest version of this
+# checkout first. A pull that fails (no network, no upstream, local changes in
+# the way) is not fatal: the version that is here gets installed.
+if [ "$INSTALLED" = 1 ] && [ "$UNINSTALL" = 0 ] && [ "$PULL" = 1 ] && git -C "$SRC_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  if [ "$DRY" = 1 ]; then
+    say "  (dry-run) git -C $SRC_ROOT pull --ff-only"
+  else
+    before="$(git -C "$SRC_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    if git -C "$SRC_ROOT" pull --ff-only --quiet 2>/dev/null; then
+      if [ "$(git -C "$SRC_ROOT" rev-parse HEAD)" != "$before" ]; then
+        say "Pulled a newer version of $SRC_ROOT."
+        # This script may have changed too: run the new one.
+        exec bash "$SRC_ROOT/install.sh" ${ARGS[@]+"${ARGS[@]}"} --no-pull
+      fi
+    else
+      say "! could not pull a newer version (no network, no upstream, or local changes in the way); updating from this checkout as it is"
+    fi
+  fi
+fi
+
+# Activation when neither --activate nor --no-activate was given: an update keeps
+# what the target has; a new repo install activates; a user-level install touches
+# every repository on the machine, so there it stays opt-in.
+if [ -z "$ACTIVATE" ]; then
+  ACTIVATE=0
+  if [ "$INSTALLED" = 1 ]; then
+    for file in "${RULE_FILES[@]}"; do
+      if [ -f "$file" ] && grep -qF "$MARK_BEGIN" "$file"; then ACTIVATE=1; fi
+    done
+    if [ -f "$HOOK_FILE" ] && grep -qF "$HOOK_MARK" "$HOOK_FILE"; then ACTIVATE=1; fi
+  elif [ "$GLOBAL" = 0 ]; then
+    ACTIVATE=1
+  fi
+fi
+
+# What an earlier run added to the instruction files and the settings file.
+deactivate() {
+  local file
+  for file in "${RULE_FILES[@]}"; do
+    if [ -f "$file" ] && grep -qF "$MARK_BEGIN" "$file"; then rule_block "$file" remove "$SKILL_HINT"; fi
+  done
+  if [ -f "$HOOK_FILE" ] && grep -qF "$HOOK_MARK" "$HOOK_FILE"; then claude_hook "$HOOK_FILE" remove; fi
+}
+
 if [ "$UNINSTALL" = 1 ]; then
   for dest in "${DESTS[@]}"; do uninstall_one "$dest"; done
-  for file in "${RULE_FILES[@]}"; do [ ! -f "$file" ] || rule_block "$file" remove "$SKILL_HINT"; done
-  [ ! -f "$HOOK_FILE" ] || claude_hook "$HOOK_FILE" remove
+  deactivate
 else
   for dest in "${DESTS[@]}"; do install_one "$dest"; done
   if [ "$ACTIVATE" = 1 ]; then
     for file in "${RULE_FILES[@]}"; do rule_block "$file" add "$SKILL_HINT"; done
     claude_hook "$HOOK_FILE" add
+  else
+    deactivate
+    say "Not activated: the agent uses the skill only when the request matches it or you type /$NAME. Run again with --activate to tell every session."
   fi
 fi
 

@@ -5,22 +5,45 @@ Agent hosts cap one tool call (often at 10 minutes) while a build, a test
 suite or a reviewer call may need longer. This script is the one sanctioned
 way to run such a command without losing its exit code.
 
-  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] -- <cmd...>
+  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE] -- <cmd...>
       Foreground, in its own process group. When the limit is passed the whole
       group is killed. Exit: the command's exit code;
             124 killed: ran longer than --timeout;
             125 killed: printed nothing for --idle seconds (only with --idle).
 
-  run_logged.py start <dir> [--stdin FILE] -- <cmd...>
+  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] -- <cmd...>
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
-      Exit: 0 started; 127 the command does not exist (nothing was started).
+      With --err, stderr goes to that file instead of into out.log (for a
+      command whose stdout is an answer to be parsed). With --register, one
+      line `<iso time> <dir> <pid>` is appended to that file, so a later
+      session can find a run its starter never collected.
+      A run directory is used once. A <dir> that already holds a run
+      (finished, still running, or gone without an exit code) is refused:
+      nothing is started and nothing in it is overwritten. A retry or a redo
+      takes a new directory (`<dir>-retry`, `<dir>-r2`).
+      Exit: 0 started; 127 the command does not exist (nothing was started);
+            64 <dir> already holds a run (nothing was started).
 
-  run_logged.py wait  <dir> [--max 540] [--total 1800] [--idle 600]
+  run_logged.py wait  <dir> [--max 540] [--total 1800] [--idle 600] [--touch FILE]
       Wait up to --max seconds for the command started in <dir>.
       Exit: the command's exit code when it has finished;
             75 still running (call `wait` again);
             124 killed: ran longer than --total;
             125 killed: printed nothing for --idle seconds.
+
+  run_logged.py pending <register file>
+      List every registered run that has no exit code yet, one per line:
+      `<dir> pid <pid> alive|dead started <iso time>`.
+      Exit: 0 nothing is pending (or the file does not exist);
+            75 at least one run is pending: `wait` on each (a dead one ends
+               with 127 at once).
+
+--touch FILE: while the command runs, the modification time of FILE (the task
+lock) is refreshed every few seconds, so another session can see that this one
+is alive. A FILE that does not exist is not created.
+
+When a command has ended, `run` and `wait` print one line on stderr:
+      run_logged: start=<iso time> elapsed=<seconds> exit=<code>
 
 In all three:
       127 the command could not be executed (not found, not executable), or
@@ -89,7 +112,7 @@ def parse(opts, flags, positional):
             values.append(arg)
             i += 1
     if len(values) != positional:
-        raise Usage("expected exactly one directory" if positional else f"unexpected argument {values[0]}")
+        raise Usage("expected exactly one path" if positional else f"unexpected argument {values[0]}")
     return values, found
 
 
@@ -118,6 +141,26 @@ def write_atomic(path, text):
     with open(tmp, "w") as handle:
         handle.write(text)
     os.replace(tmp, path)
+
+
+def iso(stamp):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
+
+
+def timing(started, ended, code):
+    print(f"run_logged: start={iso(started)} elapsed={max(0, int(round(ended - started)))} exit={code}", file=sys.stderr)
+
+
+def heartbeat(path, state):
+    """Refresh the mtime of the --touch file, at most once every 5 seconds. Never creates it."""
+    if not path or time.time() - state[0] < 5:
+        return
+    state[0] = time.time()
+    try:
+        if os.path.isfile(path):
+            os.utime(path, None)
+    except OSError:
+        pass
 
 
 def kill_group(pid):
@@ -157,7 +200,7 @@ def pump(source, sink, stamp):
 
 def cmd_run(argv):
     opts, cmd = split(argv)
-    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err"}, 0)
+    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err", "--touch"}, 0)
     if not cmd:
         raise Usage("no command after `--`")
     timeout = seconds(found, "--timeout", "900")
@@ -206,7 +249,9 @@ def cmd_run(argv):
         return latest
 
     reason = None
+    beat = [0.0]
     while True:
+        heartbeat(found.get("--touch"), beat)
         try:
             code = proc.wait(timeout=0.5)
             break
@@ -226,27 +271,32 @@ def cmd_run(argv):
     shown = " ".join(cmd)[:120]
     if reason == 124:
         print(f"timed out after {int(timeout)}s: {shown}", file=sys.stderr)
-        return 124
-    if reason == 125:
+    elif reason == 125:
         print(f"killed: no output for {int(idle)}s: {shown}", file=sys.stderr)
-        return 125
-    if code < 0:
+    elif code < 0:
         print(f"killed by signal {-code}: {shown}", file=sys.stderr)
-    return exit_code(code)
+    final = reason or exit_code(code)
+    timing(started, time.time(), final)
+    return final
 
 
 def cmd_start(argv):
     opts, cmd = split(argv)
-    values, found = parse(opts, {"--stdin"}, 1)
+    values, found = parse(opts, {"--stdin", "--err", "--register"}, 1)
     if not cmd:
         raise Usage("no command after `--`")
     work = values[0]
+    # A run directory is used once: an earlier run's answer and exit code are never overwritten.
+    if any(os.path.exists(os.path.join(work, name)) for name in ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log")):
+        code, pid = read_code(os.path.join(work, "exit")), read_code(os.path.join(work, "pid"))
+        state = (f"finished, exit {code}" if code is not None else
+                 f"still running, pid {pid}" if pid is not None and alive(pid) else "left without an exit code")
+        raise Usage(f"{work} already holds a run ({state}): `start` never reuses a run directory. Nothing was started "
+                    "and nothing was overwritten; use a new directory (the same name with -retry or -r2 added)")
     os.makedirs(work, exist_ok=True)
-    for name in ("exit", "exit.tmp", "killed"):
-        path = os.path.join(work, name)
-        if os.path.exists(path):
-            os.remove(path)
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
+    err = open_file(found["--err"], "wb", "--err file") if "--err" in found else subprocess.STDOUT
+    register = open_file(found["--register"], "a", "--register file") if "--register" in found else None
     log = open(os.path.join(work, "out.log"), "wb")
     if shutil.which(cmd[0]) is None:
         # Fail now instead of leaving a `wait` to find out.
@@ -258,10 +308,16 @@ def cmd_start(argv):
         return NOT_RUN
     proc = subprocess.Popen(
         [sys.executable, "-c", SUPERVISOR, os.path.join(work, "exit"), *cmd],
-        stdin=stdin, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        stdin=stdin, stdout=log, stderr=err, start_new_session=True,
     )
-    write_atomic(os.path.join(work, "started"), str(int(time.time())))
+    now = int(time.time())
+    write_atomic(os.path.join(work, "started"), str(now))
     write_atomic(os.path.join(work, "pid"), str(proc.pid))
+    if "--err" in found:
+        write_atomic(os.path.join(work, "errpath"), os.path.abspath(found["--err"]))
+    if register:
+        register.write(f"{iso(now)} {os.path.abspath(work)} {proc.pid}\n")
+        register.close()
     print(f"started pid {proc.pid}; log {os.path.join(work, 'out.log')}")
     return 0
 
@@ -275,26 +331,49 @@ def read_code(path):
 
 
 def cmd_wait(argv):
-    values, found = parse(argv, {"--max", "--total", "--idle"}, 1)
+    values, found = parse(argv, {"--max", "--total", "--idle", "--touch"}, 1)
     work = values[0]
     limit = seconds(found, "--max", "540")
     total = seconds(found, "--total", "1800")
     idle = seconds(found, "--idle", "600")
     exit_file, log, killed = os.path.join(work, "exit"), os.path.join(work, "out.log"), os.path.join(work, "killed")
-    if read_code(exit_file) is not None:
+
+    def started_at():
+        try:
+            return int(open(os.path.join(work, "started")).read())
+        except (OSError, ValueError):
+            return None
+
+    def finished(code):
         verdict = read_code(killed)
-        return verdict if verdict is not None else read_code(exit_file)
+        final = verdict if verdict is not None else code
+        begun = started_at()
+        if begun is not None:
+            try:
+                timing(begun, os.path.getmtime(exit_file), final)
+            except OSError:
+                pass
+        return final
+
+    if read_code(exit_file) is not None:
+        return finished(read_code(exit_file))
     try:
         pid = int(open(os.path.join(work, "pid")).read())
         started = int(open(os.path.join(work, "started")).read())
     except (OSError, ValueError):
         raise Usage(f"{work} holds no started command (run `start` first)")
+    watched = [log]
+    try:
+        watched.append(open(os.path.join(work, "errpath")).read().strip())
+    except OSError:
+        pass
     deadline = time.time() + limit
+    beat = [0.0]
     while True:
+        heartbeat(found.get("--touch"), beat)
         code = read_code(exit_file)
         if code is not None:
-            verdict = read_code(killed)
-            return verdict if verdict is not None else code
+            return finished(code)
         if not alive(pid):
             time.sleep(0.5)                      # the exit file is renamed into place just before the supervisor ends
             if read_code(exit_file) is not None:
@@ -302,16 +381,18 @@ def cmd_wait(argv):
             kill_group(pid)                      # whatever the lost supervisor left running must not live on
             write_atomic(exit_file, str(NOT_RUN))
             print("the started command is gone and left no exit code", file=sys.stderr)
-            return NOT_RUN
+            return finished(NOT_RUN)
         now = time.time()
         reason = None
         if now - started > total:
             reason = 124
         else:
-            try:
-                last = max(os.path.getmtime(log), started)
-            except OSError:
-                last = started
+            last = started
+            for path in watched:
+                try:
+                    last = max(last, os.path.getmtime(path))
+                except OSError:
+                    pass
             if now - last > idle:
                 reason = 125
         if reason:
@@ -319,15 +400,41 @@ def cmd_wait(argv):
             write_atomic(killed, str(reason))
             write_atomic(exit_file, str(reason))
             print("killed: over the total limit" if reason == 124 else "killed: no output", file=sys.stderr)
-            return reason
+            return finished(reason)
         if now >= deadline:
             print("still running; call wait again", file=sys.stderr)
             return 75
         time.sleep(1)
 
 
+def cmd_pending(argv):
+    values, _ = parse(argv, set(), 1)
+    try:
+        lines = open(values[0]).read().splitlines()
+    except FileNotFoundError:
+        return 0
+    except OSError as err:
+        raise Usage(f"cannot read {values[0]}: {err.strerror}")
+    latest = {}                                   # a directory used again counts by its newest start
+    for line in lines:
+        parts = line.split(" ")
+        if len(parts) < 3 or not parts[-1].isdigit():
+            continue
+        latest[" ".join(parts[1:-1])] = (parts[0], int(parts[-1]))
+    pending = 0
+    for work, (stamp, pid) in latest.items():
+        if read_code(os.path.join(work, "exit")) is not None:
+            continue
+        recorded = read_code(os.path.join(work, "pid"))
+        if recorded is not None and recorded != pid:
+            continue                              # the directory was restarted without --register and is no longer this run
+        pending += 1
+        print(f"{work} pid {pid} {'alive' if alive(pid) else 'dead'} started {stamp}")
+    return 75 if pending else 0
+
+
 def main(argv):
-    commands = {"run": cmd_run, "start": cmd_start, "wait": cmd_wait}
+    commands = {"run": cmd_run, "start": cmd_start, "wait": cmd_wait, "pending": cmd_pending}
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0

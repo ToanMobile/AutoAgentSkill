@@ -6,6 +6,7 @@ Applies when the plan or the diff touches a screen, a component, a style or an i
 
 - **Read the repo's design system:** `DESIGN.md`, `PRODUCT.md`, `MOBILE-DESIGN.md`, token files, the theme, and the two or three existing screens closest to the work. They beat any preference of yours.
 - The repo has nothing and the task adds a new screen: write the colour palette, type scale, spacing rhythm and motion curves into a design file **first**, and put that file in the plan.
+- **A brand-new screen** (one that does not exist on the base), whoever designed it, adds the line `design review by a human — <screen>` to the report's "Open gaps / not verified" section. Agents can measure a screen; they do not sign off its design.
 - **Pick the surface mode**, because it decides density and emphasis:
 
   | Mode | Examples | Priority |
@@ -70,6 +71,7 @@ A screen that shows data must have all four states. A missing state is missing w
 
 - Labels are short, start with a verb, and say exactly what will happen. No filler ("Welcome back").
 - No placeholder text, no `localhost`, no lorem ipsum.
+- **Localisation.** When the repo has a localisation mechanism (`strings.xml`, `.strings` or `.xcstrings`, ARB files, i18n JSON or YAML, gettext catalogues), every user-facing string the diff adds goes through it: a key in the resources, never a literal in a view. Add the key to every locale the app ships. A translation you cannot write with confidence is not guessed in silence: give the key the source-language text where the framework needs a value, and write one line per locale, `needs_human: translate <keys> — <locale>`. A repo with no such mechanism records `l10n: not applicable — <reason>`, with the search command that found none; that record goes into the `PROOF` block (`reviewers.md`).
 
 **Edge cases it must survive**
 
@@ -91,7 +93,9 @@ This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measu
 - the with-data state;
 - each loading, empty and error state that the diff adds or changes;
 - on the narrowest supported frame. Web: also 1440×900 and 390×844;
-- dark mode if the app has one; the keyboard open if the screen has an input; 200% text if the diff changes text layout.
+- dark mode if the app has one; the keyboard open if the screen has an input; 200% text if the diff changes text layout;
+- **one long-string capture** when the diff adds or changes text: the app's pseudo-locale when it has one (Android `en-XA`, an iOS scheme with a double-length or accented pseudo-language, a web pseudo-locale), otherwise the shipped locale with the longest strings, otherwise the same screen with its strings made 40% longer in a test fixture;
+- **one right-to-left capture** when the app supports RTL (it ships an RTL locale, or sets `supportsRtl`): Android `ar-XB` or a shipped RTL locale, iOS a right-to-left pseudo-language or a shipped RTL locale, web `dir="rtl"` with a shipped RTL locale.
 
 A state that cannot be staged in this environment goes into the report's "Open gaps / not verified" section with the reason. No image at all is `BLOCKED: proof required`.
 
@@ -112,12 +116,35 @@ Put back every device setting you changed (night mode, font scale, appearance) b
 |---|---|---|
 | Horizontal overflow | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`. Mobile: node bounds from the interface tree against the screen width | Result is 0; no node beyond the frame |
 | Clipping, covering | Bounds of labels and buttons against the screen edges, the notch, the keyboard and sticky bars: web `getBoundingClientRect()` per interactive element; Android `adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml "$EV/"` and read each `bounds` | No interactive element is clipped or covered |
-| Hit targets | Web: `page.$$eval('a,button,input,select,textarea,[role=button],[tabindex]', els => els.map(e => { const r = e.getBoundingClientRect(); return [e.tagName, e.textContent.trim().slice(0, 30), r.width, r.height]; }).filter(x => x[2] < 44 || x[3] < 44))`. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump`, converted with `dp = px × 160 / density` (`adb shell wm density`). iOS: `element.frame` in an existing XCUITest | The list of failing elements is empty; thresholds of §3 |
-| Contrast | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the WCAG ratio `(L1 + 0.05) / (L2 + 0.05)` with `L = 0.2126 R + 0.7152 G + 0.0722 B` on linearised channels. Mobile: the same formula on the token values the screen resolves to, read from the theme at run time | Thresholds of §3 |
+| Hit targets and spacing | Web: the snippet below this table, which measures **visible** elements only and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `element.frame` of each hittable element in an existing XCUITest | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
+| Contrast | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the ratio with the formula below this table. Mobile: the same formula on the token values the screen resolves to, read from the theme at run time | Thresholds of §3 |
 | Layout shift (web) | `page.evaluate` a `PerformanceObserver` on `layout-shift` (`buffered: true`), sum `value` of entries without `hadRecentInput`, read 5 s after load | Below 0.1 |
 | Tokens | Computed colour, font and spacing against the design system's token values | No drift from the tokens |
-| Semantic labels | Web: the accessibility tree (`page.accessibility.snapshot()` or axe rules `label`, `button-name`, `image-alt`). Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: XCUITest `label` of each element | No interactive element without a name |
+| Semantic labels | Web: the accessibility tree as an ARIA snapshot (Playwright: `await page.locator('body').ariaSnapshot()`; the older `page.accessibility.snapshot()` is gone from current Playwright, so do not call it) or axe rules `label`, `button-name`, `image-alt`, `link-name`. Use the call the repo's installed version offers; do not upgrade the runner to measure. Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: XCUITest `label` of each element | No interactive element without a name |
 | Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "<app>"'` | No new error |
+
+**The web hit-target and spacing snippet.** It skips elements that are not rendered (zero size, `display: none`, `visibility: hidden`), so a hidden input is not reported as a small target, and it compares every pair of visible targets that do not contain each other:
+
+```js
+const result = await page.$$eval('a,button,input,select,textarea,[role=button],[tabindex]', els => {
+  const v = els.map(e => ({ e, r: e.getBoundingClientRect(), s: getComputedStyle(e) }))
+    .filter(x => x.r.width > 0 && x.r.height > 0 && x.s.display !== 'none' && x.s.visibility !== 'hidden');
+  const name = x => (x.e.tagName + ' ' + (x.e.getAttribute('aria-label') || x.e.textContent || '').trim()).slice(0, 40);
+  const small = v.filter(x => x.r.width < 44 || x.r.height < 44).map(x => [name(x), x.r.width, x.r.height]);
+  const close = [];
+  for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) {
+    if (v[i].e.contains(v[j].e) || v[j].e.contains(v[i].e)) continue;
+    const a = v[i].r, b = v[j].r;
+    const gap = Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
+    if (gap < 8) close.push([name(v[i]), name(v[j]), gap]);
+  }
+  return { small, close };          // small: under 44 px; close: closer than 8 px (a negative gap is an overlap)
+});
+```
+
+Both lists go into the measurement log. A pair you judge harmless (two links in one sentence) is still listed; say why in the report rather than removing it from the log.
+
+**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio.
 
 **Labels on the numbers — strict.**
 
@@ -148,17 +175,21 @@ Ask when `risk_areas` contains `UI`. These are **blocking items**, severity P1. 
 | `UI-TOKENS` | Does the diff use raw colours, fonts or spacing instead of the design system's tokens, or fall into the patterns banned in §3? |
 | `UI-LAYOUT` | Does the diff cause layout jumps, horizontal overflow, clipped text with long strings or narrow frames, or animate a property other than `transform` and `opacity`? |
 | `UI-COPY` | Does the diff leave placeholder text, a vague label, or an error message that does not tell the user what to do? |
+| `UI-L10N` | In a repo that has a localisation mechanism: does the diff add a user-facing string as a literal outside it, or add a key that is missing from a shipped locale with no `needs_human: translate <keys> — <locale>` line for that locale? (A repo with none, which the `l10n: not applicable — <reason>` record in the `PROOF` block shows: answer `no`, citing a diff line that adds the string.) |
 | `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, or a state in the image that does not match the diff's change? |
-| `UI-PROOF` | Does the image set lack a state or viewport required by §5 without the report giving a reason; or does the report label a UI number `[ran]` with no measuring log beside it? |
+| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by §5 with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
 
 **`UI-VISUAL` has three answers: `yes`, `no`, `unable_to_view`.**
 
 - A reviewer that cannot open the images answers `unable_to_view` and lists the files it could not open. It never answers `no` for an image it did not see.
-- A reviewer that answers `yes` or `no` lists every image it opened as `image:<file name>` with one line saying what that image shows (the screen, the state, one visible text). You check each line against the image; a description that does not match the image makes the answer `unable_to_view` for that file.
+- A reviewer that answers `yes` or `no` lists every image it opened as `image:<file name>` with one line saying what that image shows (the screen, the state, one visible text). You check each line against the image.
+  - **A `no`** whose description does not match the image becomes `unable_to_view` for that file: the reviewer did not see the image, so its `no` proves nothing.
+  - **A `yes` is never downgraded by you.** You may not turn a reported defect into `unable_to_view`, however doubtful its description looks. Ask that reviewer once more, with the image-only call of `reviewers.md` (route 2). Record its answer with `check_review.py check --images-answer` (`reviewers.md`); without that the review's own `UI-VISUAL` entry stands. If the answer is still `yes`, the finding stands and the verdict is `REWORK`; if it is now `no` with a matching description, it is a `no`.
+- **When your own CLI cannot open an image**, you cannot check a description against it. Say so in the journal (`call: … — author could not open <files>`), and let the reviewers check each other: an image then counts as viewed only when **both** independent reviewers list it and their two descriptions agree on the screen, the state and one visible text. Where they disagree, ask both once more by route 2; still no agreement → the image was not viewed. With a stand-in in one seat there is nobody to cross-check, and the image was not viewed.
 - An image is **viewed** when at least one independent reviewer (a different provider from the author; a stand-in does not count) gave a `yes` or `no` that lists it with a matching description.
 - A `UI-VISUAL` finding cannot be rebutted by an adjudicator who did not view the image (`review.md` §10).
 
 When a required image of §5 was viewed by **no** independent reviewer:
 
-1. try once more with the other calling route for images that `reviewers.md` gives for that agent;
+1. try once more with the other calling route for images that `reviewers.md` gives for that agent (a route-2 answer is recorded with `check --images-answer`, then `merge` is run again);
 2. still not viewed → write `needs_human: view the proof images <files> — no independent reviewer could open them`; the report is `NOT DONE`, its "Open gaps / not verified" section carries `UI-VISUAL: images not viewed by an independent reviewer`, and the task is never auto-merged (`production.md` §4), whatever `land` says.

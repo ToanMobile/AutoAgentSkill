@@ -5,16 +5,33 @@ Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
-   "setup": "npm ci --ignore-scripts",
+   "setup": "python3 -m venv .venv && .venv/bin/pip install -q -e .",
    "tests": [{"name": "test_rejects_expired",
-              "cmd": "pytest tests/test_auth.py::test_rejects_expired -v",
-              "red_signal": "assert 401 == 200"}]}
+              "test_path": "tests/test_auth.py",
+              "cmd": ".venv/bin/pytest tests/test_auth.py::test_rejects_expired -v",
+              "red_signal": "assert 401 == 200"}],
+   "unchanged_guards": [{"path": "tests/test_legacy.py", "reason": "guard for AC-3",
+                         "pinned_at": "<sha of the commit that added it>"}],
+   "production_paths": ["src/model/PodSpec.java"]}
 
   timeout     seconds for each run of each command (default 600).
   setup       optional. A command run once in each of the two temporary
               worktrees before any test. A fresh worktree holds tracked files
               only: no node_modules, no virtualenv, no build cache. Every `cmd`
-              must work in such a clean checkout, after `setup`.
+              must work in such a clean checkout, after `setup`. It installs
+              only inside the worktree (.venv, node_modules, target), never
+              into a global or user-wide environment.
+  test_path   the file that holds the test, as in the plan. It must be a file
+              this diff adds or modifies.
+  unchanged_guards
+              optional. Changed test files that are not red -> green tests:
+              a guard test, a helper, test data. Each needs `path` and
+              `reason`. With `pinned_at` (the commit that added a guard
+              test) the file's content there must equal its content on HEAD.
+  production_paths
+              optional. Changed files the test-name rules would mistake for
+              tests (`PodSpec.java`, `src/spec/parser.go`): they are treated
+              as production and put back to base.
   name        the test's own name, exactly as the runner prints it
               (`test_rejects_expired`, `tests::adds`, `TestRejectsExpired`).
               It must appear, case-sensitively, in the output of the red run
@@ -29,9 +46,14 @@ Two temporary worktrees of HEAD are made once and reused for every test:
   reverted    every changed production file is put back to its base state
               (content, mode and symlink; added files removed; lockfiles go
               back too but do not count as a production change; test files
-              stay as on HEAD; a Rust file that exists on base keeps HEAD's
-              inline #[cfg(test)] module on top of the base production code);
+              stay as on HEAD; a modified Rust file gets the base content
+              with its `#[cfg(test)] mod … { … }` blocks replaced by HEAD's:
+              only whole, balanced test modules come from HEAD, and a
+              `#[cfg(test)]` on anything else stays as on base);
   head        untouched.
+Every test file this diff adds or modifies (and every Rust file whose inline
+test module changed) must be the `test_path` of an entry or be listed in
+`unchanged_guards`.
 For each test the script:
   1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason;
   2. runs it there once more: a pass, or a failure without red_signal, means
@@ -41,17 +63,23 @@ For each test the script:
 
 Result line and exit code:
   oracle: red_green=proven                         0
-  oracle: skipped (no production changes)          0
+  oracle: skipped (no production changes)          0  (and the spec lists no test)
   warning: oracle: compile_red; behavioral_red_unproven   0 (with --compile-red warn)
   BLOCKED: oracle: ...                             2  (vacuous test, no test changes,
-                                                       red_reason_mismatch, compile_red with block,
-                                                       changed test is flaky)
+                                                       tests listed but nothing put back to base,
+                                                       test file not covered, guard changed after
+                                                       it was pinned, red_reason_mismatch,
+                                                       compile_red with block, changed test is flaky)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
                                                        name not found, not green on HEAD)
 Usage error, bad spec, git error or interruption by a signal: 1 (the oracle
 did not run). Temporary worktrees are removed on every exit, including
 SIGTERM and SIGINT; leftovers of a run that was SIGKILLed are swept by the
 next run.
+
+Output is line-buffered: a line is printed before and after every setup and
+test run, and one every 60 seconds while a command is still running, so a
+watcher (`run_logged.py wait --idle`) sees that the oracle is alive.
 """
 import argparse
 import json
@@ -62,6 +90,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NEUTRAL = {"LICENSE", "CHANGELOG", "CHANGELOG.md", ".gitignore"}
@@ -91,7 +120,8 @@ SOME_TESTS = [
 ]
 GENERIC_SIGNALS = {"fail", "failed", "failure", "error", "errors", "panic", "panicked", "exception", "traceback",
                    "assert", "assertionerror", "assertion failed", "test failed", "not ok"}
-SPEC_KEYS = {"timeout", "setup", "tests"}
+SPEC_KEYS = {"timeout", "setup", "tests", "unchanged_guards", "production_paths"}
+HEARTBEAT = 60  # seconds between "still running" lines
 
 
 class Interrupted(BaseException):
@@ -140,18 +170,36 @@ def kill_group(proc):
         pass
 
 
-def run(cmd, cwd, timeout):
-    """Run a shell command in its own process group. Return (exit code or None on timeout, combined output)."""
+def say(text):
+    print(text, flush=True)
+
+
+def run(cmd, cwd, timeout, label):
+    """Run a shell command in its own process group. Return (exit code or None on timeout, combined output).
+
+    Prints a line when the command starts, one every HEARTBEAT seconds while it runs, and one when it ends.
+    """
+    say(f"  … {label}: started")
+    started = time.monotonic()
     proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True)
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        while True:
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                kill_group(proc)
+                out, _ = proc.communicate()
+                say(f"  … {label}: timed out after {int(timeout)}s")
+                return None, out.decode("utf-8", "replace")
+            try:
+                out, _ = proc.communicate(timeout=min(HEARTBEAT, left))
+                break
+            except subprocess.TimeoutExpired:
+                if timeout - (time.monotonic() - started) > 0:
+                    say(f"  … {label}: still running ({int(time.monotonic() - started)}s)")
         kill_group(proc)  # nothing the command left behind keeps running
+        say(f"  … {label}: ended (exit {proc.returncode}, {int(time.monotonic() - started)}s)")
         return proc.returncode, out.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired:
-        kill_group(proc)
-        out, _ = proc.communicate()
-        return None, out.decode("utf-8", "replace")
     except BaseException:
         kill_group(proc)
         try:
@@ -187,7 +235,7 @@ def load_spec(path):
         raise SpecError("the spec must be a JSON object")
     unknown = sorted(set(spec) - SPEC_KEYS)
     if unknown:
-        raise SpecError(f"unknown key(s) in the spec: {', '.join(unknown)} (allowed: timeout, setup, tests)")
+        raise SpecError(f"unknown key(s) in the spec: {', '.join(unknown)} (allowed: {', '.join(sorted(SPEC_KEYS))})")
     timeout = spec.get("timeout", 600)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise SpecError("`timeout` must be a positive number of seconds")
@@ -199,15 +247,39 @@ def load_spec(path):
         raise SpecError("`tests` must be a list")
     for i, test in enumerate(tests, 1):
         if not isinstance(test, dict):
-            raise SpecError(f"test {i} must be an object with name, cmd and red_signal")
-        for key in ("name", "cmd", "red_signal"):
+            raise SpecError(f"test {i} must be an object with name, test_path, cmd and red_signal")
+        for key in ("name", "test_path", "cmd", "red_signal"):
             value = test.get(key)
             if not isinstance(value, str) or not value.strip():
                 raise SpecError(f"test {i} has no `{key}` (a non-empty string is required)")
+        test["test_path"] = norm_path(test["test_path"])
         if test["red_signal"].strip().lower().rstrip(":!.") in GENERIC_SIGNALS:
             raise SpecError(f"test {i} ({test['name']}): red_signal `{test['red_signal']}` is generic; "
                             "use the assertion message or the wrong value the plan predicts")
-    return float(timeout), setup, tests
+    guards = spec.get("unchanged_guards", [])
+    if not isinstance(guards, list):
+        raise SpecError("`unchanged_guards` must be a list")
+    for i, guard in enumerate(guards, 1):
+        if not isinstance(guard, dict) or set(guard) - {"path", "reason", "pinned_at"}:
+            raise SpecError(f"unchanged_guards entry {i} must be an object with path, reason and optionally pinned_at")
+        for key in ("path", "reason"):
+            value = guard.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise SpecError(f"unchanged_guards entry {i} has no `{key}` (a non-empty string is required)")
+        if "pinned_at" in guard and (not isinstance(guard["pinned_at"], str) or not guard["pinned_at"].strip()):
+            raise SpecError(f"unchanged_guards entry {i}: `pinned_at` must be a commit when present")
+        guard["path"] = norm_path(guard["path"])
+    production = spec.get("production_paths", [])
+    if not isinstance(production, list) or any(not isinstance(p, str) or not p.strip() for p in production):
+        raise SpecError("`production_paths` must be a list of paths")
+    return float(timeout), setup, tests, guards, {norm_path(p) for p in production}
+
+
+def norm_path(path):
+    path = path.strip()
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def sweep_stale(root):
@@ -236,28 +308,124 @@ def sweep_stale(root):
     subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True)
 
 
-def revert_production(tree, base, head, root):
+RUST_CFG_TEST = re.compile(rb"#\[cfg\(test\)\]")
+RUST_MOD_OPEN = re.compile(rb"(?:\s|//[^\n]*\n|#\[[^\]\n]*\])*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+
+
+def rust_block_end(text, i):
+    """`i` is just past an opening `{`. Return the index just past its matching `}`, or None when it never closes.
+
+    Braces inside comments, strings, raw strings and char literals do not count.
+    """
+    depth, n = 1, len(text)
+    while i < n:
+        c = text[i:i + 1]
+        two = text[i:i + 2]
+        if two == b"//":
+            j = text.find(b"\n", i)
+            i = n if j < 0 else j + 1
+        elif two == b"/*":
+            level, i = 1, i + 2
+            while i < n and level:
+                if text[i:i + 2] == b"/*":
+                    level, i = level + 1, i + 2
+                elif text[i:i + 2] == b"*/":
+                    level, i = level - 1, i + 2
+                else:
+                    i += 1
+            if level:
+                return None
+        elif c == b'"':
+            i += 1
+            while i < n and text[i:i + 1] != b'"':
+                i += 2 if text[i:i + 1] == b"\\" else 1
+            if i >= n:
+                return None
+            i += 1
+        elif c == b"r" and re.match(rb"r#*\"", text[i:i + 300]) and not re.search(rb"\w$", text[max(0, i - 2):i].removesuffix(b"b")):
+            hashes = re.match(rb"r(#*)\"", text[i:i + 300]).group(1)
+            closing = b'"' + hashes
+            j = text.find(closing, i + 2 + len(hashes))
+            if j < 0:
+                return None
+            i = j + len(closing)
+        elif c == b"'":
+            literal = re.match(rb"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]{1,8}\}|.)|[^\\'\n][\x80-\xbf]*)'", text[i:i + 16])
+            i += len(literal.group(0)) if literal else 1     # otherwise a lifetime: skip the quote alone
+        elif c == b"{":
+            depth, i = depth + 1, i + 1
+        elif c == b"}":
+            depth, i = depth - 1, i + 1
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return None
+
+
+def rust_test_mods(text):
+    """Spans of every whole `#[cfg(test)] … mod name { … }` block, outermost only.
+
+    A `#[cfg(test)]` on anything else (a `use`, a function, `mod tests;`) is not a block and is left alone.
+    Return None when a test module's braces do not balance: the caller then keeps the base file whole.
+    """
+    spans, pos = [], 0
+    for found in RUST_CFG_TEST.finditer(text):
+        if found.start() < pos:
+            continue  # inside a block already taken
+        opener = RUST_MOD_OPEN.match(text, found.end())
+        if not opener:
+            continue
+        end = rust_block_end(text, opener.end())
+        if end is None:
+            return None
+        spans.append((found.start(), end))
+        pos = end
+    return spans
+
+
+def rust_with_head_tests(base_text, head_text):
+    """Base production code plus HEAD's inline test modules. Return (new text or None, test modules differ)."""
+    base_spans, head_spans = rust_test_mods(base_text), rust_test_mods(head_text)
+    if base_spans is None or head_spans is None:
+        return None, False
+    head_mods = [head_text[a:b] for a, b in head_spans]
+    base_mods = [base_text[a:b] for a, b in base_spans]
+    if not head_mods or head_mods == base_mods:
+        return None, False
+    kept, last = [], 0
+    for a, b in base_spans:
+        kept.append(base_text[last:a])
+        last = b
+    kept.append(base_text[last:])
+    body = b"".join(kept).rstrip() + b"\n"
+    return body + b"".join(b"\n" + mod + b"\n" for mod in head_mods), True
+
+
+def revert_production(tree, base, head, root, production_paths):
     """Put changed production files (and lockfiles) back to base inside `tree`.
 
-    Return (production paths reverted, lockfiles reverted, has test changes).
+    Return (production paths reverted, lockfiles reverted, changed test files, every added or modified path).
+    A changed test file is a test file the diff adds or modifies, or a modified Rust file whose inline
+    `#[cfg(test)]` module differs from the base.
     """
-    reverted, locks, tests_changed = [], [], False
+    reverted, locks, changed_tests, touched = [], [], [], set()
     raw = git("diff", "--name-status", "--no-renames", "-z", base, head, cwd=root).split("\0")
     for i in range(0, len(raw) - 1, 2):
         status, path = raw[i][0], raw[i + 1]
-        if is_test(path):
-            tests_changed = True
+        if status in "AM":
+            touched.add(path)
+        if is_test(path) and path not in production_paths:
+            if status in "AM":
+                changed_tests.append(path)
             continue
         lock = is_lock(path)
         if is_neutral(path) and not lock:
             continue
         target = os.path.join(tree, path)
-        head_tests = None
+        head_text = None
         if path.endswith(".rs") and status == "M" and not os.path.islink(target) and os.path.isfile(target):
             head_text = open(target, "rb").read()
-            head_cut = head_text.find(b"#[cfg(test)]")
-            if head_cut >= 0:
-                head_tests = head_text[head_cut:]
         if status == "A":
             git("rm", "-q", "-f", "--ignore-unmatch", "--", path, cwd=tree)
             if os.path.lexists(target):
@@ -265,17 +433,20 @@ def revert_production(tree, base, head, root):
         else:
             # Content, mode and symlink-ness all come back from the base.
             git("checkout", base, "--", path, cwd=tree)
-        if head_tests is not None and not os.path.islink(target) and os.path.isfile(target):
-            # Keep HEAD's inline test module on top of the base production code.
+        if head_text is not None and not os.path.islink(target) and os.path.isfile(target):
             base_text = open(target, "rb").read()
-            base_cut = base_text.find(b"#[cfg(test)]")
-            base_tests = b"" if base_cut < 0 else base_text[base_cut:]
-            if head_tests != base_tests:
-                tests_changed = True
-            with open(target, "wb") as handle:
-                handle.write((base_text if base_cut < 0 else base_text[:base_cut]) + head_tests)
+            if RUST_CFG_TEST.search(head_text) or RUST_CFG_TEST.search(base_text):
+                merged, differ = rust_with_head_tests(base_text, head_text)
+                if merged is not None:
+                    # Only HEAD's whole test modules are laid over the base production code.
+                    with open(target, "wb") as handle:
+                        handle.write(merged)
+                    if differ:
+                        changed_tests.append(path)
+                elif rust_test_mods(base_text) is None or rust_test_mods(head_text) is None:
+                    say(f"oracle: {path}: an inline test module does not parse; the file stays whole as on base")
         (locks if lock else reverted).append(path)
-    return reverted, locks, tests_changed
+    return reverted, locks, changed_tests, touched
 
 
 def parse_args(argv):
@@ -290,26 +461,64 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def oracle(args, timeout, setup, tests, root, work):
+def blob(root, commit, path):
+    """The blob hash of `path` at `commit`, or None when it is not there."""
+    done = subprocess.run(["git", "--literal-pathspecs", "rev-parse", "--verify", "-q", f"{commit}:{path}"],
+                          cwd=root, capture_output=True)
+    return done.stdout.decode().strip() if done.returncode == 0 else None
+
+
+def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
     reverted_tree, head_tree = os.path.join(work, "reverted"), os.path.join(work, "head")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
     head = git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=root).strip()
 
     git("worktree", "add", "--detach", reverted_tree, head, cwd=root)
-    reverted, locks, tests_changed = revert_production(reverted_tree, base, head, root)
-    if not reverted:
-        print("oracle: skipped (no production changes)")
+    reverted, locks, changed_tests, touched = revert_production(reverted_tree, base, head, root, production_paths)
+    stray = sorted(production_paths - touched)
+    if stray:
+        raise SpecError(f"production_paths names file(s) this diff does not add or modify: {', '.join(stray)}")
+    stray = sorted({t["test_path"] for t in tests} - touched)
+    if stray:
+        raise SpecError(f"test_path names file(s) this diff does not add or modify: {', '.join(stray)}")
+    for guard in guards:
+        if blob(root, head, guard["path"]) is None:
+            raise SpecError(f"unchanged_guards names a file that is not on HEAD: {guard['path']}")
+    if not reverted and not locks:
+        if tests:
+            say("BLOCKED: oracle: tests listed but no production file was put back to base "
+                "(a changed production file is being read as a test: list it in production_paths)")
+            return 2
+        say("oracle: skipped (no production changes)")
         return 0
-    if not tests_changed or not tests:
-        print("BLOCKED: oracle: no test changes detected for production diff")
+    if not reverted and not tests:
+        say("oracle: skipped (no production changes)")
+        return 0
+    if not changed_tests or not tests:
+        say("BLOCKED: oracle: no test changes detected for production diff")
         return 2
+    covered = {t["test_path"] for t in tests} | {g["path"] for g in guards}
+    uncovered = [path for path in changed_tests if path not in covered]
+    if uncovered:
+        for path in uncovered:
+            say(f"BLOCKED: oracle: test file not covered {path}")
+        return 2
+    for guard in guards:
+        if "pinned_at" not in guard:
+            continue
+        pinned = blob(root, guard["pinned_at"].strip(), guard["path"])
+        if pinned is None:
+            raise SpecError(f"unchanged_guards: {guard['path']} does not exist at pinned_at {guard['pinned_at']}")
+        if pinned != blob(root, head, guard["path"]):
+            say(f"BLOCKED: oracle: guard test changed after it was pinned {guard['path']}")
+            return 2
     git("worktree", "add", "--detach", head_tree, head, cwd=root)
-    print(f"oracle: {len(reverted)} production file(s) put back to base: {', '.join(reverted[:5])}"
-          + (f" (+ {len(locks)} lockfile(s))" if locks else ""))
+    say(f"oracle: {len(reverted)} production file(s) put back to base: {', '.join(reverted[:5])}"
+        + (f" (+ {len(locks)} lockfile(s))" if locks else ""))
 
     if setup:
         for label, tree in (("reverted", reverted_tree), ("HEAD", head_tree)):
-            code, out = run(setup, tree, timeout)
+            code, out = run(setup, tree, timeout, f"setup on the {label} tree")
             if code != 0:
                 why = "timeout" if code is None else f"exit {code}"
                 print(f"  setup on the {label} tree: {why}\n{tail(out)}")
@@ -320,7 +529,7 @@ def oracle(args, timeout, setup, tests, root, work):
     for test in tests:
         name, cmd, red_signal = test["name"], test["cmd"], test["red_signal"]
 
-        code, out = run(cmd, reverted_tree, timeout)
+        code, out = run(cmd, reverted_tree, timeout, f"{name}: run 1 on the reverted tree")
         if code is None:
             print(f"  {name}: timed out on the reverted tree\n{tail(out)}")
             print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
@@ -350,7 +559,7 @@ def oracle(args, timeout, setup, tests, root, work):
                 print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
                 return 3
             if not args.no_rerun:
-                code2, out2 = run(cmd, reverted_tree, timeout)
+                code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree")
                 if code2 is None or killed(code2):
                     print(f"  {name}: the rerun on the reverted tree timed out or was killed\n{tail(out2)}")
                     print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
@@ -365,7 +574,7 @@ def oracle(args, timeout, setup, tests, root, work):
                     return 2
             print(f"  {name}: red on reverted tree (exit {code}, red_signal found)")
 
-        code3, out3 = run(cmd, head_tree, timeout)
+        code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree")
         if code3 is None or killed(code3):
             why = "timeout" if code3 is None else f"killed by a signal, exit {code3}"
             print(f"  {name}: not green on HEAD ({why})\n{tail(out3)}")
@@ -401,7 +610,11 @@ def main(argv):
     except SystemExit as stop:  # argparse: 0 after --help, 2 on a usage error
         return 0 if stop.code == 0 else 1
     try:
-        timeout, setup, tests = load_spec(args.spec)
+        sys.stdout.reconfigure(line_buffering=True)   # a log file must see each line as it is printed
+    except (AttributeError, ValueError):
+        pass
+    try:
+        timeout, setup, tests, guards, production_paths = load_spec(args.spec)
     except SpecError as err:
         print(f"oracle did not run: {err}", file=sys.stderr)
         return 1
@@ -420,7 +633,10 @@ def main(argv):
         work = tempfile.mkdtemp(prefix="aas-oracle.")
         with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
-        return oracle(args, timeout, setup, tests, root, work)
+        return oracle(args, timeout, setup, tests, guards, production_paths, root, work)
+    except SpecError as err:
+        print(f"oracle did not run: {err}", file=sys.stderr)
+        return 1
     except subprocess.CalledProcessError as err:
         detail = (err.stderr or b"").decode("utf-8", "replace").strip() or f"exit {err.returncode}"
         print(f"oracle did not run: git failed: {' '.join(str(a) for a in err.cmd[:4])}…: {detail}", file=sys.stderr)

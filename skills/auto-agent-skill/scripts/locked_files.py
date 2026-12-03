@@ -20,7 +20,10 @@ included: sensitive paths, control files, secret-scanner files, runner
 configuration, manifests, agent configuration, a file that carries an
 `aaf:allow(` marker on the base or on the head, a gate file, a symlink or a
 submodule. An existing test or test-data file is locked when it is modified,
-deleted or renamed; adding a new one is free.
+deleted or renamed; adding a new one is free. The reason of such a line says
+whether the change only adds lines (`existing test, additions only`) or also
+changes or removes existing ones (`existing test, lines changed or removed`);
+the tier rules of the plan read that difference.
 
 Exit codes: 0 no locked change, 3 locked changes present, 1 usage or git error.
 """
@@ -47,6 +50,9 @@ HUMAN = [
     ".gemini/settings*.json", ".codex/config*", ".cursor/hooks*", ".cursor/hooks/**", ".husky/**",
     ".githooks/**", ".pre-commit-config.*", ".mcp.json", ".npmrc", ".gitattributes", ".gitmodules",
     ".adb-allowlist", ".adb-denylist",
+    # Who must review, what the editor or shell runs on its own, the third agent's settings and hooks.
+    "CODEOWNERS", ".envrc", ".vscode/tasks.json", ".grok/config*", ".grok/settings*", ".grok/sandbox.toml",
+    ".grok/requirements.toml", ".grok/hooks*", ".grok/hooks/**", ".grok/plugins/**",
 ]
 RUNNER = [
     "jest.config.*", "vitest.config.*", "pytest.ini", "conftest.py", "tox.ini", "setup.cfg", "phpunit.xml*",
@@ -147,10 +153,22 @@ def under(path, gate_files):
     return any(path == g or path.startswith(g + "/") for g in gate_files)
 
 
-def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked):
+def additions_only_paths(base, head):
+    """Modified paths in which no existing line was changed or removed (binary files never qualify)."""
+    fields = text(git("diff", "--numstat", "-z", "--no-renames", base, head, "--")).split("\0")
+    paths = set()
+    for field in fields:
+        parts = field.split("\t", 2)
+        if len(parts) == 3 and parts[1] == "0" and parts[0].isdigit():
+            paths.add(parts[2])
+    return paths
+
+
+def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only=frozenset()):
     """Return (tier, reason) or None when the change is not locked.
 
     `marked` is the set of paths (old or new) whose blob carries an allow marker.
+    `additions_only` is the set of modified paths where nothing was changed or removed.
     """
     if "120000" in (old_mode, new_mode):
         return "human", "symlink"
@@ -174,7 +192,9 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked)
     if status == "A":
         return None  # a new test file is free
     if is_test(old_path):
-        return "soft", "existing test"
+        if status == "M" and old_path in additions_only:
+            return "soft", "existing test, additions only"
+        return "soft", "existing test, lines changed or removed"
     return None
 
 
@@ -232,8 +252,9 @@ def main(argv):
                 specs.append(f"{args.head}:{new_path}")
         marked = {spec.split(":", 1)[1] for spec in marked_objects(specs)}
         locked = []
+        additions_only = additions_only_paths(args.base, args.head)
         for old_mode, new_mode, new_blob, status, old_path, new_path in rows:
-            verdict = classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked)
+            verdict = classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only)
             if not verdict:
                 continue
             locked.append({"tier": verdict[0], "status": status, "path": new_path, "old_path": old_path,

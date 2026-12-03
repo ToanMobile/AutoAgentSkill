@@ -10,21 +10,28 @@ HEAD_BEFORE=$(git rev-parse HEAD)
 git status --porcelain                        # must print nothing
 G="$EV/gate-$(git rev-parse --short HEAD)"    # $EV = $ROOT/.aas/tasks/<slug>.evidence
 mkdir -p "$G"
+LOCK="$ROOT/.aas/tasks/<slug>.lock"            # the task lock; long commands keep its mtime fresh (--touch)
+RUNS="$ROOT/.aas/tasks/<slug>.runs"            # register of detached commands (--register)
 ```
 
-`$G` holds everything this gate run produces: `static.txt`, `locked.txt`, `cmd-<n>.log`, `ORACLE.json`, `oracle/`, `oracle.txt`, `mutation.txt`, `receipt.txt`. A gate result is `[ran]` only when the command and its exit code are in `$G` or in the journal. Anything you concluded by reading is `[agent-reported]`.
+`$G` holds everything this gate run produces: `static.txt`, `locked.txt`, `store.txt`, `proof.txt`, `cmd-<n>.log` and `cmd-<n>.err` (or the run directory `cmd-<n>/` of a detached command), `ORACLE.json`, `oracle/`, `oracle.txt`, `char-base.log`, `mutation.txt`, `receipt.txt`. A gate result is `[ran]` only when the command and its exit code are in `$G` or in the journal. Anything you concluded by reading is `[agent-reported]`.
 
 Shell variables do not survive between an agent's tool calls. Either run a block in one call, or write the real value (sha, temp directory) down and reuse exactly that value.
 
 ## How the result is computed
 
 - Steps 1, 2, 3 and 5 are **early blocks**. A change to a human-only file that the original request does not name (step 4) is also an early block. With any early block, **no command runs** at step 7; record `commands skipped: an earlier step blocked`.
-- A locked file **awaiting approval** (step 4) is not an early block. Set the lock reason aside, run steps 5 to 9 in full and compute a **provisional result** as if there were no lock:
-  - provisional result `CLEAR` → the gate is `BLOCKED: head lock…`, with the line `lock is the only blocking reason; commands, proof and oracle passed`. Only this case may go on to station 5 to ask for approval;
-  - provisional result other than `CLEAR` → the gate carries those reasons together with the lock reason and goes through `unblock.md` like any red gate. Do not write the "lock is the only blocking reason" line.
+- A **reason that waits for someone else** is not an early block. There are two kinds: a locked file **awaiting approval** (step 4), and **area evidence that cannot be produced on this machine** (step 10; a dependency audit with no audit tool is the `DEP` case of it). Set the waiting reasons aside, run steps 5 to 9 in full and compute a **provisional result** as if they were not there:
+  - provisional result `CLEAR` → the gate is `BLOCKED: <the waiting reason>` (`head lock…`, `prod: evidence unavailable for <AREA>`), with one line that names what waits: `lock is the only blocking reason; commands, proof and oracle passed`, `area evidence is the only blocking reason; …`, or `lock and area evidence are the only blocking reasons; …`. Only this case may go on to station 5. **This receipt is never rewritten after the review**: it keeps `GATE BLOCKED` and its "only blocking reason" line, and whether the lock was approved is read from `$EV/review-merged.json` (step 4, "What lifts a lock");
+  - provisional result other than `CLEAR` → the gate carries those reasons together with the waiting reasons and goes through `unblock.md` like any red gate. Do not write the "only blocking reason" line.
+- **What a waiting reason needs.** A hard-tier or soft-tier lock is lifted by the review (step 4). Three waiting reasons can only be lifted by a human; none of them climbs the unblock ladder. Review runs in full, the PR is opened, the report is `NOT DONE`, and the change is **never auto-merged**:
+  - a human-only file the request names → `needs_human: approve the diff of <file> on the PR` (step 4);
+  - a hard-tier lock whose review ended `PASS` only after adjudication, with a stand-in seated, or with one independent reviewer → `needs_human: approve the locked-file diff <paths> on the PR` (step 4);
+  - area evidence that cannot be produced here → `needs_human: run <what> for <AREA>`; for a missing audit tool, `needs_human: run a dependency audit for <manifest>` (step 10).
+- A **disputed `SEC-001` hit** (step 3) is the opposite case: nothing is provisional, the gate stays `BLOCKED`, and no PR is opened.
 - `BLOCKED` beats `UNVERIFIED`. `CLEAR` means no blocking reason is left.
 - The oracle (step 8) runs last, only when the result (or provisional result) up to that point is `CLEAR`, and it can only tighten the result.
-- An approval at station 5 lifts exactly the lock reason. It never stands in for a command that did not run or an oracle that did not run.
+- An approval at station 5 lifts exactly the lock reason. It never stands in for a command that did not run or an oracle that did not run, and it never lifts an area-evidence reason.
 
 ## 1. Hidden files
 
@@ -43,7 +50,7 @@ git ls-files --others --exclude-standard    # an untracked file counts as added
 
 Four kinds: added, modified, deleted, renamed (keep the old path too). Compare the set with the task scope and with the plan's `files_to_change`.
 
-**Recompute the tier and the risk areas from the real diff.** Apply the tier rules (`plan.md` §3, including the promotions to tier L) and the risk-area trigger table (`production.md` §1) to this file set. If the tier goes up, the task carries the new tier from here on (tier L: full gate, no stand-in). The diff touches an area the plan did not declare → `BLOCKED: plan: undeclared risk area <area>`; go back to station 1 and add it to `risk_areas`.
+**Recompute the tier and the risk areas from the real diff.** Apply the tier rules (`plan.md` §3, including the promotions to tier L) and the risk-area trigger table (`production.md` §1) to this file set. An existing test file counts as high-risk only when the branch removed or changed a line in it: `git diff --numstat "$BASE" HEAD -- <file>` shows a non-zero removed count. A file that only gained lines stays a soft-tier locked file (step 4) and does not promote the task to tier L. If the tier goes up, the task carries the new tier from here on (tier L: full gate, no stand-in). The diff touches an area the plan did not declare → `BLOCKED: plan: undeclared risk area <area>`; go back to station 1 and add it to `risk_areas`.
 
 A file outside the scope (the scope paths on `spec:`, plus files added by a big `decision:`) → `BLOCKED: scope: N file(s) outside the task scope`. Take that change off the branch. Never widen the scope yourself to pass this step.
 
@@ -59,17 +66,19 @@ Exit 0: no critical finding. Exit 2: at least one critical finding. Exit 1: the 
 
 | Rule | Severity | Catches | Does not apply in |
 |---|---|---|---|
-| `SEC-001` | Critical | PEM private key; tokens `AKIA…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `sk-…` (including `sk-ant-`, `sk-proj-`), `glpat-`, `xoxb-`/`xoxp-` and the other `xox?-` forms, `AIza…`, `sk_live_`/`rk_live_`, a JWT, a password inside a URL (`scheme://user:pass@`), a GCP service-account key | Applies everywhere, including tests, comments and docs |
+| `SEC-001` | Critical | PEM private key; tokens `AKIA…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `sk-…` (including `sk-ant-`, `sk-proj-`), `glpat-`, `xoxb-`/`xoxp-` and the other `xox?-` forms, `AIza…`, `sk_live_`/`rk_live_`, a JWT, a password inside a URL (`scheme://user:pass@`; not flagged when the password part is entirely one placeholder: `${...}`, `$NAME`, `{...}`, `{{...}}`, `%s`, `%(name)s`, `<...>`), a GCP service-account key | Applies everywhere, including tests, comments and docs |
 | `SEC-002` | Warn | A name that contains `password`, `passwd`, `secret`, `token`, `api_key` or `apikey` (any case; snake, kebab or camel; a quoted key or not) given, by `=`, `:` or `=>`, a quoted string of 4 or more characters with at most one space (a sentence of UI copy is not flagged) | Applies everywhere |
 | `LAZY-001` | Critical | Placeholder text "... existing code ...", "TODO: implement" (also in comments and `.md`). Code: `todo!(`, `unimplemented!(`, `NotImplementedError` | The code part skips comments and docs; in tests, `pytest.raises(NotImplementedError)` and `assertRaises(...)` are exempt |
 | `ERR-001` | Critical | Empty `catch (...) { }`; `except …: pass`; JS `.catch(() => {})`; Go `if err != nil { }` with an empty body — each also when the opener and the empty body sit on separate added lines with only comment or blank lines between; a comment inside the braces is not a body | Comments, docs |
-| `LOG-001` | Warn | `console.log(`, `System.out.println(`, `.printStackTrace(`, `dbg!(` | Test files, comments, docs |
+| `LOG-001` | Warn | `console.log(`, `System.out.println(`, `.printStackTrace(`, `dbg!(` | Test files, comments, docs. `console.log(` and `System.out.println(` are reported as `info` (no points) when the base version of the same file already makes that call — the program's own output channel; the line shows `base=<line>`. A new file gets no such exemption, and `.printStackTrace(` and `dbg!(` never do |
 | `TEST-SKIP` | Warn | A disabled or skipped test: Rust `#[ignore]`; JS `xit`/`fit`/`xdescribe`/`.skip`/`.only`/`.todo`; pytest `mark.skip`/`skipif`/`xfail`; JUnit `@Ignore`/`@Disabled`; Go `t.Skip`/`t.Skipf`/`t.SkipNow`; C# `[Ignore]`/`Skip=`; Swift `XCTSkip` | Outside test files (for Rust: every `.rs` file) |
-| `ALLOW-001` | Warn | Every newly added `aaf:allow(` marker, whatever is inside the parentheses | — |
+| `ALLOW-001` | Warn | Every newly added `aaf:allow(` marker, whatever is inside the parentheses. Each line ends with `suppresses=<RULE>` or `suppresses=none`, which `mech_score.py` reads (`review.md` §2) | — |
 
 A comment is a line that holds nothing but a comment: code after a closed `/* … */` on the same line is still checked. A doc is a `.md`, `.markdown`, `.rst` or `.adoc` file; `.txt` is not.
 
 Only Critical blocks: `BLOCKED`, reason `static checks: N critical finding(s)`. Warn findings go into the receipt and cost points at station 5.
+
+**A `SEC-001` hit you believe is a false positive.** No agent may clear it: not you, not a reviewer, not a vote, and there is no marker for it. If the value can be written another way that is still correct (read it from the environment, use a placeholder), do that and gate again. Otherwise the gate stays `BLOCKED`; write `needs_human: confirm SEC-001 false positive at <path>:<line>`; the task ends `NOT DONE` without entering the unblock ladder (`unblock.md`, direct exits). **Do not push the branch and do not open a PR:** if the hit is real, the secret must not leave the machine.
 
 **The repo's own secret scanner.** When its configuration exists **on base** (`git show "$BASE":.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.yml`, `.secrets.baseline`, or a hook entry for one of them in `.pre-commit-config.*`), run it over the same range with redaction on, for example:
 
@@ -81,9 +90,9 @@ detect-secrets-hook --baseline .secrets.baseline $(git diff --name-only --diff-f
 
 A finding → `BLOCKED`, reason `static checks: secret scanner: N finding(s)`; record `path:line` only. The scanner is configured but not installed → record `secret scanner: not run (tool missing)` as a Warn; when the task carries risk area `SEC` or `PRIV`, that is `UNVERIFIED: secret scanner configured but not installed`. Never add an ignore entry or a baseline entry to make a finding go away: the scanner's files are locked files.
 
-**Skipped by the scan** (except `SEC-001`, which is still checked inside these directories)**:** directories `target`, `build`, `node_modules`, `dist`, `.gradle`, `Pods`. **Skipped entirely:** every `*.lock` and lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.sum`, `Package.resolved`, `Cargo.lock`, `Gemfile.lock`, `poetry.lock`, `composer.lock`, `Podfile.lock`); binary files.
+**Skipped by every rule except `SEC-001`:** directories `target`, `build`, `node_modules`, `dist`, `.gradle`, `Pods`, and every `*.lock` and lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.sum`, `Package.resolved`, `Cargo.lock`, `Gemfile.lock`, `poetry.lock`, `composer.lock`, `Podfile.lock`) — a registry URL with a password in a lockfile is still a secret. **Skipped entirely:** binary files.
 
-**A test file** is one that sits under `tests`, `test`, `__tests__`, `androidTest`, `integrationTest`, `spec`, `e2e`; or is named `test_*`, or contains `_test.`, `.test.`, `.spec.`; or whose name ends in `Test`, `Tests`, `Spec`; or sits under a test-data directory `testdata`, `fixtures`, `golden`, `snapshots`. Step 4 and the oracle use this same definition.
+**A test file** is one that sits under `tests`, `test`, `__tests__`, `androidTest`, `integrationTest`, `spec`, `e2e`; or is named `test_*`, or contains `_test.`, `.test.`, `.spec.`; or whose name ends in `Test`, `Tests`, `Spec`; or sits under a test-data directory `testdata`, `fixtures`, `golden`, `snapshots`. Step 4 and the oracle use this same definition; the oracle alone takes the plan's `production_paths` as exceptions (step 8).
 
 **Suppression marker:** `aaf:allow(<RULE>) <reason>` written on the line itself turns off exactly that rule on exactly that line, and only when a reason follows it in the same comment. `SEC-001` cannot be suppressed. Every added marker is reported as `ALLOW-001` and counted in `suppressions`, whether or not it suppressed anything. **A file that carries the marker becomes a locked file** (step 4), so adding a marker means going through approval.
 
@@ -104,7 +113,7 @@ Pass one `--gate-file` for **every** file the gate commands of step 7 rely on (s
 | Existing tests | Every test file and test-data file by the definition of step 3 (`tests/`, `test/`, `__tests__/`, `androidTest/`, `integrationTest/`, `spec/`, `e2e/`; `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `*Test`, `*Tests`, `*Spec`; `testdata/`, `fixtures/`, `golden/`, `snapshots/`) |
 | Test and build runner configuration | `jest.config.*`, `vitest.config.*`, `pytest.ini`, `conftest.py`, `tox.ini`, `setup.cfg`, `phpunit.xml*`, `karma.conf.*`, `playwright.config.*`, `cypress.config.*`, `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `.golangci.y*ml`, `gradlew`, `settings.gradle*`, `gradle/wrapper/**`, `gradle.properties`, `gradle/libs.versions.toml`, `buildSrc/**`, `Makefile`, `GNUmakefile`, `Dockerfile*`, `docker-compose*.y*ml` |
 | Manifests | `Cargo.toml`, `package.json`, `build.rs`, `build.gradle*`, `pyproject.toml`, `requirements*.txt`, `setup.py`, `go.mod`, `Podfile`, `Package.swift`, `pom.xml`, `Gemfile`, `composer.json`, `pubspec.yaml`, `*.csproj` |
-| Control | `.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`, `.autofactory/**`, `.aas/**`, `.adb-allowlist`, `.adb-denylist`, `.gitattributes`, `.gitmodules`, `.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `.npmrc`, secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.yml`, `.trufflehog.yaml`, `.secrets.baseline`) |
+| Control | `.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`, `.autofactory/**`, `.aas/**`, `.adb-allowlist`, `.adb-denylist`, `.gitattributes`, `.gitmodules`, `.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `.npmrc`, `CODEOWNERS`, `.envrc`, `.vscode/tasks.json`, secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.yml`, `.trufflehog.yaml`, `.secrets.baseline`) |
 | Agent configuration | `.claude/**`, `CLAUDE.md`, `.mcp.json`, `.agents/**`, `AGENTS.md`, `.agent/**`, `.gemini/**`, `GEMINI.md`, `.codex/**`, `.opencode/**`, `.grok/**`, `GROK.md`, `.cursor/**` |
 | Sensitive paths | `.env*`, `*.pem`, `*.p12`, `*.jks`, `*.keystore`, `id_rsa*`, `credentials*.json`, `**/secrets/**`, provisioning profiles (`*.mobileprovision`, `*.provisionprofile`), `google-services.json`, `GoogleService-Info.plist` |
 
@@ -124,9 +133,9 @@ Every pattern matches at **any depth** of the tree (`pkg/.claude/settings.json`,
 
 | Tier | Contains | Who approves |
 |---|---|---|
-| Human-only | `.autofactory/**`, `.aas/**`; CI definitions (`.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`); agent hook and settings files (`.claude/settings*.json`, `.claude/hooks/**`, `.agents/hooks.json`, `.agent/hooks.json`, `.gemini/settings*.json`, `.codex/config*`, `.cursor/hooks*`, `.cursor/hooks/**` and equivalents); git and commit hooks (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`); secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.y*ml`, `.secrets.baseline`); `.mcp.json`, `.npmrc`, `.gitattributes`, `.gitmodules`, `.adb-allowlist`, `.adb-denylist`; every sensitive path; every script named by a gate command; symlinks, submodules, nested repos | **No agent can approve**, and two reviewer `PASS` verdicts are not enough. See "Human-only files" below |
-| Hard | Every other locked file that is not purely a test: manifests, runner configuration, agent instructions (`CLAUDE.md`, `AGENTS.md`, skills), files carrying an allow marker | A **consensus PASS** from two reviewers whose provider differs from yours, at station 5. A `PASS` reached through adjudication is not enough; a stand-in is not enough |
-| Soft | Existing test files only | Review `PASS` at station 5 |
+| Human-only | `.autofactory/**`, `.aas/**`; CI definitions (`.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`); agent hook and settings files (`.claude/settings*.json`, `.claude/hooks/**`, `.agents/hooks.json`, `.agent/hooks.json`, `.gemini/settings*.json`, `.codex/config*`, `.cursor/hooks*`, `.cursor/hooks/**`, `.grok/config*`, `.grok/settings*`, `.grok/sandbox.toml`, `.grok/requirements.toml`, `.grok/hooks*`, `.grok/hooks/**`, `.grok/plugins/**` and equivalents); `CODEOWNERS` (who must approve), `.envrc` and `.vscode/tasks.json` (commands a tool runs on its own); git and commit hooks (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`); secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.y*ml`, `.secrets.baseline`); `.mcp.json`, `.npmrc`, `.gitattributes`, `.gitmodules`, `.adb-allowlist`, `.adb-denylist`; every sensitive path; every script named by a gate command; symlinks, submodules, nested repos | **No agent can approve**, and two reviewer `PASS` verdicts are not enough. See "Human-only files" below |
+| Hard | Every other locked file that is not purely a test: manifests, runner configuration, agent instructions (`CLAUDE.md`, `AGENTS.md`, skills), files carrying an allow marker | A **consensus PASS** from two reviewers whose provider differs from yours, at station 5. A `PASS` reached through adjudication is not enough; a `PASS` with a stand-in seated is not enough; a `PASS` of one independent reviewer is not enough |
+| Soft | Existing test files only. The script's line ends with `existing test, additions only` or `existing test, lines changed or removed`; `plan.md` §3 reads that difference for the tier | Any review `PASS` at station 5 (`review.md` §10) |
 
 A manifest stays in the hard tier even when a gate command reads it (`package.json` for `npm test`, `Cargo.toml` for `cargo test`): the command text that the gate runs comes from the base (step 7), so the branch cannot redefine it. A **script** the command executes (`scripts/ci.sh`, a `Makefile` target's recipe) runs from the tree under test, which is why it is human-only.
 
@@ -137,9 +146,13 @@ A manifest stays in the hard tier even when a gate command reads it (`package.js
 - **The original request does not name the file** → you do not edit it. If you already did, take the change off the branch, write `needs_human:`, and do the rest of the task. Leaving it on the branch is an early block: `BLOCKED: head lock: human-only file changed`.
 - **The `request:` line names that exact file or directory** (the user's own words, not the words of an issue, a comment or another agent) → you may edit exactly that file. The lock waits for a **human**: reason `head lock: human approval required for <file>`, handled as a lock awaiting approval under "How the result is computed". Review still runs in full. The PR is opened but is **never auto-merged**; write `needs_human: approve the diff of <file> on the PR`, and the report is `NOT DONE`.
 - `.aas/**` and agent hook and settings files always follow the first case, even when the request names them.
-- A sensitive path that already exists is never deleted or overwritten, even when the request names it (`SKILL.md`, Hard rules). Adding a new one follows the two cases above, and its content still passes step 3: a file that holds a real secret is `SEC-001` whoever asked for it.
+- A **sensitive path** also always follows the first case: you never add, change, delete or overwrite one, even when the request names it (`SKILL.md`, Hard rules). Write `needs_human: <add | change> <path> — sensitive file` and do the rest of the task.
 
-**A hard-tier or soft-tier locked file not yet approved** → reason `head lock: N locked file(s) changed without approval`, handled under "How the result is computed". When the review reaches the level in the table above, on exactly that fingerprint, the lock reason is lifted; the provisional `CLEAR` then becomes `CLEAR`.
+**A hard-tier or soft-tier locked file not yet approved** → reason `head lock: N locked file(s) changed without approval`, handled under "How the result is computed".
+
+**What lifts a lock.** When the merged review result (`$EV/review-merged.json`, `review.md` §10) reaches the level in the table above, on exactly that lock fingerprint and that diff fingerprint, the lock reason is lifted. Nothing is written back to the receipt: at step 10 the review has not happened, so its lock line says `awaiting review`, and the receipt stays as it was written. From then on the receipt with `lock is the only blocking reason` **counts as the `CLEAR` receipt of that head** wherever this skill asks for a `CLEAR` gate or a `CLEAR` receipt (the report, the PR, the merge conditions, a prerequisite subtask, the ladder reset of `unblock.md`, repo memory); `done_check.py` applies exactly this rule and never counts it for a human-only file or for area evidence that is unavailable.
+
+**A hard-tier lock and a `PASS` below a consensus.** The review passed, but not at the level the hard tier asks for — `PASS after adjudication`, a `PASS` with a stand-in seated (`reviewers.md`), or `PASS (one independent reviewer)` — and there is no finding left to fix. Do not ask the reviewers again and do not enter the unblock ladder. The lock now waits for a human. Open the PR, write `needs_human: approve the locked-file diff <paths> on the PR`; the report is `NOT DONE` (`done_check.py` lists the item) and the change is **never auto-merged**. A `REWORK` is not this case: fix the findings and review again.
 
 ## 5. Mobile app
 
@@ -158,7 +171,7 @@ Run this when the repo has an Android or iOS project. How to detect each rule, h
 | `IOS-101` | Warn | The privacy manifest lacks a category that is in use |
 | `IOS-102` | Warn | A purpose string that is too short |
 
-Save the detection commands of `store.md` §2 and their output to `$G/store.txt`. Whatever static reading cannot settle is recorded as a Warn under `unresolved`.
+Save the detection commands of `store.md` §2 and their output to `$G/store.txt`. Whatever static reading cannot settle is recorded as a Warn under `unresolved`. Step 5 reads tracked source files only (`git grep`). When step 7 builds the app, run the Android rules again on the merged manifest and append them to `$G/store.txt` under `merged manifest:`; with no build, `unresolved` items stay `unresolved — no build in this gate` (`store.md` §1).
 
 ## 6. UI evidence (proof)
 
@@ -175,7 +188,7 @@ Capture sources, one per platform. Record the exact command in `$G/proof.txt`:
 
 | Surface | Capture |
 |---|---|
-| Web | `npx playwright screenshot --viewport-size=390,844 --full-page http://127.0.0.1:<port>/<route> "$EV/proof/<name>.png"`, or `chrome --headless=new --window-size=390,844 --screenshot="$EV/proof/<name>.png" http://127.0.0.1:<port>/<route>`. The server is local and serves the build of the commit under gate; never a shared or deployed environment |
+| Web | The repo's own, pinned browser runner: `node_modules/.bin/playwright screenshot --viewport-size=390,844 --full-page http://127.0.0.1:<port>/<route> "$EV/proof/<name>.png"` (the same as `npx --no-install playwright …`; never a bare `npx playwright`, which may download an unpinned copy at run time), or a browser already installed on the machine: `chrome --headless=new --window-size=390,844 --screenshot="$EV/proof/<name>.png" http://127.0.0.1:<port>/<route>`. Neither is available → no usable browser (last paragraph of this step). The server is local and serves the build of the commit under gate; never a shared or deployed environment |
 | Android | `adb -s <serial> exec-out screencap -p > "$EV/proof/<name>.png"` after installing the build of this commit |
 | iOS simulator | `xcrun simctl io booted screenshot "$EV/proof/<name>.png"` after installing the build of this commit |
 | Unity | A play-mode test or editor method that calls `ScreenCapture.CaptureScreenshot("<path>")`, run with `Unity -batchmode -runTests -testPlatform PlayMode` (graphics on; `-nographics` renders nothing) |
@@ -189,7 +202,7 @@ for f in "$EV"/proof/*.png; do wc -c < "$f"; file "$f"; shasum -a 256 "$f"; done
 
 Save images in the task's evidence directory (`$EV/proof/`), **not** in the worktree: a stray file in the worktree fails step 9. A task with risk area `UI` captures the state set and takes the measurements of `ui.md` §5, and names its images `ui-<screen>-<state>-<viewport>.png` in that same directory.
 
-Do not capture a help page, an error page or a mock-up. When no image is needed, record `proof: not needed — <reason>`.
+Do not capture a docs or help page, a framework's default error page or a design mock-up. The product's **own** error state is a different thing: it is a required capture whenever `ui.md` names it (each loading, empty and error state the diff adds or changes). When no image is needed, record `proof: not needed — <reason>`.
 
 No usable device, emulator or headless browser → `BLOCKED: proof required`, and write `needs_human: a device is needed to capture proof`. A description never replaces an image.
 
@@ -210,7 +223,7 @@ git show "$BASE":package.json                 # then Makefile, Cargo.toml, build
 | Mode | Runs, in order | Used when |
 |---|---|---|
 | scoped | lint → tests of the changed area | Default |
-| full | lint → full lint → build → the whole suite | Tier L; before merging into base; before a release; and before a report may say `DONE` when the PR has no CI check that runs the test suite (`handover.md`) |
+| full | lint → full lint → build → the whole suite | Tier L; before merging into base; before a release; and before a report may say `DONE` when the PR has no CI check that runs the test suite (`handover.md`). A check counts as running the suite only when the journal holds `CI: <job> runs <command> (<workflow file on base>:<line>)`; otherwise the journal says `CI: none — <reason>` and a scoped receipt is not enough |
 
 **What "tests of the changed area" means, per stack.** Scoped mode always runs every test in the plan's `red_green_tests`, plus the tests of everything that depends on the changed code. When the dependants cannot be computed for the stack, scoped mode **is** full mode.
 
@@ -226,27 +239,32 @@ git show "$BASE":package.json                 # then Makefile, Cargo.toml, build
 | Anything else | Full mode | — |
 
 - **Stop at the first command that fails.** Reasons: `command X failed (exit N)`, `command X timed out`, `command X was killed by a signal`.
-- Limits: 30 minutes per command; 10 minutes without output counts as hung.
+- Limits: 30 minutes per command; 20 minutes without output counts as hung (`--idle 1200`).
 - Take the real exit code. No `|| true`, no result reused from an earlier run.
 - **How to run.** Every gate command goes through `run_logged.py`, which enforces the limits and keeps the exit code:
 
   ```sh
   # fits in one tool call
-  python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --out "$G/cmd-1.log" --err "$G/cmd-1.err" -- <command…>
+  python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --touch "$LOCK" --out "$G/cmd-1.log" --err "$G/cmd-1.err" -- <command…>
   # longer than one tool call: start once, then wait until it finishes
-  python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-2" -- <command…>
-  python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-2" --max 540 --total 1800 --idle 600
+  python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-2" --register "$RUNS" -- <command…>
+  python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-2" --max 540 --total 1800 --idle 1200 --touch "$LOCK"
   ```
 
-  `wait` exits with the command's code when it has finished, `75` while it is still running (call `wait` again; **75 is never a pass**), `124` when it ran past the total limit (`command X timed out`), `125` when it printed nothing for the idle limit (`command X timed out`, hung). `run` returns the same codes: `124` past `--timeout`, and `125` when given `--idle N`. In every form `127` means the command could not be executed, or a started command vanished without an exit code (`command X failed (exit 127)`; never read as still running); `128+N` means it was killed by signal N (`command X was killed by a signal`); `64` means `run_logged.py` itself was called wrongly and the command did not run: fix the call. A command with shell operators is passed as `-- sh -c '<command>'`. `start`/`wait` is the **one sanctioned exception** to the "no background" hard rule: one command at a time, you keep calling `wait` until it ends, and you never end your turn while it runs.
+  A run directory is used once: `start` exits 64 and starts nothing when `<dir>` already holds a run. A command started again — the one verbose rerun after a `125`, a gate that runs again on the same commit, a redo on resume — takes a new directory: `$G/cmd-2-r2`, `$G/cmd-2-r3`.
+
+  `--touch "$LOCK"` refreshes the task lock while the command runs, so another session does not take the task for abandoned (`SKILL.md`, "Task lock"). `--register "$RUNS"` records the detached command, so a session that resumes after yours died can find it with `run_logged.py pending "$RUNS"` and collect it instead of starting a second copy. Pass `--touch "$LOCK"` on every `run` and every `wait`, and `--register "$RUNS"` on every `start`: `start` returns at once and has nothing to refresh, and only a detached command needs registering. When a command ends, `run` and `wait` print `run_logged: start=<iso time> elapsed=<seconds> exit=<code>`; the receipt takes its times from that line.
+
+  `wait` exits with the command's code when it has finished, `75` while it is still running (call `wait` again; **75 is never a pass**), `124` when it ran past the total limit (`command X timed out`), `125` when it printed nothing for the idle limit. A first `125` is run **once** more with the runner's own verbose or progress flag added (`--verbose`, `-v`, `--info`, `--console=plain`, `-- --nocapture`…): that flag is the only change allowed to the command text, and both runs are recorded. A second `125` → `command X timed out` (hung). `run` returns the same codes: `124` past `--timeout`, and `125` when given `--idle N`. In every form `127` means the command could not be executed, or a started command vanished without an exit code (`command X failed (exit 127)`; never read as still running); `128+N` means it was killed by signal N (`command X was killed by a signal`); `64` means `run_logged.py` itself was called wrongly and the command did not run: fix the call. A command with shell operators is passed as `-- sh -c '<command>'`. `start`/`wait` is the **one sanctioned exception** to the "no background" hard rule: one command at a time, you keep calling `wait` until it ends, and you never end your turn while it runs.
 - **A command that exits 0 after running 0 tests has verified nothing** → `UNVERIFIED: command X ran 0 tests`. Read the runner's summary line in the log; the count of tests run must be greater than 0 and the tests of `red_green_tests` must appear by name.
 - None of the three sources yields a test command → use **the stack's standard runner** (`cargo test`, `npm test`, `pytest`, `go test ./...`, `./gradlew test`, `xcodebuild test`…) and write a `decision:`. That command must **really run** the tests in the plan's `red_green_tests`.
 - Still no command that can run the tests → `UNVERIFIED: no test command is configured for mode X`. `UNVERIFIED` is not a pass and cannot be lifted by a choice of yours: write `needs_human: the repo needs a test command`, and the report is `NOT DONE`.
 - **Formatter:** run it only on changed files that are not locked and not agent configuration. If it edits anything outside those files, undo that.
-- **Dependency audit.** When the diff adds or upgrades a dependency (risk area `DEP`, `production.md`), the gate also runs the stack's audit tool in either mode: `cargo audit` or `cargo deny check advisories`, `npm audit --audit-level=high` (or `pnpm audit`, `yarn npm audit`), `pip-audit`, `govulncheck ./...`, `bundle audit`, `osv-scanner --lockfile <lockfile>`. A high or critical advisory in a package the diff adds or upgrades → `BLOCKED: dep: N high/critical advisory(ies)`. No audit tool is installed for the stack → `BLOCKED: dep: no audit tool available for <stack>` and `needs_human: install an audit tool, or audit <packages> by hand`. A note in the report does not replace the audit.
+- **Dependency audit.** When the diff adds or upgrades a dependency (risk area `DEP`, `production.md`), the gate also runs the stack's audit tool in either mode: `cargo audit` or `cargo deny check advisories`, `npm audit --audit-level=high` (or `pnpm audit`, `yarn npm audit`), `pip-audit`, `govulncheck ./...`, `bundle audit`, `osv-scanner --lockfile <lockfile>`; save the output as `$EV/prod-DEP-<n>.log`. A high or critical advisory in a package the diff adds or upgrades → `BLOCKED: dep: N high/critical advisory(ies)`. **No audit tool is installed for the stack** → do not install one globally. Save the failed attempt (the command and `command not found`) as `$EV/prod-DEP-unavailable.log`; the reason is `prod: evidence unavailable for DEP (no audit tool for <stack>)`, a reason that waits for a human under "How the result is computed": go on with the remaining steps, and write `needs_human: run a dependency audit for <manifest>`. It is not a failure to climb the ladder with, and a note in the report does not replace the audit.
+- **Installs run no package scripts.** Every dependency install the gate needs (and the oracle's `setup`, step 8) happens inside the worktree, from the lockfile, with the ecosystem's switch that runs no lifecycle scripts: `npm ci --ignore-scripts`, `pnpm install --frozen-lockfile --ignore-scripts`, `yarn install --immutable --mode=skip-build`, `pip install --only-binary=:all:` into a `.venv` in the worktree, `composer install --no-scripts`, `cargo fetch --locked`. Never a global or user-wide install. A package that cannot be tested without its scripts is a big decision (blind vote, `SKILL.md`), and a task that ran them is never auto-merged.
 - **Never against a shared environment.** Gate commands run against local resources only: a local database, a local server, an emulator. A command that would reach a shared, staging or production environment is not run (`SKILL.md`, Hard rules); record it as not run.
 
-**Fast path for docs:** when **every** file in the change set is a safe doc (`plan.md` §3) **and** no code or build file embeds them (`include_str!`, `go:embed`, doctest, `mdbook test`…), skip lint, tests and the oracle; record `docs_fast_path: skipped lint and tests for N doc file(s)`. Steps 1, 3, 4, 5 and 6 still run. If you are not sure whether a doc is embedded, treat it as embedded.
+**Fast path for docs:** only when step 2 has confirmed **tier S** on the real diff — **every** file in the change set is a safe doc (`plan.md` §3) — **and** no code or build file embeds them (`include_str!`, `go:embed`, doctest, `mdbook test`…): skip lint, tests and the oracle; record `docs_fast_path: skipped lint and tests for N doc file(s)`. Steps 1 to 6 still run; step 2 always runs, because it is the step that decides the tier. A docs task that is not tier S (a P0 docs task is tier L, `plan.md` §3) takes the full gate. If you are not sure whether a doc is embedded, treat it as embedded.
 
 ## 8. Red → green oracle
 
@@ -262,40 +280,46 @@ The oracle depends on the **kind of change** on the `spec:` line:
 
 Declaring `refactor` or `config` for a change that does alter behaviour is a false declaration made to dodge the oracle. Challengers check this at `PLAN-SPEC`, reviewers at `BEHAVIOUR-CHANGE`.
 
-**Splitting the change set.** Tests: test files (step 3), and data files under `testdata`, `fixtures`, `golden`, `snapshots`. Not counted as production: lockfiles, `LICENSE`, `CHANGELOG`, `.gitignore`, docs (`.md`, `.markdown`, `.rst`, `.adoc`; a `.txt` file is production). Lockfiles are put back to base on the reverted tree, but a lockfile-only change is not a production change. Everything else is production.
+**Splitting the change set.** Tests: test files (step 3), and data files under `testdata`, `fixtures`, `golden`, `snapshots`. Not counted as production: lockfiles, `LICENSE`, `CHANGELOG`, `.gitignore`, docs (`.md`, `.markdown`, `.rst`, `.adoc`; a `.txt` file is production). Lockfiles are put back to base on the reverted tree, but a lockfile-only change is not a production change. Everything else is production. A changed production file whose path the test definition would take for a test (`PodSpec.java`, `src/snapshots/manager.py`, `internal/spec/parser.go`) is listed in the plan's `production_paths`; the oracle then treats it as production and puts it back to base.
 
-- No production change → `oracle: skipped (no production changes)`.
-- A production change with **no test change** → `BLOCKED: oracle: no test changes detected for production diff`. Lines added inside the `#[cfg(test)]` block of a Rust file that exists on base count as a test change. A newly added `.rs` file is removed on the reverted tree, so its inline tests do not count: put at least one test where it survives the revert. The only exception is the visual-only change below.
+- No production change and no test in the spec → `oracle: skipped (no production changes)`.
+- The spec lists tests, yet no production file and no lockfile was put back → `BLOCKED: oracle: tests listed but no production file was put back to base`. A production file is being read as a test: list it in `production_paths` (a plan change, checked by the challengers). A lockfile-only change with a test listed runs normally, because lockfiles are put back.
+- A production change with **no test change** → `BLOCKED: oracle: no test changes detected for production diff`. A changed `#[cfg(test)] mod … { … }` block in a modified Rust file counts as a test change. A newly added `.rs` file is removed on the reverted tree, so its inline tests do not count: put at least one test where it survives the revert. The only exception is the visual-only change below.
 
-**Write the oracle spec from the plan.** One entry per test in `red_green_tests` that is not `existing_unchanged` and whose `red_condition` is not `no behaviour change`:
+**Write the oracle spec from the plan.** One entry per test in `red_green_tests` that is not `existing_unchanged` and whose `red_condition` is not `no behaviour change`; `unchanged_guards` and `production_paths` are copied from the plan; to the entry of each guard test add `pinned_at`, the commit on the journal line `guard_pinned: <path> <commit>` that you wrote when you committed that test ("Characterization tests"):
 
 ```json
 {"timeout": 600,
- "setup": "pip install -e . -q",
+ "setup": "python3 -m venv .venv && .venv/bin/pip install -q --only-binary=:all: -e .",
  "tests": [{"name": "test_rejects_expired",
-            "cmd": "pytest tests/test_auth.py::test_rejects_expired -v",
-            "red_signal": "assert 401 == 200"}]}
+            "test_path": "tests/test_auth.py",
+            "cmd": ".venv/bin/pytest tests/test_auth.py::test_rejects_expired -v",
+            "red_signal": "assert 401 == 200"}],
+ "unchanged_guards": [{"path": "tests/test_legacy_login.py", "reason": "guard test for AC-3",
+                       "pinned_at": "<sha of the commit that added it>"}],
+ "production_paths": []}
 ```
 
 - `cmd` runs **exactly one** changed test, by name, with the narrowest command the runner allows.
 - `name` is the test's own name as the runner prints it (`test_rejects_expired`, `tests::adds`). The script looks for it, case-sensitively, in the red run and in the green run, so `cmd` must be verbose enough to print it on a pass too (pytest `-v`, unittest `-v`, go `-v`, jest `--verbose`).
-- `setup` is optional. The oracle's two worktrees hold tracked files only: no `node_modules`, no virtual environment, no build cache. When the tests need installed dependencies, give one `setup` command; it runs once in each worktree before any test, under the same timeout. It installs from the lockfile only and never touches a shared environment. A background process started by `setup` does not survive it.
+- `test_path` is the file that holds the test, as in the plan. It must be a file this diff adds or modifies; otherwise the script exits 1.
+- `setup` is optional. The oracle's two worktrees hold tracked files only: no `node_modules`, no virtual environment, no build cache. When the tests need installed dependencies, give one `setup` command; it runs once in each worktree before any test, under the same timeout. It installs **only inside that worktree** (a `.venv`, `node_modules`, `target`), from the lockfile, with the switch that runs no package scripts (step 7, "Installs run no package scripts"), and `cmd` uses what it installed (`.venv/bin/pytest`). A global or user-wide install is forbidden: `pip install -e .` into the active interpreter would leave both trees importing the same code and turn a real red into a false "vacuous test". A background process started by `setup` does not survive it.
 - `timeout` is the limit in seconds for each single run of `setup` or of a `cmd`.
-- `red_signal` is the literal fragment of the failing output that the plan's `red_condition` predicts: the assertion message, the expected-versus-actual pair, the error type. Fix it when you watch the test fail at station 3, **before** the fix exists, and write it in the journal then. A signal picked afterwards from whatever the oracle printed proves nothing.
-- Every test function the diff adds or changes must be in the spec, or be declared in the plan as `existing_unchanged` or as a guard (`red_condition: no behaviour change`). A changed test that is in neither → `BLOCKED: oracle: changed test <name> is not in the plan`.
-- Save the file as `$G/ORACLE.json`.
+- `red_signal` is the literal fragment of the failing output that the plan's `red_condition` predicts: the assertion message, the expected-versus-actual pair, the error type. **The plan fixes it, before any fix exists**, and it is copied here unchanged (`plan.md` §2). The one way it may differ from the plan: at station 3 the test failed for the planned reason but its output did not contain the planned text, and you wrote `red_signal_amended: <test> | <old> → <new> | <observed line>` in the journal **before any production change was committed**; then the amended value is used, both reviewers see that line in the `RECEIPT` block and judge it under `SPEC-DRIFT`, and a second amendment for the same test sends the task back to the plan. A signal first chosen at the gate, from whatever the oracle printed, proves nothing.
+- **Every changed test file is accounted for.** Each test file the diff adds or modifies, and each modified Rust file whose inline test module changed, must be the `test_path` of an entry or be listed in `unchanged_guards` with a reason (a guard test, a shared helper, test data). The script checks this: `BLOCKED: oracle: test file not covered <path>`. A guard test carries `pinned_at`, the commit that added it, taken from its `guard_pinned:` journal line (it is not a plan field: the commit does not exist when the plan is frozen); the script compares that blob with HEAD's: `BLOCKED: oracle: guard test changed after it was pinned <path>`. The script works on files; **test functions** inside a covered file are checked by people: every test function the diff adds or changes must be in the spec, or be declared in the plan as `existing_unchanged` or as a guard (`red_condition: no behaviour change`), and the reviewers compare the diff with `ORACLE.json` to see it. A changed test that is in neither → `BLOCKED: oracle: changed test <name> is not in the plan`.
+- Save the file as `$G/ORACLE.json`. It and `$G/oracle.txt` go to the reviewers inside the `RECEIPT` block (`reviewers.md`) and into the evidence bundle (`handover.md`).
 
 **Run:**
 
 ```sh
-python3 "$SKILL/scripts/run_logged.py" start "$G/oracle" -- \
+python3 "$SKILL/scripts/run_logged.py" start "$G/oracle" --register "$RUNS" -- \
   python3 "$SKILL/scripts/oracle.py" "$BASE" --spec "$G/ORACLE.json" --compile-red <warn|block>
-python3 "$SKILL/scripts/run_logged.py" wait "$G/oracle" --max 540 --total 3600 --idle 900     # repeat while it exits 75
+python3 "$SKILL/scripts/run_logged.py" wait "$G/oracle" --max 540 --total 3600 --idle 900 --touch "$LOCK"     # repeat while it exits 75
 ```
 
-One test can take three runs of up to `timeout` seconds each, so the oracle is started and collected with `run_logged.py` like any long gate command (step 7). The exit code `wait` returns is the oracle's; its output is in `$G/oracle/`. Copy the result lines into `$G/oracle.txt`.
+One test can take three runs of up to `timeout` seconds each, so the oracle is started and collected with `run_logged.py` like any long gate command (step 7). The script prints each line as it happens: one before and one after every `setup` and test run, and one every 60 seconds while a command is still running. A healthy oracle therefore never meets the idle limit, however slow its tests; `125` here means the oracle itself hung. The exit code `wait` returns is the oracle's; its output is in `$G/oracle/` (`$G/oracle-r2/` when the oracle is started a second time on this commit). Copy the result lines (not the `…` progress lines) into `$G/oracle.txt`.
 
-`--compile-red` takes the value of the repo's `oracle_compile_red` key (`SKILL.md`); the default is `warn`. The script makes two temporary worktrees of HEAD once and reuses them for every test: in one, every changed **production** file is put back to its base state (content, mode and symlink; modified or deleted → as on base; added → removed; lockfiles go back too; test files stay as on HEAD); the other is untouched. It runs `setup` in each if given, then for each test runs `cmd` on the reverted tree, runs it there a second time, then runs it on the HEAD tree. For a Rust file with an inline `#[cfg(test)]` module it restores the production part and keeps HEAD's test module. The temporary worktrees are removed on every exit, including SIGTERM and SIGINT; what a SIGKILL leaves behind is swept by the next run. Do not redo any of this by hand.
+`--compile-red` takes the value of the repo's `oracle_compile_red` key (`SKILL.md`); the default is `warn`. The script makes two temporary worktrees of HEAD once and reuses them for every test: in one, every changed **production** file is put back to its base state (content, mode and symlink; modified or deleted → as on base; added → removed; lockfiles go back too; test files stay as on HEAD); the other is untouched. It runs `setup` in each if given, then for each test runs `cmd` on the reverted tree, runs it there a second time, then runs it on the HEAD tree. For a modified Rust file it takes the base content and replaces its `#[cfg(test)] mod … { … }` blocks with HEAD's: only whole, brace-balanced test modules come from HEAD, while a `#[cfg(test)]` on anything else (an import, a helper function, `mod tests;`) stays as on base, so no production code of HEAD leaks into the reverted tree. A HEAD test that needs a new `#[cfg(test)]` helper outside its module then fails to compile on the reverted tree (compile red): keep test helpers inside the test module. The temporary worktrees are removed on every exit, including SIGTERM and SIGINT; what a SIGKILL leaves behind is swept by the next run. Do not redo any of this by hand.
 
 **What it reports, test by test:**
 
@@ -306,6 +330,9 @@ One test can take three runs of up to `timeout` seconds each, so the oracle is s
 | Killed by a signal on the reverted tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (killed by a signal on reverted tree)`. A killed run is never a red |
 | The runner output does not contain `name`, on either tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (<name> not found in the runner output)` |
 | The command ran 0 tests, on either tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (0 tests ran for <name>)`. An exit 0 with nothing run is never "proven" |
+| Tests listed, but no production file and no lockfile was put back | Misread paths | `BLOCKED: oracle: tests listed but no production file was put back to base` |
+| A changed test file is neither a `test_path` nor in `unchanged_guards` | Not covered | `BLOCKED: oracle: test file not covered <path>` |
+| A guard's content on HEAD differs from its content at `pinned_at` | Guard changed | `BLOCKED: oracle: guard test changed after it was pinned <path>` |
 | Exit 0 on the reverted tree | **Vacuous** | `BLOCKED: oracle: vacuous test — <name> still passes after reverting production changes` |
 | A compile error (`error[E`, `error TS`, `cannot find symbol`, an import or syntax error…) | CompileRed | By the repo's `oracle_compile_red` key. `warn` (default): not blocking, record `warning: oracle: compile_red; behavioral_red_unproven`. `block`: `BLOCKED: oracle: compile_red — the changed tests do not build against the base` |
 | Red, but the output does not contain `red_signal` | **Wrong reason** | `BLOCKED: oracle: red_reason_mismatch — <name> fails for a reason the plan did not state` |
@@ -313,25 +340,34 @@ One test can take three runs of up to `timeout` seconds each, so the oracle is s
 | Red with `red_signal` twice, then not green on HEAD | Inconclusive | `UNVERIFIED: oracle: inconclusive (<name> is not green on HEAD: …)` |
 | Red with `red_signal` on the reverted tree, green on HEAD, for **every** test | **Proven** | `oracle: red_green=proven` |
 
-Script exit codes: `0` proven, skipped or the compile-red warning; `2` `BLOCKED`; `3` `UNVERIFIED`; `1` the oracle did not run (usage error, an invalid `ORACLE.json`, a git error, or interrupted by a signal) → `UNVERIFIED: oracle did not run`. The script refuses a spec entry without `name`, `cmd` and `red_signal`, and a `red_signal` that is a generic word (`FAILED`, `Error`, `panic`).
+Script exit codes: `0` proven, skipped or the compile-red warning; `2` `BLOCKED`; `3` `UNVERIFIED`; `1` the oracle did not run (usage error, an invalid `ORACLE.json`, a git error, or interrupted by a signal) → `UNVERIFIED: oracle did not run`. The script refuses (exit 1) a spec entry without `name`, `test_path`, `cmd` and `red_signal`; a `red_signal` that is a generic word (`FAILED`, `Error`, `panic`); a `test_path` or a `production_paths` entry that this diff does not add or modify; an `unchanged_guards` entry without `path` and `reason`, or whose file is not on HEAD.
 
 - **Attribution is per test.** The two trees differ only in the production change, each test runs alone, and it must fail by name for the stated reason. One proven test does not cover a vacuous one next to it: any single vacuous test blocks the gate.
 - **A flaky test of your own is a red gate, not a flake to rerun.** It goes through `unblock.md` as `gate_failed` with the instruction "make the test deterministic" (fixed seed, no real clock, no network, no order dependence). It is never classified `flaky_test`.
 - A small task (`SKILL.md`) may pass `--no-rerun` and skip the second run on the reverted tree.
 - `behavioral_red_unproven` obliges **both** reviewers at station 5 to answer the extra question `ORACLE-RED`; a `yes` there cannot be adjudicated away. How to avoid it: add at least one test that **compiles on the base** (it calls only code that existed before the change) and is red there. For a new, additive module, wire it into an entry point that already exists on base (CLI, public function, route) and test through that entry point; then the red is a behavioural red.
 
-**Guard tests in a `behaviour` task.** A new test whose `red_condition` is `no behaviour change` (the regression AC: "existing behaviour is not broken") is green before and after by design. It is not in `ORACLE.json`; it follows "Characterization tests". It never counts as the red test a behaviour AC needs: a `behaviour` task whose spec has no entry at all → `BLOCKED: oracle: no test changes detected for production diff`.
+**Guard tests in a `behaviour` task.** A new test whose `red_condition` is `no behaviour change` (the regression AC: "existing behaviour is not broken") is green before and after by design. It is not in the `tests` list of `ORACLE.json`; its file is listed in `unchanged_guards` with `pinned_at`, and it follows "Characterization tests". It never counts as the red test a behaviour AC needs: a `behaviour` task whose spec has no entry at all → `BLOCKED: oracle: no test changes detected for production diff`.
 
 **Characterization tests** (for `refactor`, `config`, and guard tests). When no existing test covers the code touched, write a test that pins down the current behaviour **before** you change anything, and commit it on its own. It must be green on the base and green on HEAD, and it must really run:
 
 ```sh
 C=$(mktemp -d "${TMPDIR:-/tmp}/aas-char.XXXXXX")/wt       # write this path on a tmp: journal line
 git worktree add --detach "$C" <sha of the characterization commit>    # base + the test only
-(cd "$C" && python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --out "$G/char-base.log" -- <command for that test>)   # exit 0, more than 0 tests, the test's name in the log
+(cd "$C" && python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --touch "$LOCK" --out "$G/char-base.log" -- <command for that test>)   # exit 0, more than 0 tests, the test's name in the log
 git worktree remove --force "$C"
 ```
 
-Then the same command on HEAD, also exit 0 with the test named. Red on the base → the test does not describe current behaviour: fix the test, not the code. A characterization test edited after the change commit is a changed locked test (step 4).
+Then the same command on HEAD, also exit 0 with the test named. Red on the base → the test does not describe current behaviour: fix the test, not the code.
+
+**The proof belongs to one exact content of the test.** Step 4 does not protect it: a test file the branch itself added is not a locked file. So pin it — when you commit the test, write the journal line `guard_pinned: <test path> <sha of the characterization commit>` — and check the pin at every gate:
+
+```sh
+git rev-parse "<sha of the characterization commit>:<test path>"     # the blob proven green on the base: write it in $G/oracle.txt
+test "$(git rev-parse "<sha of the characterization commit>:<test path>")" = "$(git rev-parse "HEAD:<test path>")"
+```
+
+False → `BLOCKED: oracle: characterization test changed after it was proven <path>`. The test changed after its proof, so the proof is void: run the base proof again for the new content (the worktree above, with the new test file copied in), commit nothing else with it, and write a new `guard_pinned:` line for the commit that holds that content (the newest line for a path is the one that counts). In a `behaviour` task the same check is done by the script, through `pinned_at` in `unchanged_guards`.
 
 **Visual-only change.** When every changed production file is presentation only (style sheet, layout or markup resource, asset, string resource) and no logic that a unit test could assert changes, the plan declares the `red_green_tests` entries as `visual`, and the oracle is a capture pair instead of a test run:
 
@@ -359,7 +395,24 @@ False → `UNVERIFIED: tree changed during gate`.
 
 ## 10. Receipt
 
-Compute the diff fingerprint the review will be bound to, then write the receipt:
+**Area evidence comes first.** The table in `production.md` §2 says which active risk areas require a run, and when (the `PERF` measurement, the `DATA` migration up/down/up, the `INFRA` planner, the `DEP` audit…; `PRIV`, `ROLLOUT` and `UI` have no run of their own here). For each area that requires one, look in the evidence directory before the result is written. Numbered files (`prod-PERF-1.log`) are runs that happened; `prod-<AREA>-unavailable.log` is the record of a run that could not:
+
+```sh
+ls "$EV"/prod-<AREA>-*.log          # once per active area that requires a run
+shasum -a 256 "$EV"/prod-*.log      # these lines go on the receipt
+```
+
+| Found for the area | Result |
+|---|---|
+| At least one numbered `prod-<AREA>-<n>.log`, written through `run_logged.py` (a test already in `red_green_tests` counts when it is run once more with `--out "$EV/prod-<AREA>-<n>.log"`) | Listed on the receipt with its sha256 |
+| Nothing, and the run is possible on this machine | `BLOCKED`, reason `prod: evidence missing for <AREA>`. Do the run; this is an ordinary red gate |
+| `prod-<AREA>-unavailable.log` only: the run is impossible here (the tool or the environment is missing) and that file holds the failed attempt, command and output | Reason `prod: evidence unavailable for <AREA>`, a reason that waits for a human ("How the result is computed"): provisional result, stations 5 and 6 run, `needs_human: run <what> for <AREA>`, report `NOT DONE`, never auto-merged |
+
+This holds for every area, `PERF` and `OBS` included. The receipt never says `CLEAR` while an active area that requires a run has no file, and a sentence in the report never stands in for one. "Too slow" or "not worth it" is not "impossible". Reviewers receive these files in the `AREA_EVIDENCE` block (`reviewers.md`).
+
+**Changed-line coverage.** When the base already configures a coverage tool (`coverage`/`pytest-cov`, jest or vitest `--coverage`, `c8`, `cargo llvm-cov`, JaCoCo, `go test -cover`…), run the scoped tests once with it and record the share of added production lines the tests executed (the tool's own changed-lines report, or `diff-cover` when it is installed). Otherwise write `coverage: not measured`. The number is information for the reviewers: it is never estimated, and by itself it never blocks.
+
+Then compute the diff fingerprint the review will be bound to, and write the receipt:
 
 ```sh
 python3 "$SKILL/scripts/diff_fingerprint.py" "$BASE"      # prints <sha256> <number of paths>
@@ -375,21 +428,28 @@ commands (text from <file>@<base sha>):
   <lint>   exit 0   12s
   <test>   exit 0   48s   (37 passed)
 scope: every file in scope  |  <N> file(s) outside the scope
-risk areas: <declared> — recomputed from the diff: <same | + AREA>
+risk areas: <active areas | none> — recomputed from the diff: <same | + AREA>
 static checks: 0 critical · 1 warn (LOG-001 src/x.ts:14) · suppressions: 0
 secret scanner: not configured  |  <tool> exit 0  |  not run (tool missing)
-locked files: none  |  <path> M <hash> — hard tier — approved by <reviewer A>+<reviewer B>  |  … — human-only tier — awaiting human approval
-store: not applicable  |  0 critical · 1 warn · unresolved: 0
-dep audit: not applicable  |  <tool> exit 0  |  <N> high/critical
+locked files: none  |  <path> M <hash> — hard tier — awaiting review · <path> M <hash> — soft tier — awaiting review · <path> A <hash> — human-only tier — awaiting human approval
+store: not applicable  |  0 critical · 1 warn (1 pre-existing) · unresolved: 0
+dep audit: not applicable  |  <tool> exit 0  |  <N> high/critical  |  unavailable (no audit tool) — awaiting a human
+area evidence: none required  |  prod-PERF-1.log sha256 <…> · prod-INFRA-unavailable.log sha256 <…> (awaiting a human)  |  missing for <AREA>
+coverage: <n>% of changed lines (<tool>)  |  not measured
 proof: not needed — <reason>  |  <image path> (sha256 <…>, device <…>)
 oracle: red_green=proven (<N> tests)  |  compile_red; behavioral_red_unproven  |  visual red_green  |  skipped (<reason>)
+oracle spec: ORACLE.json sha256 <…> · unchanged_guards: <N> · production_paths: <N> · red_signal_amended: none | <test>
 mutation: not required  |  <N> of <N> ACs killed
 evidence: <path of $G>
 reasons (when not CLEAR):
   - <one reason per line, the exact string from the steps above>
 ```
 
-A second gate on **the same commit, the same base, and the same or a lower mode** reuses the earlier `CLEAR` receipt without rerunning. Any difference means running again from the top.
+The `risk areas:` line names only the **active** areas, written with the names of `production.md` §1 (`PERF`, `DATA`, `UI`, …): those the diff touches, whether the plan declared them or the recomputation of step 2 added them; `none` when there is none. Under `prod: always` an area answered `N/A — <why>` is not written on this line (it stays in the plan and in the report's "Risk areas" table), because `check_review.py` asks the reviewers every item of every area this line names.
+
+The `locked files:` line is one line: one entry per locked file, joined by ` · `, each naming its tier. It never names an approver, because the receipt is written before the review and is not rewritten after it (step 4, "What lifts a lock"). `done_check.py` reads `human tier` (the word `locked_files.py` prints) and `human-only tier` alike.
+
+A second gate on **the same commit, the same base, and the same or a lower mode** reuses the earlier receipt without rerunning, when it is `CLEAR` or counts as `CLEAR` by step 4. Any difference means running again from the top, with new run directories (`cmd-<n>-r2`, `oracle-r2`), because `start` never reuses one.
 
 ## Before entering base
 
@@ -403,7 +463,7 @@ cd "$M" && git merge --no-ff -m "trial merge" <task branch>
 BASE=$(git rev-parse origin/<base>)     # the gate on this tree examines the diff BASE..HEAD
 ```
 
-The trial merge commit lives only in the temporary worktree: do not push it, and remove the worktree when the gate is done.
+The trial merge commit lives only in the temporary worktree: do not push it, and remove the worktree when the gate is done. The receipt of a trial merge carries one more line, `trial merge of: <PR head sha> onto <origin/base sha>`; with an unchanged diff fingerprint that receipt is the `CLEAR` receipt of the PR head (`done_check.py` reads the line).
 
 A conflict → `merge_conflict`, handled by `unblock.md`. A clean merge → run a **full** gate on this tree with the commands taken from the **base's** configuration, not the branch's: read the command sources with `git show origin/<base>:<config file>` **before** merging, and use exactly those commands.
 
@@ -411,7 +471,7 @@ When the merge is clean and the branch's diff fingerprint is unchanged, the revi
 
 ## Several subtasks
 
-Merge the subtask branches into one integration tree and gate once. Red → split in half, gate each half, repeat until one red task is left. Both halves green but the combination red → mark the second half: `fails only in combination with: <id>`. A subtask branch that conflicts with the integration tree is gated on its own.
+Each subtask passes its own gate and its own review (`unblock.md`, T4; `plan.md` §9). In addition, after the last subtask has passed, merge the subtask branches into one integration tree and run one full-mode gate on it. Red → split in half, gate each half, repeat until one red task is left. Both halves green but the combination red → mark the second half: `fails only in combination with: <id>`. A subtask branch that conflicts with the integration tree is gated on its own.
 
 A subtask stacked on a prerequisite (`plan.md` §9) uses the prerequisite's head as its `<base sha>` until the prerequisite is on base. After that, trial-merge and gate it against `origin/<base>` as in "Before entering base".
 
@@ -420,6 +480,6 @@ A subtask stacked on a prerequisite (`plan.md` §9) uses the prerequisite's head
 The gate itself needs only `git` and the repo's own tools; nothing above changes. What changes is around it:
 
 - **Station 6.** Push the branch as usual. Open the change request with the host's own CLI when it is installed and logged in (`glab mr create`, `az repos pr create`, `bb pr create`…). No such CLI → stop at the pushed branch, save the PR body to `$EV/pr-body.md`, write `needs_human: open the pull request from branch task/<slug>`; the report is `NOT DONE`.
-- **CI.** Read the checks with the host's CLI (`glab ci status`, …). When the checks cannot be read at all, treat the change as having **no CI that runs the test suite**: the gate must be a full-mode `CLEAR`, and the report records `CI: none` with the reason (`not readable — no gh` or `non-GitHub remote`).
+- **CI.** Read the checks with the host's CLI (`glab ci status`, …). When the checks cannot be read at all, treat the change as having **no CI that runs the test suite**: the gate must be a full-mode `CLEAR`, and the journal and the report record `CI: none — <reason>` (`not readable — no gh`, `non-GitHub remote`). The same holds when checks exist but none can be shown to run the tests: a check counts only with the line `CI: <job> runs <command> (<workflow file on base>:<line>)`.
 - **`land: merge`.** Without a readable CI state and a mergeable-state check there is no auto-merge: stop at the open change request.
 - **No remote at all.** Use the local base branch in place of `origin/<base>` in every command of this file; station 6 stops at the committed branch (`SKILL.md`, station 2).

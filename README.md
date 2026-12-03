@@ -66,7 +66,7 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | Production standards by risk area: data, API, performance, reliability, observability, security, personal data, money, rollout, dependencies, infrastructure | `references/production.md` |
 | — | UI/UX: four screen states, accessibility, hit targets, tokens, capture and measurement after render | `references/ui.md` |
 | — | Mobile apps: store rules, fixes, four judgement checks | `references/store.md` |
-| — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory | `scripts/` |
+| — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check | `scripts/` |
 
 The agent decides **everything itself** and does not stop to ask. Each choice is recorded and shown in the report under "Questions and decisions": the question, the options, who voted for what, what was chosen and why. Work only a human can do is listed under "Needs a human"; the agent finishes everything else.
 
@@ -94,7 +94,11 @@ The script copies the skill into three folders, so all three agents read the sam
 .agent/skills/auto-agent-skill/      Antigravity (older layout)
 ```
 
-Commit these folders so the whole team uses them. Run the script again to update; a copy you edited by hand is not overwritten without `--force`.
+Commit these folders so the whole team uses them.
+
+**To update, run the same command again.** When the repository already has the skill, `install.sh` first pulls the newest version of the AutoAgentSkill checkout (`git pull --ff-only`; a failed pull is reported and the version that is there is used), then replaces every installed copy. Activation stays as the repository has it.
+
+A copy you edited by hand is never overwritten: the script leaves it alone, says so and exits with code 3. `--force` replaces it, and moves your edited copy to a backup folder whose path it prints.
 
 ### Options
 
@@ -102,9 +106,12 @@ Commit these folders so the whole team uses them. Run the script again to update
 |---|---|
 | `install.sh --repo <path>` | Install into a repository other than the current directory |
 | `install.sh --host claude,agents` | Write only some of the folders |
-| `install.sh --activate` | Also add the always-on rule to `CLAUDE.md` and `AGENTS.md` (and `GEMINI.md` if it exists), and a Claude Code reminder hook to `.claude/settings.json` |
+| `install.sh --no-activate` | Copy the skill only, and remove the rule and the hook an earlier run added. Without this option a new repo install also adds the always-on rule to `CLAUDE.md` and `AGENTS.md` (and `GEMINI.md` if it exists), and a Claude Code reminder hook to `.claude/settings.json` |
+| `install.sh --global --activate` | A user-level install does not activate unless you ask: the rule and the hook would then apply to every repository on the machine |
 | `install.sh --global` | Install into the user-level skill folders instead of a repository |
 | `install.sh --global --link` | The same, as a symlink to this checkout: an edit here takes effect at once |
+| `install.sh --no-pull` | Update from the checkout as it is, without pulling first |
+| `install.sh --force` | Also replace (or, with `--uninstall`, remove) a copy that was edited by hand; the edited copy is kept in a backup folder |
 | `install.sh --uninstall` | Remove exactly what the script added |
 | `install.sh --dry-run` | Print what would happen, change nothing |
 
@@ -112,7 +119,14 @@ Exit codes: `0` done, `1` wrong option or environment, `3` a hand-edited copy wa
 
 ## Activation
 
-Without `--activate`, an agent uses the skill when the skill's description matches the request, or when you type `/auto-agent-skill`. With `--activate`, every session is reminded that every code change follows the skill.
+A repo install activates the skill, so you do not have to name it:
+
+| Agent | What tells it | When |
+|---|---|---|
+| Claude Code | A `UserPromptSubmit` hook in `.claude/settings.json`, plus the rule block in `CLAUDE.md` | The hook fires on **every prompt**; the rule is loaded with every session |
+| Antigravity, Grok | The rule block in `AGENTS.md` (and `GEMINI.md` if the repo has one) | Loaded as project instructions with every session. These CLIs have no per-prompt reminder hook; their hook files gate tool calls, and this installer does not touch them |
+
+With `--no-activate` (and with `--global` unless you add `--activate`), an agent uses the skill only when the skill's description matches the request, or when you type `/auto-agent-skill`.
 
 No layer can force a model absolutely: these make sure the model *is told*, not that it *obeys*.
 
@@ -122,11 +136,13 @@ The file `.aas/config` at the repository root. You create it; the agent only rea
 
 ```
 land: pr                    # default: the agent stops at an open PR
-land: merge                 # the agent merges when the report is DONE, the review is PASS on that exact diff, a full gate is CLEAR on the merged tree, CI is green and both reviewers are independent
+land: merge                 # the agent merges when the report is DONE, the review is PASS on that exact diff, a full gate is CLEAR on the merged tree, a CI check shown to run the tests is green and both reviewers are independent; with no such CI it stops at the PR
 standin: deny               # never use a same-provider stand-in reviewer (default: allow)
 oracle_compile_red: block   # block the gate when a new test does not compile on the base (default: warn)
 prod: always                # answer every production-standard area for every task with code (default: auto)
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
+providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok, antigravity)
+evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR)
 ```
 
 Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, and a UI change whose images no independent reviewer could view.
