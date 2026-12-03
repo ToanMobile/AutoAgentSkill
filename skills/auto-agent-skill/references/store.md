@@ -1,31 +1,32 @@
-# App mobile — tuân thủ store
+# Mobile app — store compliance
 
-Dùng khi repo có dự án Android hoặc iOS và diff chạm `AndroidManifest.xml`, mức SDK trong Gradle, `Info.plist`, `project.pbxproj`, `PrivacyInfo.xcprivacy`, `app.json` của Expo, quyền, đăng nhập, mua hàng hoặc code tài khoản. Repo không có app mobile thì bỏ qua và ghi `store: không áp dụng`.
+Use this when the repo has an Android or iOS project and the diff touches `AndroidManifest.xml`, SDK levels in Gradle, `Info.plist`, `project.pbxproj`, `PrivacyInfo.xcprivacy`, Expo's `app.json`, permissions, sign-in, purchases or account code. A repo with no mobile app skips this and records `store: not applicable`.
 
-Có hai tầng. Gate (bước 5) bắt những gì đọc tĩnh được chắc chắn. Phần còn lại bạn tự xét bằng cách đọc code và ghi bằng chứng. Gate `CLEAR` là cần, chưa phải đủ.
+There are two layers. The gate (step 5) catches what static reading can establish with certainty. The rest you judge yourself by reading the code and recording evidence. A `CLEAR` gate is necessary, not sufficient.
 
-Upload và submit lên store luôn là việc của người (`SKILL.md`, Luật cứng).
+Uploading and submitting to a store is always human work (`SKILL.md`, Hard rules).
 
-## 1. Làm việc với phát hiện của gate
+## 1. Working with gate findings
 
-- Sửa **nguyên nhân ở file nguồn**. Không sửa file sinh ra, không tắt bước quét, không hạ mức `targetSdk` tối thiểu để qua.
-- Gate lại sau mỗi lần sửa; báo cáo ghi trạng thái trước và sau.
-- Phát hiện bạn cho là sai: ghi vào báo cáo kèm file và dòng. Không lặng lẽ bỏ qua.
-- **Mục `unresolved`** là giá trị không đọc tĩnh được (biến Gradle, `$(VAR)` trong plist, `app.config.js`). Tự tìm giá trị thật trong output build hoặc manifest đã gộp, rồi xét theo đúng luật đó. Chưa giải được thì nó vẫn bị trừ điểm cơ học.
+- Fix the **cause in the source file**. Do not edit a generated file, do not turn the scan off, do not lower the minimum `targetSdk` to get through.
+- Gate again after every fix; the report states the status before and after.
+- A finding you believe is wrong: put it in the report with file and line. Never drop it silently.
+- **`unresolved` items** are values static reading cannot see (a Gradle variable, `$(VAR)` in a plist, `app.config.js`). Find the real value yourself in the build output or the merged manifest, then judge it by the same rule. Until it is resolved it still costs mechanical-score points.
+- A rule result is `[ran]` only when its detection command and output are in the gate evidence (`$G/store.txt`, `gate.md` step 5). A rule you checked only by reading is `[agent-reported]`.
 
-## 2. Luật Critical — chặn
+## 2. Critical rules — blocking
 
-| Mã | Bắt gì | Sửa thế nào |
+| Code | Catches | How to fix |
 |---|---|---|
-| `AND-001` | `android:debuggable="true"` trong manifest chính hoặc phát hành | Xoá thuộc tính; build type tự đặt. Công cụ chỉ dùng khi debug thì chuyển sang `src/debug/AndroidManifest.xml` |
-| `AND-002` | Component có `<intent-filter>` mà thiếu `android:exported` | Thêm cho mọi activity, service, receiver, provider có filter: `true` chỉ khi app khác phải khởi động được nó (launcher, deep link, chia sẻ), còn lại `false`. Component `exported` phải kiểm mọi thứ trong intent tới |
-| `AND-003` | `targetSdk` thấp hơn mức store yêu cầu (hiện là 36 cho app và bản cập nhật mới; Wear OS và Automotive 35, TV và XR 34) | Nâng ở nơi nó được định nghĩa, rồi **đi qua thay đổi hành vi của từng mức API đã vượt** và thử trên thiết bị ở mức mới. Chỉ nâng con số mà không thử là đổi một lần bị chặn lấy một loạt crash |
-| `IOS-001` | `NS…UsageDescription` rỗng hoặc là chữ giữ chỗ | Viết mục đích theo ngôn ngữ của chính app: truy cập gì, để làm gì. Sai: `TODO`, `Camera`. Đúng: "Quét mã vạch trên kiện hàng để thêm vào danh sách gửi". Sửa ở mọi bản dịch. App không dùng tài nguyên đó thì gỡ cả khoá lẫn code hay SDK xin nó |
-| `IOS-002` | Dùng API thuộc nhóm phải khai lý do mà không có `PrivacyInfo.xcprivacy` | Thêm manifest vào target của app, khai từng nhóm dưới `NSPrivacyAccessedAPITypes` với mã lý do khớp cách dùng thật. Lấy mã từ danh sách hiện hành của Apple; không bịa, không lấy mã đầu tiên biên dịch được |
+| `AND-001` | `android:debuggable="true"` in the main or release manifest | Delete the attribute; the build type sets it. A debug-only tool moves to `src/debug/AndroidManifest.xml` |
+| `AND-002` | A component with an `<intent-filter>` and no `android:exported` | Add it to every activity, service, receiver and provider with a filter: `true` only when another app must be able to start it (launcher, deep link, share target), otherwise `false`. An `exported` component must validate everything in the incoming intent |
+| `AND-003` | `targetSdk` below what the store requires (currently 36 for new apps and updates; Wear OS and Automotive 35, TV and XR 34) | Raise it where it is defined, then **walk through the behaviour changes of every API level you crossed** and test on a device at the new level. Raising the number without testing trades one rejection for a batch of crashes. The floor moves every year: when the request or the repo memory gives a newer one, the higher number applies |
+| `IOS-001` | An `NS…UsageDescription` that is empty or a placeholder | Write the purpose in the app's own terms: what is accessed and what for. Wrong: `TODO`, `Camera`. Right: "Scan the barcode on a parcel to add it to your shipping list". Fix every localisation. If the app does not use the resource, remove both the key and the code or SDK that asks for it |
+| `IOS-002` | Use of a required-reason API with no `PrivacyInfo.xcprivacy` | Add the manifest to the app target and declare each category under `NSPrivacyAccessedAPITypes` with the reason code that matches the real use. Take the code from Apple's current list; do not invent one, and do not take the first one that compiles |
 
-Nhóm API của `IOS-002`:
+API categories for `IOS-002`:
 
-| API thấy trong code | Nhóm |
+| API seen in the code | Category |
 |---|---|
 | `UserDefaults`, `NSUserDefaults` | `NSPrivacyAccessedAPICategoryUserDefaults` |
 | `fileModificationDate`, `contentModificationDateKey`, `creationDateKey` | `NSPrivacyAccessedAPICategoryFileTimestamp` |
@@ -33,45 +34,67 @@ Nhóm API của `IOS-002`:
 | `volumeAvailableCapacity…`, `systemFreeSize` | `NSPrivacyAccessedAPICategoryDiskSpace` |
 | `activeInputModes` | `NSPrivacyAccessedAPICategoryActiveKeyboards` |
 
-Kotlin Multiplatform cũng tính: code dưới `src/iosMain/` (và `appleMain`, `iosArm64Main`…) gọi cùng các API đó qua `platform.*`.
+Kotlin Multiplatform counts too: code under `src/iosMain/` (and `appleMain`, `iosArm64Main`…) calls the same APIs through `platform.*`.
 
-## 3. Luật Warn — không chặn, nhưng mỗi cái cần một quyết định ghi lại
+**Detection commands.** Run them from the repo root and save command and output to `$G/store.txt`. No output for a rule means no finding from static reading; a value hidden behind a variable is `unresolved`.
 
-| Mã | Bắt gì | Xử lý |
+```sh
+# AND-001, AND-103, AND-101 — skip src/debug/
+grep -rnE 'android:(debuggable|allowBackup|usesCleartextTraffic)="true"' --include=AndroidManifest.xml . | grep -v '/src/debug/'
+# AND-002 — components that have an intent-filter: each must carry android:exported
+grep -rnE '<(activity|activity-alias|service|receiver|provider)\b|android:exported|<intent-filter' --include=AndroidManifest.xml .
+# AND-003
+grep -rnE 'targetSdk(Version)?\s*[=(]?\s*[0-9A-Za-z_.]+' --include='*.gradle' --include='*.gradle.kts' --include='libs.versions.toml' --include='app.json' .
+# AND-102
+grep -rnE 'READ_SMS|READ_CALL_LOG|MANAGE_EXTERNAL_STORAGE|REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|ACCESS_BACKGROUND_LOCATION' --include=AndroidManifest.xml .
+# IOS-001, IOS-102 — every usage-description key and the string on the next line
+grep -rnE -A1 'NS[A-Za-z]+UsageDescription' --include=Info.plist --include='*.strings' --include=app.json .
+# IOS-002, IOS-101 — required-reason APIs in use, then the privacy manifests that exist
+grep -rnE 'UserDefaults|fileModificationDate|contentModificationDateKey|creationDateKey|systemUptime|mach_absolute_time|volumeAvailableCapacity|systemFreeSize|activeInputModes' --include='*.swift' --include='*.m' --include='*.mm' --include='*.kt' .
+git ls-files | grep 'PrivacyInfo.xcprivacy'
+```
+
+## 3. Warn rules — not blocking, but each needs a recorded decision
+
+| Code | Catches | What to do |
 |---|---|---|
-| `AND-101` | `usesCleartextTraffic="true"` mà không có `networkSecurityConfig` | Dùng HTTPS. Một host thật sự cần HTTP thì chỉ cho phép host đó trong network security config |
-| `AND-102` | Quyền nhạy cảm: `READ_SMS`, `READ_CALL_LOG`, `MANAGE_EXTERNAL_STORAGE`, `REQUEST_INSTALL_PACKAGES`, `QUERY_ALL_PACKAGES`, `ACCESS_BACKGROUND_LOCATION` | Ưu tiên lựa chọn hẹp hơn (SMS Retriever, trình chọn ảnh, `<queries>`, vị trí foreground). Giữ lại thì người dùng phải khai trong Play Console: ghi `needs_human:`. Xem cả manifest đã gộp, vì thư viện có thể tự thêm quyền |
-| `AND-103` | `allowBackup="true"` | Đặt `false`, hoặc giữ và loại bí mật bằng luật backup |
-| `IOS-101` | Có privacy manifest nhưng thiếu nhóm cho một API đang dùng | Thêm nhóm với lý do thật |
-| `IOS-102` | Chuỗi mô tả mục đích ngắn hơn 10 ký tự | Viết lại như `IOS-001` |
+| `AND-101` | `usesCleartextTraffic="true"` with no `networkSecurityConfig` | Use HTTPS. When one host truly needs HTTP, allow only that host in the network security config |
+| `AND-102` | A sensitive permission: `READ_SMS`, `READ_CALL_LOG`, `MANAGE_EXTERNAL_STORAGE`, `REQUEST_INSTALL_PACKAGES`, `QUERY_ALL_PACKAGES`, `ACCESS_BACKGROUND_LOCATION` | Prefer the narrower alternative (SMS Retriever, the photo picker, `<queries>`, foreground location). If it stays, the user must declare it in the Play Console: write `needs_human:`. Look at the merged manifest too, because a library can add permissions by itself |
+| `AND-103` | `allowBackup="true"` | Set it to `false`, or keep it and exclude secrets with backup rules |
+| `IOS-101` | A privacy manifest exists but lacks the category for an API in use | Add the category with the real reason |
+| `IOS-102` | A purpose string shorter than 10 characters | Rewrite it as for `IOS-001` |
 
-## 4. Bốn mục phải tự xét
+Each Warn you keep gets a `decision:` line in the journal: keep or fix, and why.
 
-Gate không quyết được các mục này. Với mỗi mục: tìm, đọc đường code, rồi ghi `áp dụng / không áp dụng`, bằng chứng (file và dòng, hoặc màn hình đã tới được), và kết luận. "Không tìm thấy" phải kèm lệnh tìm đã chạy. Chính sách store thay đổi: khi kết luận dựa vào một ngoại lệ hay chương trình theo vùng, dẫn nguyên văn chính sách hiện hành cho người dùng thay vì tin trí nhớ.
+## 4. Four checks you must judge yourself
 
-**Xoá tài khoản.** Áp dụng khi app có đăng ký hoặc lần đăng nhập đầu tạo tài khoản.
+The gate cannot decide these. For each: search, read the code path, then record `applies / does not apply`, the evidence (file and line, or the screen you reached), and the conclusion. "Not found" must come with the search command you ran. Store policy changes: when a conclusion rests on an exception or a regional programme, quote the current policy text to the user instead of trusting memory.
 
-- Cần thấy: một mục trong cài đặt tới được (không phải URL ẩn); lời gọi client và endpoint server **xoá thật**, không chỉ vô hiệu; thu hồi token bên thứ ba (token Sign in with Apple phải thu hồi khi xoá); giữ lại gì và vì sao.
-- Trượt khi: đường duy nhất là "email hỗ trợ"; nút chỉ đăng xuất hay vô hiệu; tài khoản tạo trong app mà chỉ xoá được trên web.
+Both reviewers answer the matching `STORE-*` question at station 5 (`review.md` §5: `STORE-ACCOUNT-DELETE`, `STORE-SIWA`, `STORE-EXT-PAY`, `STORE-PLACEHOLDER`). A confirmed violation there is a blocking P1 finding; a regional-payment question is `needs_human`, never an agent's call.
 
-**Sign in with Apple (iOS).** Áp dụng khi app iOS có đăng nhập Google, Facebook hay bên thứ ba tương tự cho tài khoản chính.
+**Account deletion.** Applies when the app has sign-up, or the first sign-in creates an account.
 
-- Cần thấy: danh sách nhà cung cấp ở màn đăng nhập và trong cấu hình SDK; entitlement và nút Sign in with Apple cùng màn hình, nổi bật ngang các nút kia; xử lý email relay riêng tư và tên chỉ được trả ở lần đăng nhập đầu.
-- Không áp dụng khi app chỉ dùng hệ tài khoản riêng, hoặc thuộc một ngoại lệ của hướng dẫn hiện hành; xác nhận ngoại lệ theo văn bản hiện hành.
+- You need to see: a reachable entry in settings (not a hidden URL); the client call and the server endpoint that **really delete**, not merely deactivate; revocation of third-party tokens (a Sign in with Apple token must be revoked on deletion); what is retained and why.
+- It fails when: the only path is "email support"; the button only signs out or deactivates; an account created in the app can only be deleted on the web.
 
-**Thanh toán.** Áp dụng khi app mở khoá thứ gì đó sau khi trả tiền, hoặc hiện giá hay gói.
+**Sign in with Apple (iOS).** Applies when the iOS app offers Google, Facebook or a similar third-party sign-in for its primary account.
 
-- Hàng số, gói thuê bao và tính năng dùng trong app bán qua hệ thanh toán của store. Hàng vật lý và dịch vụ dùng ngoài app thì dùng cách khác.
-- Cần thấy: mọi điểm vào mua hàng và SDK nào hoàn tất nó; mọi trang thanh toán web, SDK cổng thanh toán, link hay chữ đưa người dùng đi nơi khác để trả cho hàng số; nút khôi phục giao dịch; điều khoản và giá hiện trước khi mua.
-- Link mua ngoài và thanh toán thay thế chỉ tồn tại trong các chương trình theo vùng. Không tự cho là mình thuộc diện đó: báo các quốc gia phát hành và điều tìm thấy, ghi `needs_human:`.
+- You need to see: the provider list on the sign-in screen and in the SDK configuration; the entitlement and the Sign in with Apple button on the same screen, as prominent as the others; handling of the private relay email and of the name that is returned only on the first sign-in.
+- Does not apply when the app uses only its own account system, or falls under an exception of the current guidelines; confirm the exception against the current text.
 
-**Nội dung giữ chỗ và chưa hoàn thiện.**
+**Payments.** Applies when the app unlocks something after payment, or shows prices or plans.
 
-- Tìm: `lorem ipsum`, `TODO`, `Coming soon`, dữ liệu mẫu trong màn hình và chuỗi phát hành; icon, splash, tên app mặc định của template; nút chết, màn hình trống; link 404; menu debug, tài khoản test, endpoint staging tới được trong bản phát hành.
-- App cần đăng nhập thì bản nộp cần một tài khoản demo cho người duyệt. Báo có hay chưa; không bao giờ commit mật khẩu của nó.
+- Digital goods, subscriptions and features used inside the app are sold through the store's payment system. Physical goods and services used outside the app use other means.
+- You need to see: every purchase entry point and which SDK completes it; every web checkout page, payment-gateway SDK, link or wording that sends the user elsewhere to pay for digital goods; a restore-purchases button; terms and price shown before the purchase.
+- External purchase links and alternative billing exist only inside regional programmes. Do not assume you qualify: report the release countries and what you found, and write `needs_human:`.
 
-## 5. Trong báo cáo
+**Placeholder and unfinished content.**
 
-Kết thúc mục "Nguy cơ bug mới" bằng một bảng ngắn: trạng thái store trước và sau; từng mã luật đã sửa (file, dòng); từng Warn và quyết định; từng giá trị `unresolved` và cách đã giải; bốn mục tự xét với kết luận và bằng chứng.
+- Look for: `lorem ipsum`, `TODO`, `Coming soon`, sample data in release screens and strings; the template's default icon, splash and app name; dead buttons, empty screens; 404 links; a debug menu, test accounts or staging endpoints reachable in the release build.
+- An app that requires sign-in needs a demo account for the store reviewer. Report whether one exists; never commit its password.
 
-Việc cần người thì liệt kê riêng ở mục "Cần người": khai báo trong console, tài khoản demo, quyết định thanh toán theo vùng.
+## 5. In the report
+
+End the "New-bug risk" section with a short table: store status before and after; each rule code fixed (file, line); each Warn and the decision; each `unresolved` value and how it was resolved; the four judgement checks with conclusion and evidence. Mark each row `[ran]` or `[agent-reported]`.
+
+Work that needs a human is listed separately under "Needs a human": console declarations, the demo account, regional payment decisions.

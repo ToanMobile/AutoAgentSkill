@@ -14,6 +14,12 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def main() -> int:
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:]:
+        print("usage: git diff <base> HEAD | numbered_diff.py   (it takes no arguments)", file=sys.stderr)
+        return 1
     old = new = None
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", errors="replace").rstrip("\n")

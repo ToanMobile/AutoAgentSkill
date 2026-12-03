@@ -1,274 +1,425 @@
-# Trạm 4 — Gate
+# Station 4 — Gate
 
-Chạy các bước theo thứ tự. Bước nào không chạy được thì ghi rõ là không chạy.
+Run the steps in order. A step you could not run is recorded as not run; it is never reported as passed.
 
-Trước khi bắt đầu: **commit hết, tree sạch**. Gate kiểm một commit.
+Before you start: **commit everything, clean tree**. The gate checks one commit.
 
 ```sh
-BASE=$(git merge-base origin/<base> HEAD)     # <base> là nhánh ghi ở dòng spec: của nhật ký
+BASE=$(git merge-base origin/<base> HEAD)     # <base> is the branch on the journal's spec: line; this value is <base sha>
 HEAD_BEFORE=$(git rev-parse HEAD)
-git status --porcelain        # phải rỗng
+git status --porcelain                        # must print nothing
+G="$EV/gate-$(git rev-parse --short HEAD)"    # $EV = $ROOT/.aas/tasks/<slug>.evidence
+mkdir -p "$G"
 ```
 
-Biến shell không sống qua các lần gọi lệnh của agent. Mỗi khối lệnh dưới đây hoặc chạy trọn trong một lần gọi, hoặc bạn ghi giá trị thật (sha, đường dẫn thư mục tạm) ra và dùng lại đúng giá trị đó.
+`$G` holds everything this gate run produces: `static.txt`, `locked.txt`, `cmd-<n>.log`, `ORACLE.json`, `oracle/`, `oracle.txt`, `mutation.txt`, `receipt.txt`. A gate result is `[ran]` only when the command and its exit code are in `$G` or in the journal. Anything you concluded by reading is `[agent-reported]`.
 
-## Cách tính kết quả
+Shell variables do not survive between an agent's tool calls. Either run a block in one call, or write the real value (sha, temp directory) down and reuse exactly that value.
 
-- Bước 1, 2, 3 và 5 là **chặn sớm**. Thay đổi file mức "chỉ người" mà yêu cầu gốc không gọi tên (bước 4) cũng là chặn sớm. Có bất kỳ chặn sớm nào thì **không chạy lệnh** ở bước 7; ghi `lệnh bỏ qua: một bước trước đã chặn`.
-- File khoá **đang chờ duyệt** (bước 4) không phải chặn sớm. Gác lý do khoá sang một bên, chạy đủ bước 5 đến 9 và tính **kết quả tạm** như thể không có khoá:
-  - kết quả tạm `CLEAR` → gate là `BLOCKED: head lock…`, kèm dòng `khoá là lý do chặn duy nhất; lệnh, proof và oracle đã đạt`. Chỉ trường hợp này mới được mang sang trạm 5 xin duyệt;
-  - kết quả tạm khác `CLEAR` → gate mang các lý do đó cùng lý do khoá, và đi qua `unblock.md` như mọi gate đỏ. Không ghi dòng "khoá là lý do chặn duy nhất".
-- `BLOCKED` thắng `UNVERIFIED`. `CLEAR` nghĩa là không còn lý do chặn nào.
-- Oracle (bước 8) chạy sau cùng, chỉ khi kết quả (hoặc kết quả tạm) tới đó là `CLEAR`, và chỉ có thể siết kết quả.
-- Lời duyệt ở trạm 5 chỉ gỡ đúng lý do khoá. Nó không thay cho một lệnh chưa chạy hay một oracle chưa chạy.
+## How the result is computed
 
-## 1. File ẩn
+- Steps 1, 2, 3 and 5 are **early blocks**. A change to a human-only file that the original request does not name (step 4) is also an early block. With any early block, **no command runs** at step 7; record `commands skipped: an earlier step blocked`.
+- A locked file **awaiting approval** (step 4) is not an early block. Set the lock reason aside, run steps 5 to 9 in full and compute a **provisional result** as if there were no lock:
+  - provisional result `CLEAR` → the gate is `BLOCKED: head lock…`, with the line `lock is the only blocking reason; commands, proof and oracle passed`. Only this case may go on to station 5 to ask for approval;
+  - provisional result other than `CLEAR` → the gate carries those reasons together with the lock reason and goes through `unblock.md` like any red gate. Do not write the "lock is the only blocking reason" line.
+- `BLOCKED` beats `UNVERIFIED`. `CLEAR` means no blocking reason is left.
+- The oracle (step 8) runs last, only when the result (or provisional result) up to that point is `CLEAR`, and it can only tighten the result.
+- An approval at station 5 lifts exactly the lock reason. It never stands in for a command that did not run or an oracle that did not run.
+
+## 1. Hidden files
 
 ```sh
 git ls-files -v | grep -E '^[a-zS] '
 ```
 
-In ra dòng nào (file bị `skip-worktree` hoặc `assume-unchanged`) → `BLOCKED`.
+Any line printed (a file marked `skip-worktree` or `assume-unchanged`) → `BLOCKED`.
 
-## 2. Tập thay đổi
+## 2. Change set
 
 ```sh
 git diff --name-status -M "$BASE" HEAD
-git ls-files --others --exclude-standard    # file chưa track tính là thêm mới
+git ls-files --others --exclude-standard    # an untracked file counts as added
 ```
 
-Bốn loại: thêm, sửa, xoá, đổi tên (giữ cả đường dẫn cũ). Đối chiếu với phạm vi của task và với `files_to_change` của kế hoạch.
+Four kinds: added, modified, deleted, renamed (keep the old path too). Compare the set with the task scope and with the plan's `files_to_change`.
 
-**Tính lại cỡ và vùng rủi ro từ diff thật.** Áp luật xếp cỡ (`plan.md`, mục 3) và bảng dấu hiệu vùng rủi ro (`production.md`, mục 1) lên tập file này. Cỡ tăng thì task mang cỡ mới từ đây (cỡ L: gate full, không người đóng thế). Diff chạm một vùng mà kế hoạch không khai → `BLOCKED: plan: undeclared risk area <vùng>`; về trạm 1 bổ sung `risk_areas`.
+**Recompute the tier and the risk areas from the real diff.** Apply the tier rules (`plan.md` §3, including the promotions to tier L) and the risk-area trigger table (`production.md` §1) to this file set. If the tier goes up, the task carries the new tier from here on (tier L: full gate, no stand-in). The diff touches an area the plan did not declare → `BLOCKED: plan: undeclared risk area <area>`; go back to station 1 and add it to `risk_areas`.
 
-Có file nằm ngoài phạm vi (scope paths trong `spec:`, cộng các file đã được thêm bằng một `decision:` loại lớn) → `BLOCKED: scope: N file(s) outside the task scope`. Gỡ thay đổi đó khỏi nhánh. Không tự nới phạm vi để qua bước này.
+A file outside the scope (the scope paths on `spec:`, plus files added by a big `decision:`) → `BLOCKED: scope: N file(s) outside the task scope`. Take that change off the branch. Never widen the scope yourself to pass this step.
 
-## 3. Kiểm tĩnh trên dòng thêm mới
+## 3. Static checks on added lines
 
-Chỉ xét dòng **thêm** (`git diff -U0 "$BASE" HEAD`, lấy dòng bắt đầu bằng `+`) và toàn bộ nội dung file mới.
+Only **added** lines are examined (`git diff -U0 "$BASE" HEAD`, lines starting with `+`), which includes the whole content of new files.
 
-| Luật | Mức | Bắt gì | Không áp dụng ở |
+```sh
+python3 "$SKILL/scripts/static_check.py" "$BASE" > "$G/static.txt"; echo "exit $?" >> "$G/static.txt"
+```
+
+Exit 0: no critical finding. Exit 2: at least one critical finding. Exit 1: the check did not run → `UNVERIFIED: static checks did not run`. The script prints `RULE severity path:line` and never the matched text. Its output is the `[ran]` evidence; the table below is the definition it implements.
+
+| Rule | Severity | Catches | Does not apply in |
 |---|---|---|---|
-| `SEC-001` | Critical | Khoá riêng PEM; token `AKIA…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `sk-ant-`, `xoxb-`/`xoxp-`, `AIza…` | Áp dụng mọi nơi, kể cả test, chú thích, tài liệu |
-| `SEC-002` | Warn | `password`, `passwd`, `secret`, `token`, `api_key` gán bằng chuỗi từ 4 ký tự | Áp dụng mọi nơi |
-| `LAZY-001` | Critical | Chữ giữ chỗ "... existing code ...", "TODO: implement" (cả trong chú thích và `.md`). Code: `todo!(`, `unimplemented!(`, `NotImplementedError` | Phần code: bỏ qua chú thích và tài liệu; trong test, `pytest.raises(NotImplementedError)` và `assertRaises(...)` được miễn |
-| `ERR-001` | Critical | `catch (...) { }` rỗng; `except …: pass` — kể cả khi tách thành hai dòng thêm liền nhau | Chú thích, tài liệu |
-| `LOG-001` | Warn | `console.log(`, `System.out.println(`, `.printStackTrace(`, `dbg!(` | File test, chú thích, tài liệu |
-| `TEST-SKIP` | Warn | Test bị tắt hoặc skip: Rust `#[ignore]`; JS `xit`/`fit`/`xdescribe`/`.skip`/`.only`/`.todo`; pytest `mark.skip`/`skipif`/`xfail`; JUnit `@Ignore`/`@Disabled`; Go `t.Skip`; C# `[Ignore]`/`Skip=`; Swift `XCTSkip` | Ngoài file test (riêng Rust thì mọi file `.rs`) |
-| `ALLOW-001` | Warn | Mọi dấu `aaf:allow(...)` mới thêm | — |
+| `SEC-001` | Critical | PEM private key; tokens `AKIA…`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_`, `sk-…` (including `sk-ant-`, `sk-proj-`), `glpat-`, `xoxb-`/`xoxp-` and the other `xox?-` forms, `AIza…`, `sk_live_`/`rk_live_`, a JWT, a password inside a URL (`scheme://user:pass@`), a GCP service-account key | Applies everywhere, including tests, comments and docs |
+| `SEC-002` | Warn | A name that contains `password`, `passwd`, `secret`, `token`, `api_key` or `apikey` (any case; snake, kebab or camel; a quoted key or not) given, by `=`, `:` or `=>`, a quoted string of 4 or more characters with at most one space (a sentence of UI copy is not flagged) | Applies everywhere |
+| `LAZY-001` | Critical | Placeholder text "... existing code ...", "TODO: implement" (also in comments and `.md`). Code: `todo!(`, `unimplemented!(`, `NotImplementedError` | The code part skips comments and docs; in tests, `pytest.raises(NotImplementedError)` and `assertRaises(...)` are exempt |
+| `ERR-001` | Critical | Empty `catch (...) { }`; `except …: pass`; JS `.catch(() => {})`; Go `if err != nil { }` with an empty body — each also when the opener and the empty body sit on separate added lines with only comment or blank lines between; a comment inside the braces is not a body | Comments, docs |
+| `LOG-001` | Warn | `console.log(`, `System.out.println(`, `.printStackTrace(`, `dbg!(` | Test files, comments, docs |
+| `TEST-SKIP` | Warn | A disabled or skipped test: Rust `#[ignore]`; JS `xit`/`fit`/`xdescribe`/`.skip`/`.only`/`.todo`; pytest `mark.skip`/`skipif`/`xfail`; JUnit `@Ignore`/`@Disabled`; Go `t.Skip`/`t.Skipf`/`t.SkipNow`; C# `[Ignore]`/`Skip=`; Swift `XCTSkip` | Outside test files (for Rust: every `.rs` file) |
+| `ALLOW-001` | Warn | Every newly added `aaf:allow(` marker, whatever is inside the parentheses | — |
 
-Chỉ Critical chặn: `BLOCKED`, lý do `static checks: N critical finding(s)`. Warn ghi vào biên nhận và bị trừ điểm ở trạm 5.
+A comment is a line that holds nothing but a comment: code after a closed `/* … */` on the same line is still checked. A doc is a `.md`, `.markdown`, `.rst` or `.adoc` file; `.txt` is not.
 
-**Bỏ qua khi quét:** thư mục `target`, `build`, `node_modules`, `dist`, `.gradle`, `Pods`; mọi `*.lock` và lockfile (`package-lock.json`, `pnpm-lock.yaml`, `go.sum`, `Package.resolved`…); file nhị phân.
+Only Critical blocks: `BLOCKED`, reason `static checks: N critical finding(s)`. Warn findings go into the receipt and cost points at station 5.
 
-**File test** là: nằm dưới `tests`, `test`, `__tests__`, `androidTest`, `integrationTest`, `spec`, `e2e`; hoặc tên `test_*`, hoặc chứa `_test.`, `.test.`, `.spec.`; hoặc tên kết thúc bằng `Test`, `Tests`, `Spec`.
+**The repo's own secret scanner.** When its configuration exists **on base** (`git show "$BASE":.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.yml`, `.secrets.baseline`, or a hook entry for one of them in `.pre-commit-config.*`), run it over the same range with redaction on, for example:
 
-**Dấu bỏ qua:** `aaf:allow(<LUẬT>) <lý do>` viết trên chính dòng đó, tắt đúng luật đó trên đúng dòng đó. Mỗi dấu được đếm vào `suppressions`. **File nào mang dấu này trở thành file khoá** (bước 4), nên thêm dấu là phải qua duyệt.
+```sh
+gitleaks detect --no-banner --redact --log-opts "$BASE..HEAD"          # exit 1 = findings
+trufflehog git "file://$PWD" --since-commit "$BASE" --fail --no-update  # exit 183 = findings
+detect-secrets-hook --baseline .secrets.baseline $(git diff --name-only --diff-filter=AM "$BASE" HEAD)
+```
 
-## 4. File khoá
+A finding → `BLOCKED`, reason `static checks: secret scanner: N finding(s)`; record `path:line` only. The scanner is configured but not installed → record `secret scanner: not run (tool missing)` as a Warn; when the task carries risk area `SEC` or `PRIV`, that is `UNVERIFIED: secret scanner configured but not installed`. Never add an ignore entry or a baseline entry to make a finding go away: the scanner's files are locked files.
 
-File khoá quyết định "đúng" nghĩa là gì, hoặc quyết định agent được làm gì.
+**Skipped by the scan** (except `SEC-001`, which is still checked inside these directories)**:** directories `target`, `build`, `node_modules`, `dist`, `.gradle`, `Pods`. **Skipped entirely:** every `*.lock` and lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.sum`, `Package.resolved`, `Cargo.lock`, `Gemfile.lock`, `poetry.lock`, `composer.lock`, `Podfile.lock`); binary files.
 
-Bước này xét **diff đã commit**. Nhật ký, kế hoạch, bằng chứng và bộ nhớ dưới `.aas/` là file làm việc của bạn và nằm ngoài git; chúng không bao giờ xuất hiện trong diff. Một diff có đường dẫn `.aas/…` nghĩa là có thứ đã bị commit nhầm.
+**A test file** is one that sits under `tests`, `test`, `__tests__`, `androidTest`, `integrationTest`, `spec`, `e2e`; or is named `test_*`, or contains `_test.`, `.test.`, `.spec.`; or whose name ends in `Test`, `Tests`, `Spec`; or sits under a test-data directory `testdata`, `fixtures`, `golden`, `snapshots`. Step 4 and the oracle use this same definition.
 
-| Nhóm | Mẫu |
+**Suppression marker:** `aaf:allow(<RULE>) <reason>` written on the line itself turns off exactly that rule on exactly that line, and only when a reason follows it in the same comment. `SEC-001` cannot be suppressed. Every added marker is reported as `ALLOW-001` and counted in `suppressions`, whether or not it suppressed anything. **A file that carries the marker becomes a locked file** (step 4), so adding a marker means going through approval.
+
+## 4. Locked files
+
+A locked file decides what "correct" means, or decides what the agent is allowed to do.
+
+This step examines the **committed diff**. The journal, plan, evidence and memory under `.aas/` are your working files and live outside git; they never appear in a diff. A diff with a `.aas/…` path means something was committed by mistake.
+
+```sh
+python3 "$SKILL/scripts/locked_files.py" "$BASE" --gate-file <script 1> --gate-file <script 2> > "$G/locked.txt"; echo "exit $?" >> "$G/locked.txt"
+```
+
+Pass one `--gate-file` for **every** file the gate commands of step 7 rely on (see "Always locked" below); resolve the commands first, then run this step. `locked_files.py` exits 0 with no locked change, 3 with locked changes, 1 when it did not run (`UNVERIFIED: locked-file check did not run`). It prints one line per locked change, `<tier> <status> <path> <blob hash> — <reason>`; a sensitive path is printed as `human <status> <path> <blob hash> — sensitive path`. A `--gate-file` path is taken relative to the current directory, then to the repo root, and may be a directory; a path that exists on neither base nor HEAD makes the script exit 1. The script's output is the `[ran]` evidence and the lock fingerprint; the tables below are the definition.
+
+| Group | Patterns |
 |---|---|
-| Test có sẵn | `**/*_test.*`, `**/*.test.*`, `**/*.spec.*`, `**/test_*.py`, `**/*Test.kt`, `**/*Test.java`, `**/*Tests.swift`, `**/*Tests.cs`, `**/tests/**`, `**/test/**`, `**/__tests__/**`, `**/androidTest/**` |
-| Cấu hình chạy test và build | `jest.config.*`, `vitest.config.*`, `pytest.ini`, `conftest.py`, `gradlew`, `settings.gradle*`, `gradle/wrapper/**`, `gradle.properties`, `gradle/libs.versions.toml`, `buildSrc/**` |
-| Manifest | `Cargo.toml`, `package.json`, `build.rs`, `build.gradle*` |
-| Điều khiển | `.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.autofactory/**`, `.aas/**`, `.adb-allowlist`, `.adb-denylist`, `.gitattributes`, `.gitmodules`, `.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `.npmrc` |
-| Cấu hình agent | `.claude/**`, `CLAUDE.md`, `.mcp.json`, `.agents/**`, `AGENTS.md`, `.agent/**`, `.gemini/**`, `GEMINI.md`, `.codex/**`, `.opencode/**`, `.grok/**`, `GROK.md`, `.cursor/**` |
+| Existing tests | Every test file and test-data file by the definition of step 3 (`tests/`, `test/`, `__tests__/`, `androidTest/`, `integrationTest/`, `spec/`, `e2e/`; `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `*Test`, `*Tests`, `*Spec`; `testdata/`, `fixtures/`, `golden/`, `snapshots/`) |
+| Test and build runner configuration | `jest.config.*`, `vitest.config.*`, `pytest.ini`, `conftest.py`, `tox.ini`, `setup.cfg`, `phpunit.xml*`, `karma.conf.*`, `playwright.config.*`, `cypress.config.*`, `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `.golangci.y*ml`, `gradlew`, `settings.gradle*`, `gradle/wrapper/**`, `gradle.properties`, `gradle/libs.versions.toml`, `buildSrc/**`, `Makefile`, `GNUmakefile`, `Dockerfile*`, `docker-compose*.y*ml` |
+| Manifests | `Cargo.toml`, `package.json`, `build.rs`, `build.gradle*`, `pyproject.toml`, `requirements*.txt`, `setup.py`, `go.mod`, `Podfile`, `Package.swift`, `pom.xml`, `Gemfile`, `composer.json`, `pubspec.yaml`, `*.csproj` |
+| Control | `.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`, `.autofactory/**`, `.aas/**`, `.adb-allowlist`, `.adb-denylist`, `.gitattributes`, `.gitmodules`, `.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `.npmrc`, secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.yml`, `.trufflehog.yaml`, `.secrets.baseline`) |
+| Agent configuration | `.claude/**`, `CLAUDE.md`, `.mcp.json`, `.agents/**`, `AGENTS.md`, `.agent/**`, `.gemini/**`, `GEMINI.md`, `.codex/**`, `.opencode/**`, `.grok/**`, `GROK.md`, `.cursor/**` |
+| Sensitive paths | `.env*`, `*.pem`, `*.p12`, `*.jks`, `*.keystore`, `id_rsa*`, `credentials*.json`, `**/secrets/**`, provisioning profiles (`*.mobileprovision`, `*.provisionprofile`), `google-services.json`, `GoogleService-Info.plist` |
 
-**Thao tác nào bị khoá:**
+Every pattern matches at **any depth** of the tree (`pkg/.claude/settings.json`, `sub/.mcp.json`) and, except for the test definition, without regard to letter case (`makefile`, `Key.PEM`). A sensitive path wins over the test group: `tests/.env.test` is human-only.
 
-- **Sửa, xoá:** khoá khi đường dẫn khớp bất kỳ mẫu nào.
-- **Thêm mới:** chỉ khoá khi khớp mẫu **không phải nhóm test**. Thêm file test mới thì tự do.
-- **Đổi tên:** khoá khi đường dẫn cũ bị khoá (chuyển file khoá đi chỗ khác), hoặc đường dẫn mới khớp mẫu không phải nhóm test.
-- Thêm: mọi file mang dấu `aaf:allow`.
-- **Luôn khoá, bất kể tên file:**
-  - file trở thành hoặc thôi là **symlink** hay **submodule**: `git diff --raw "$BASE" HEAD` có mode `120000` hoặc `160000` ở bên cũ hoặc bên mới;
-  - **file mà lệnh gate dựa vào**: đường dẫn xuất hiện trong chuỗi lệnh ở bước 7, hoặc script mà lệnh đó chạy trực tiếp (`Makefile` khi lệnh là `make test`, `scripts/ci.sh` khi lệnh gọi nó). Sửa file này là sửa chính cái cân.
+**Which operations are locked:**
 
-**Ba mức duyệt:**
+- **Modify, delete:** locked when the path matches any pattern.
+- **Add:** locked only when the path matches a pattern that is **not in the test group**. Adding a new test file is free. Adding a sensitive path is locked.
+- **Rename:** locked when the old path is locked (moving a locked file elsewhere), or the new path matches a non-test pattern.
+- Also: every changed file whose content on base or on HEAD carries an `aaf:allow(` marker.
+- **Always locked, whatever the file name:**
+  - a file that becomes or stops being a **symlink** or a **submodule**: `git diff --raw "$BASE" HEAD` shows mode `120000` or `160000` on the old or the new side;
+  - **a file the gate commands rely on**: a path that appears in a command string of step 7, or a script that command runs directly (`Makefile` when the command is `make test`, `scripts/ci.sh` when the command calls it). Editing that file is editing the scale itself.
 
-| Mức | Gồm | Ai duyệt |
+**Three approval tiers:**
+
+| Tier | Contains | Who approves |
 |---|---|---|
-| Chỉ người | `.autofactory/**`, `.aas/**`, `.github/workflows/**`, `.github/actions/**`, `action.yml`; file hook và settings của agent (`.claude/settings*.json`, `.agents/hooks.json` và tương đương); hook của git và của commit (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`); `.mcp.json`, `.npmrc`, `.adb-allowlist`, `.adb-denylist`; mọi file được gọi tên trong lệnh gate; symlink, submodule, repo lồng | **Không agent nào duyệt được**, hai reviewer `PASS` cũng không đủ. Xem "File mức chỉ người" bên dưới |
-| Cứng | Mọi file khoá khác không thuần là test: manifest, cấu hình chạy test, hướng dẫn agent (`CLAUDE.md`, `AGENTS.md`, skill), file mang dấu allow | **Đồng thuận PASS** của hai reviewer khác nhà cung cấp với bạn ở trạm 5. `PASS` sau phân xử không đủ; người đóng thế không đủ |
-| Mềm | Chỉ là file test có sẵn | Review `PASS` ở trạm 5 |
+| Human-only | `.autofactory/**`, `.aas/**`; CI definitions (`.github/workflows/**`, `.github/actions/**`, `action.yml`, `action.yaml`, `.gitlab-ci.yml`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.buildkite/**`); agent hook and settings files (`.claude/settings*.json`, `.claude/hooks/**`, `.agents/hooks.json`, `.agent/hooks.json`, `.gemini/settings*.json`, `.codex/config*`, `.cursor/hooks*`, `.cursor/hooks/**` and equivalents); git and commit hooks (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`); secret-scanner configuration (`.gitleaks.toml`, `.gitleaksignore`, `.trufflehog.y*ml`, `.secrets.baseline`); `.mcp.json`, `.npmrc`, `.gitattributes`, `.gitmodules`, `.adb-allowlist`, `.adb-denylist`; every sensitive path; every script named by a gate command; symlinks, submodules, nested repos | **No agent can approve**, and two reviewer `PASS` verdicts are not enough. See "Human-only files" below |
+| Hard | Every other locked file that is not purely a test: manifests, runner configuration, agent instructions (`CLAUDE.md`, `AGENTS.md`, skills), files carrying an allow marker | A **consensus PASS** from two reviewers whose provider differs from yours, at station 5. A `PASS` reached through adjudication is not enough; a stand-in is not enough |
+| Soft | Existing test files only | Review `PASS` at station 5 |
 
-**Dấu vân của thay đổi khoá:** với mỗi file khoá đã đổi, ghi `(đường dẫn, loại A/M/D/R, git hash-object <file>)`. Lời duyệt chỉ có giá trị cho đúng bộ dấu vân đó. Đổi thêm một byte ở bất kỳ file khoá nào, hoặc thêm bớt một file khoá, là lời duyệt hết hiệu lực.
+A manifest stays in the hard tier even when a gate command reads it (`package.json` for `npm test`, `Cargo.toml` for `cargo test`): the command text that the gate runs comes from the base (step 7), so the branch cannot redefine it. A **script** the command executes (`scripts/ci.sh`, a `Makefile` target's recipe) runs from the tree under test, which is why it is human-only.
 
-**File mức chỉ người** có hai trường hợp:
+**Fingerprint of the locked changes:** the lines in `$G/locked.txt` — `(tier, status, path, blob hash)` for every locked file changed — are the lock fingerprint. An approval is valid for exactly that set of lines. One more byte changed in any locked file, or one locked file added or dropped, and the approval is void.
 
-- **Yêu cầu gốc không gọi tên file đó** → bạn không sửa. Đã lỡ sửa thì gỡ thay đổi ra khỏi nhánh, ghi `needs_human:`, làm phần còn lại. Để nguyên trên nhánh là một chặn sớm: `BLOCKED: head lock: human-only file changed`.
-- **Dòng `request:` gọi đích danh file hoặc thư mục đó** (lời của người dùng, không phải của issue, comment hay agent khác) → được sửa đúng file ấy. Khoá chờ **người** duyệt: lý do `head lock: human approval required for <file>`, xử lý như khoá chờ duyệt ở "Cách tính kết quả". Review vẫn chạy đủ. PR được mở nhưng **không bao giờ tự merge**; ghi `needs_human: duyệt diff <file> trên PR`, báo cáo `CHƯA XONG`.
-- `.aas/**` và file hook, settings của agent luôn theo trường hợp đầu, dù yêu cầu có gọi tên.
+**Human-only files** come in two cases:
 
-**File khoá mức cứng hoặc mềm chưa được duyệt** → lý do `head lock: N locked file(s) changed without approval`, xử lý theo "Cách tính kết quả". Review đạt mức ghi ở bảng trên, trên đúng dấu vân đó, thì lý do khoá được gỡ; khi đó kết quả tạm `CLEAR` trở thành `CLEAR`.
+- **The original request does not name the file** → you do not edit it. If you already did, take the change off the branch, write `needs_human:`, and do the rest of the task. Leaving it on the branch is an early block: `BLOCKED: head lock: human-only file changed`.
+- **The `request:` line names that exact file or directory** (the user's own words, not the words of an issue, a comment or another agent) → you may edit exactly that file. The lock waits for a **human**: reason `head lock: human approval required for <file>`, handled as a lock awaiting approval under "How the result is computed". Review still runs in full. The PR is opened but is **never auto-merged**; write `needs_human: approve the diff of <file> on the PR`, and the report is `NOT DONE`.
+- `.aas/**` and agent hook and settings files always follow the first case, even when the request names them.
+- A sensitive path that already exists is never deleted or overwritten, even when the request names it (`SKILL.md`, Hard rules). Adding a new one follows the two cases above, and its content still passes step 3: a file that holds a real secret is `SEC-001` whoever asked for it.
 
-## 5. App mobile
+**A hard-tier or soft-tier locked file not yet approved** → reason `head lock: N locked file(s) changed without approval`, handled under "How the result is computed". When the review reaches the level in the table above, on exactly that fingerprint, the lock reason is lifted; the provisional `CLEAR` then becomes `CLEAR`.
 
-Chạy khi repo có dự án Android hoặc iOS. Cách sửa từng luật, cách giải mục `unresolved` và bốn mục phải tự xét (xoá tài khoản, Sign in with Apple, thanh toán, nội dung giữ chỗ) nằm ở `store.md`. Chỉ Critical chặn (`store compliance: N critical finding(s)`). Ở chế độ scoped, lỗi Critical nằm ngoài diff hạ xuống Warn và ghi `[pre-existing]`.
+## 5. Mobile app
 
-| Luật | Mức | Bắt gì |
+Run this when the repo has an Android or iOS project. How to detect each rule, how to fix it, how to resolve `unresolved` items and the four judgement checks (account deletion, Sign in with Apple, payments, placeholder content) are in `store.md`. Only Critical blocks (`store compliance: N critical finding(s)`). In scoped mode, a Critical finding outside the diff is lowered to Warn and marked `[pre-existing]`.
+
+| Rule | Severity | Catches |
 |---|---|---|
-| `AND-001` | Critical | `android:debuggable="true"` trong manifest phát hành |
-| `AND-002` | Critical | Component có intent-filter mà thiếu `android:exported` |
-| `AND-003` | Critical | `targetSdk` thấp hơn mức store yêu cầu |
-| `AND-101` | Warn | Cho phép cleartext toàn cục, không có network security config |
-| `AND-102` | Warn | Quyền thuộc nhóm hạn chế |
+| `AND-001` | Critical | `android:debuggable="true"` in a release manifest |
+| `AND-002` | Critical | A component with an intent-filter and no `android:exported` |
+| `AND-003` | Critical | `targetSdk` below what the store requires |
+| `AND-101` | Warn | Cleartext traffic allowed globally, no network security config |
+| `AND-102` | Warn | A permission from the restricted group |
 | `AND-103` | Warn | `allowBackup="true"` |
-| `IOS-001` | Critical | Chuỗi mô tả mục đích xin quyền rỗng hoặc là chữ giữ chỗ |
-| `IOS-002` | Critical | Dùng API cần khai lý do mà không có `PrivacyInfo.xcprivacy` |
-| `IOS-101` | Warn | Privacy manifest thiếu nhóm đang dùng |
-| `IOS-102` | Warn | Chuỗi mô tả mục đích quá ngắn |
+| `IOS-001` | Critical | A permission purpose string that is empty or a placeholder |
+| `IOS-002` | Critical | Use of a required-reason API with no `PrivacyInfo.xcprivacy` |
+| `IOS-101` | Warn | The privacy manifest lacks a category that is in use |
+| `IOS-102` | Warn | A purpose string that is too short |
 
-Điều gì không chắc chắn được bằng đọc tĩnh thì ghi Warn dưới mục `unresolved`.
+Save the detection commands of `store.md` §2 and their output to `$G/store.txt`. Whatever static reading cannot settle is recorded as a Warn under `unresolved`.
 
-## 6. Bằng chứng UI (proof)
+## 6. UI evidence (proof)
 
-Cần khi thay đổi chạm vào giao diện hoặc luồng trên thiết bị. Ở bước này chỉ **xác định có cần hay không**. Ảnh được chụp **sau** khi lệnh ở bước 7 đạt; lúc đó cần mà thiếu hoặc không hợp lệ → `BLOCKED: proof required`.
+Needed when the change touches the interface or an on-device flow. At this step you only **decide whether it is needed**. The images are captured **after** the commands of step 7 pass; if proof is needed then and is missing or invalid → `BLOCKED: proof required`.
 
-Ảnh hợp lệ khi đủ các điều:
+An image is valid when all of these hold:
 
-- chụp từ app **đang chạy thật** trên thiết bị hoặc emulator, build từ **đúng commit đang gate**;
-- là PNG, tối thiểu 8192 byte và 100×100 px, không trắng trơn hay một màu;
-- thiết bị không nằm trong `.adb-denylist`, xét cả tên AVD lẫn serial hay UDID; nếu repo có `.adb-allowlist` thì thiết bị phải có trong đó;
-- nếu kịch bản kiểm có assertion thì mọi assertion đều đạt.
+- it is captured from the app **actually running**, built from **exactly the commit under gate**: on a device or emulator, or, for a web surface, in a headless browser loading a local server that serves that build;
+- it is a PNG of at least 8192 bytes and 100×100 px, not blank and not a single colour;
+- the device is not in `.adb-denylist`, checking the AVD name as well as the serial or UDID; when the repo has an `.adb-allowlist`, the device must be in it;
+- when the test scenario has assertions, every assertion passes.
 
-Lưu ảnh vào thư mục bằng chứng của task (`$ROOT/.aas/tasks/<slug>.evidence/proof/`), **không** lưu trong worktree: một file lạ trong worktree làm bước 9 trượt. Task có vùng `UI` chụp theo bộ trạng thái và đo theo `ui.md` mục 5.
+Capture sources, one per platform. Record the exact command in `$G/proof.txt`:
 
-Không chụp màn hình trang trợ giúp, trang lỗi hay ảnh dựng. Không cần ảnh thì ghi `ảnh: không cần — <lý do>`.
+| Surface | Capture |
+|---|---|
+| Web | `npx playwright screenshot --viewport-size=390,844 --full-page http://127.0.0.1:<port>/<route> "$EV/proof/<name>.png"`, or `chrome --headless=new --window-size=390,844 --screenshot="$EV/proof/<name>.png" http://127.0.0.1:<port>/<route>`. The server is local and serves the build of the commit under gate; never a shared or deployed environment |
+| Android | `adb -s <serial> exec-out screencap -p > "$EV/proof/<name>.png"` after installing the build of this commit |
+| iOS simulator | `xcrun simctl io booted screenshot "$EV/proof/<name>.png"` after installing the build of this commit |
+| Unity | A play-mode test or editor method that calls `ScreenCapture.CaptureScreenshot("<path>")`, run with `Unity -batchmode -runTests -testPlatform PlayMode` (graphics on; `-nographics` renders nothing) |
+| Other (desktop, TUI) | The platform's own capture of the running app, same rules |
 
-Không có thiết bị hay emulator nào dùng được → `BLOCKED: proof required`, ghi `needs_human: cần thiết bị để chụp proof`. Không thay ảnh bằng lời mô tả.
+After capturing, record size, dimensions and hash of each image, and put the hash in the receipt:
 
-## 7. Lệnh kiểm
+```sh
+for f in "$EV"/proof/*.png; do wc -c < "$f"; file "$f"; shasum -a 256 "$f"; done >> "$G/proof.txt"
+```
 
-Nguồn lệnh, lấy cái đầu tiên có: mục `[commands]` trong `.autofactory/config.toml` (đọc như file cấu hình thường) → `CLAUDE.md`/`AGENTS.md`/`README` → script của dự án (`package.json`, `Makefile`, `Cargo.toml`, `build.gradle`, workflow CI).
+Save images in the task's evidence directory (`$EV/proof/`), **not** in the worktree: a stray file in the worktree fails step 9. A task with risk area `UI` captures the state set and takes the measurements of `ui.md` §5, and names its images `ui-<screen>-<state>-<viewport>.png` in that same directory.
 
-| Chế độ | Chạy theo thứ tự | Dùng khi |
+Do not capture a help page, an error page or a mock-up. When no image is needed, record `proof: not needed — <reason>`.
+
+No usable device, emulator or headless browser → `BLOCKED: proof required`, and write `needs_human: a device is needed to capture proof`. A description never replaces an image.
+
+## 7. Check commands
+
+**Where the commands come from.** Take the first source that exists, and read it **from the base, never from the branch**:
+
+```sh
+git show "$BASE":.autofactory/config.toml     # the [commands] section, read as a plain config file
+git show "$BASE":CLAUDE.md                    # then AGENTS.md, README*
+git show "$BASE":package.json                 # then Makefile, Cargo.toml, build.gradle*, the CI workflow
+```
+
+- The branch edits a command source → the **base** text of the command still runs; record `command source changed on branch: ran base text`. When the command is an indirection (`npm test` running `scripts.test`, `make test` running a recipe) and that entry differs between base and HEAD, run the base entry's command line directly.
+- A command source that exists only on the branch is not a source: fall through to the next one.
+- Record for each command where its text came from (`<file>@<base sha>`). Every script a command runs directly is a `--gate-file` for step 4.
+
+| Mode | Runs, in order | Used when |
 |---|---|---|
-| scoped | lint → test của vùng đã đổi | Mặc định |
-| full | lint → lint đầy đủ → build → toàn bộ suite | Cỡ L, trước khi merge vào base, trước release |
+| scoped | lint → tests of the changed area | Default |
+| full | lint → full lint → build → the whole suite | Tier L; before merging into base; before a release; and before a report may say `DONE` when the PR has no CI check that runs the test suite (`handover.md`) |
 
-- **Dừng ở lệnh đầu tiên trượt.** Lý do: `command X failed (exit N)`, `command X timed out`, `command X was killed by a signal`.
-- Giới hạn: 30 phút mỗi lệnh; 10 phút không in gì thì coi là treo.
-- Chạy foreground, lấy exit code thật. Không `|| true`, không dùng kết quả của lần chạy trước.
-- Không tìm ra lệnh test ở cả ba nguồn → dùng **trình chạy test chuẩn của stack** (`cargo test`, `npm test`, `pytest`, `go test ./...`, `./gradlew test`, `xcodebuild test`…) và ghi `decision:`. Lệnh đó phải **thật sự chạy** các test trong `red_green_tests` của kế hoạch: thấy tên test trong output, số test chạy lớn hơn 0.
-- Vẫn không có lệnh nào chạy được test → `UNVERIFIED: no test command is configured for mode X`. `UNVERIFIED` không phải đạt và không gỡ được bằng cách tự chọn: ghi `needs_human: cần lệnh test cho repo`, báo cáo `CHƯA XONG`.
-- **Phạm vi scoped cho Rust:** test các crate đã chạm và các crate phụ thuộc ngược vào chúng. Chạm `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain*`, `.cargo/` thì chạy cả workspace.
-- **Formatter:** chỉ chạy trên file đã đổi, không khoá, không phải cấu hình agent. Nó sửa ra ngoài các file đó thì hoàn tác.
+**What "tests of the changed area" means, per stack.** Scoped mode always runs every test in the plan's `red_green_tests`, plus the tests of everything that depends on the changed code. When the dependants cannot be computed for the stack, scoped mode **is** full mode.
 
-**Đường tắt cho tài liệu:** nếu **mọi** file trong tập thay đổi là tài liệu an toàn (`plan.md`, mục 3) **và** không file code hay file chạy build nào nhúng chúng (`include_str!`, `go:embed`, doctest, `mdbook test`…), thì bỏ qua lint, test và oracle; ghi `docs_fast_path: bỏ qua lint và test cho N file tài liệu`. Bước 1, 3, 4, 5, 6 vẫn chạy. Không chắc có bị nhúng hay không thì coi là có.
+| Stack | Scoped test set | Goes to the whole suite when the diff touches |
+|---|---|---|
+| Rust | `cargo test -p` for the crates touched and the crates that depend on them | `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain*`, `.cargo/` |
+| JS / TS | `jest --findRelatedTests <changed files>` or `vitest related <changed files>`; in a monorepo, the affected packages and their dependants (`pnpm --filter "...[origin/<base>]" test`, `nx affected -t test`, `turbo run test --filter=...[origin/<base>]`) | `package.json`, a lockfile, `tsconfig*`, the runner configuration |
+| Python | The tests of the changed packages plus every test module that imports a changed module | `pyproject.toml`, `requirements*`, `conftest.py`, `setup.*` |
+| Go | `go test` for the changed packages and every package that imports them | `go.mod`, `go.sum` |
+| JVM / Android (Gradle) | `:module:test` (`testDebugUnitTest`) for the changed modules and the modules that depend on them | `build.gradle*`, `settings.gradle*`, `gradle/**`, `buildSrc/**` |
+| Swift / Xcode | `xcodebuild test -only-testing:<target>` for the targets touched and their dependants | The project file, `Package.swift`, `Podfile` |
+| Unity | EditMode tests of the changed assemblies (`.asmdef`) and their dependants | `Packages/manifest.json`, `ProjectSettings/**` |
+| Anything else | Full mode | — |
 
-## 8. Oracle đỏ → xanh
+- **Stop at the first command that fails.** Reasons: `command X failed (exit N)`, `command X timed out`, `command X was killed by a signal`.
+- Limits: 30 minutes per command; 10 minutes without output counts as hung.
+- Take the real exit code. No `|| true`, no result reused from an earlier run.
+- **How to run.** Every gate command goes through `run_logged.py`, which enforces the limits and keeps the exit code:
 
-Câu hỏi: bỏ phần sửa đi thì test mới có đỏ không? Chạy khi kết quả (hoặc kết quả tạm) tới đây là `CLEAR`.
+  ```sh
+  # fits in one tool call
+  python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --out "$G/cmd-1.log" --err "$G/cmd-1.err" -- <command…>
+  # longer than one tool call: start once, then wait until it finishes
+  python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-2" -- <command…>
+  python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-2" --max 540 --total 1800 --idle 600
+  ```
 
-Oracle chạy theo **loại thay đổi** ghi trong `spec:`:
+  `wait` exits with the command's code when it has finished, `75` while it is still running (call `wait` again; **75 is never a pass**), `124` when it ran past the total limit (`command X timed out`), `125` when it printed nothing for the idle limit (`command X timed out`, hung). `run` returns the same codes: `124` past `--timeout`, and `125` when given `--idle N`. In every form `127` means the command could not be executed, or a started command vanished without an exit code (`command X failed (exit 127)`; never read as still running); `128+N` means it was killed by signal N (`command X was killed by a signal`); `64` means `run_logged.py` itself was called wrongly and the command did not run: fix the call. A command with shell operators is passed as `-- sh -c '<command>'`. `start`/`wait` is the **one sanctioned exception** to the "no background" hard rule: one command at a time, you keep calling `wait` until it ends, and you never end your turn while it runs.
+- **A command that exits 0 after running 0 tests has verified nothing** → `UNVERIFIED: command X ran 0 tests`. Read the runner's summary line in the log; the count of tests run must be greater than 0 and the tests of `red_green_tests` must appear by name.
+- None of the three sources yields a test command → use **the stack's standard runner** (`cargo test`, `npm test`, `pytest`, `go test ./...`, `./gradlew test`, `xcodebuild test`…) and write a `decision:`. That command must **really run** the tests in the plan's `red_green_tests`.
+- Still no command that can run the tests → `UNVERIFIED: no test command is configured for mode X`. `UNVERIFIED` is not a pass and cannot be lifted by a choice of yours: write `needs_human: the repo needs a test command`, and the report is `NOT DONE`.
+- **Formatter:** run it only on changed files that are not locked and not agent configuration. If it edits anything outside those files, undo that.
+- **Dependency audit.** When the diff adds or upgrades a dependency (risk area `DEP`, `production.md`), the gate also runs the stack's audit tool in either mode: `cargo audit` or `cargo deny check advisories`, `npm audit --audit-level=high` (or `pnpm audit`, `yarn npm audit`), `pip-audit`, `govulncheck ./...`, `bundle audit`, `osv-scanner --lockfile <lockfile>`. A high or critical advisory in a package the diff adds or upgrades → `BLOCKED: dep: N high/critical advisory(ies)`. No audit tool is installed for the stack → `BLOCKED: dep: no audit tool available for <stack>` and `needs_human: install an audit tool, or audit <packages> by hand`. A note in the report does not replace the audit.
+- **Never against a shared environment.** Gate commands run against local resources only: a local database, a local server, an emulator. A command that would reach a shared, staging or production environment is not run (`SKILL.md`, Hard rules); record it as not run.
+
+**Fast path for docs:** when **every** file in the change set is a safe doc (`plan.md` §3) **and** no code or build file embeds them (`include_str!`, `go:embed`, doctest, `mdbook test`…), skip lint, tests and the oracle; record `docs_fast_path: skipped lint and tests for N doc file(s)`. Steps 1, 3, 4, 5 and 6 still run. If you are not sure whether a doc is embedded, treat it as embedded.
+
+## 8. Red → green oracle
+
+The question: take the fix away, and does each new test turn red, for the reason the plan gave? Run this when the result (or provisional result) so far is `CLEAR`.
+
+The oracle depends on the **kind of change** on the `spec:` line:
 
 | `kind` | Oracle |
 |---|---|
-| `behaviour` | Chạy đủ như dưới đây. Đây là mặc định |
-| `refactor`, `config` | Không có test nào đỏ được trên base, vì hành vi không đổi. Thay vào đó: kế hoạch liệt kê các test `existing_unchanged` phủ đoạn code bị chạm; gate chạy chúng **xanh trên HEAD** và thấy tên chúng trong output; ghi `oracle: skipped (no behaviour change claimed)`. Không test có sẵn nào phủ đoạn đó → viết test đặc tả hành vi hiện tại **trước** khi đổi, commit riêng, và nó phải xanh trên cả base lẫn HEAD. Cả hai reviewer trả lời thêm câu chặn `BEHAVIOUR-CHANGE` (`review.md`, mục 5) |
-| `docs` | Bỏ qua, theo đường tắt cho tài liệu ở bước 7 |
+| `behaviour` | Runs in full as described below. This is the default |
+| `refactor`, `config` | No test can turn red on the base, because behaviour does not change. Instead, the plan lists the `existing_unchanged` tests that cover the code touched; the gate runs them **green on HEAD** and sees their names in the output; record `oracle: skipped (no behaviour change claimed)`. When no existing test covers that code, follow "Characterization tests" below. Both reviewers also answer the blocking question `BEHAVIOUR-CHANGE` (`review.md` §5) |
+| `docs` | Skipped, under the fast path for docs of step 7 |
 
-Khai `refactor` hay `config` cho một thay đổi có đổi hành vi là khai sai để né oracle. Người phản biện soát điều này ở `PLAN-SPEC`, reviewer ở `BEHAVIOUR-CHANGE`.
+Declaring `refactor` or `config` for a change that does alter behaviour is a false declaration made to dodge the oracle. Challengers check this at `PLAN-SPEC`, reviewers at `BEHAVIOUR-CHANGE`.
 
-**Chia tập thay đổi.** Test: file test (bước 3), và file dữ liệu dưới `testdata`, `fixtures`, `golden`, `snapshots`. Không tính là production: lockfile, `LICENSE`, `CHANGELOG`, `.gitignore`, tài liệu. Còn lại là production.
+**Splitting the change set.** Tests: test files (step 3), and data files under `testdata`, `fixtures`, `golden`, `snapshots`. Not counted as production: lockfiles, `LICENSE`, `CHANGELOG`, `.gitignore`, docs (`.md`, `.markdown`, `.rst`, `.adoc`; a `.txt` file is production). Lockfiles are put back to base on the reverted tree, but a lockfile-only change is not a production change. Everything else is production.
 
-- Không có thay đổi production → `oracle skipped (no production changes)`.
-- Có thay đổi production mà **không có thay đổi test** → `BLOCKED: oracle: no test changes detected for production diff`. Dòng thêm trong khối `#[cfg(test)]` tính là thay đổi test.
+- No production change → `oracle: skipped (no production changes)`.
+- A production change with **no test change** → `BLOCKED: oracle: no test changes detected for production diff`. Lines added inside the `#[cfg(test)]` block of a Rust file that exists on base count as a test change. A newly added `.rs` file is removed on the reverted tree, so its inline tests do not count: put at least one test where it survives the revert. The only exception is the visual-only change below.
 
-**Chạy:**
+**Write the oracle spec from the plan.** One entry per test in `red_green_tests` that is not `existing_unchanged` and whose `red_condition` is not `no behaviour change`:
 
-```sh
-O=$(mktemp -d "${TMPDIR:-/tmp}/aas-oracle.XXXXXX")/wt     # ghi đường dẫn này lại để dùng ở các lần gọi sau
-git worktree add --detach "$O" HEAD
-cd "$O"
-# Đưa production về base: file sửa hoặc xoá → lấy nội dung base; file thêm mới → xoá;
-# file đổi tên → khôi phục đường dẫn cũ, bỏ đường dẫn mới. Lockfile về base cùng. GIỮ NGUYÊN file test.
-git checkout "$BASE" -- <file production đã sửa hoặc xoá>
-git rm -q <file production mới thêm>
-<lệnh test hẹp nhất chạy được mọi test đã đổi>
+```json
+{"timeout": 600,
+ "setup": "pip install -e . -q",
+ "tests": [{"name": "test_rejects_expired",
+            "cmd": "pytest tests/test_auth.py::test_rejects_expired -v",
+            "red_signal": "assert 401 == 200"}]}
 ```
 
-Lệnh test của oracle chỉ cần chạy **các test đã đổi**, dù gate đang ở chế độ nào: câu hỏi của oracle là về chính các test đó. Output phải có tên chúng.
+- `cmd` runs **exactly one** changed test, by name, with the narrowest command the runner allows.
+- `name` is the test's own name as the runner prints it (`test_rejects_expired`, `tests::adds`). The script looks for it, case-sensitively, in the red run and in the green run, so `cmd` must be verbose enough to print it on a pass too (pytest `-v`, unittest `-v`, go `-v`, jest `--verbose`).
+- `setup` is optional. The oracle's two worktrees hold tracked files only: no `node_modules`, no virtual environment, no build cache. When the tests need installed dependencies, give one `setup` command; it runs once in each worktree before any test, under the same timeout. It installs from the lockfile only and never touches a shared environment. A background process started by `setup` does not survive it.
+- `timeout` is the limit in seconds for each single run of `setup` or of a `cmd`.
+- `red_signal` is the literal fragment of the failing output that the plan's `red_condition` predicts: the assertion message, the expected-versus-actual pair, the error type. Fix it when you watch the test fail at station 3, **before** the fix exists, and write it in the journal then. A signal picked afterwards from whatever the oracle printed proves nothing.
+- Every test function the diff adds or changes must be in the spec, or be declared in the plan as `existing_unchanged` or as a guard (`red_condition: no behaviour change`). A changed test that is in neither → `BLOCKED: oracle: changed test <name> is not in the plan`.
+- Save the file as `$G/ORACLE.json`.
 
-File production có khối test nằm chung (Rust `#[cfg(test)] mod tests`): đưa phần production về base nhưng **giữ nguyên khối test của HEAD**. Đừng `git checkout` cả file, vì làm thế xoá luôn test mới và oracle sẽ báo sai.
+**Run:**
 
-**Phân loại kết quả, xét theo thứ tự:**
+```sh
+python3 "$SKILL/scripts/run_logged.py" start "$G/oracle" -- \
+  python3 "$SKILL/scripts/oracle.py" "$BASE" --spec "$G/ORACLE.json" --compile-red <warn|block>
+python3 "$SKILL/scripts/run_logged.py" wait "$G/oracle" --max 540 --total 3600 --idle 900     # repeat while it exits 75
+```
 
-| Điều thấy | Loại | Kết quả gate |
+One test can take three runs of up to `timeout` seconds each, so the oracle is started and collected with `run_logged.py` like any long gate command (step 7). The exit code `wait` returns is the oracle's; its output is in `$G/oracle/`. Copy the result lines into `$G/oracle.txt`.
+
+`--compile-red` takes the value of the repo's `oracle_compile_red` key (`SKILL.md`); the default is `warn`. The script makes two temporary worktrees of HEAD once and reuses them for every test: in one, every changed **production** file is put back to its base state (content, mode and symlink; modified or deleted → as on base; added → removed; lockfiles go back too; test files stay as on HEAD); the other is untouched. It runs `setup` in each if given, then for each test runs `cmd` on the reverted tree, runs it there a second time, then runs it on the HEAD tree. For a Rust file with an inline `#[cfg(test)]` module it restores the production part and keeps HEAD's test module. The temporary worktrees are removed on every exit, including SIGTERM and SIGINT; what a SIGKILL leaves behind is swept by the next run. Do not redo any of this by hand.
+
+**What it reports, test by test:**
+
+| Seen | Class | Gate result |
 |---|---|---|
-| Hết giờ, bị kill, hoặc "0 tests ran" | Inconclusive | `UNVERIFIED: oracle: inconclusive (…)` |
-| Exit 0 | **Vacuous** | `BLOCKED: oracle: vacuous test — tests still pass after reverting production changes`, kèm tối đa 5 file đã đưa về base |
-| Lỗi biên dịch (`error[E`, `error TS`, `cannot find symbol`…) | CompileRed | Theo khoá `oracle_compile_red` của repo (`SKILL.md`). `warn` (mặc định): không chặn, ghi `warning: oracle: compile_red; behavioral_red_unproven`. `block`: `BLOCKED: oracle: compile_red — the changed tests do not build against the base` |
-| Có dòng tổng kết thất bại của trình chạy test | **Proven** | Sang lượt đối chứng |
-| Lỗi import hoặc cú pháp | CompileRed | Như trên |
-| Có chữ assertion thất bại | **Proven** | Sang lượt đối chứng |
-| Exit khác 0 không rõ loại | Inconclusive | `UNVERIFIED` |
+| `setup` fails or times out | Inconclusive | `UNVERIFIED: oracle: inconclusive (setup failed on <reverted\|HEAD> tree: <exit N\|timeout>)` |
+| Timed out on the reverted tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (timeout on reverted tree)` |
+| Killed by a signal on the reverted tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (killed by a signal on reverted tree)`. A killed run is never a red |
+| The runner output does not contain `name`, on either tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (<name> not found in the runner output)` |
+| The command ran 0 tests, on either tree | Inconclusive | `UNVERIFIED: oracle: inconclusive (0 tests ran for <name>)`. An exit 0 with nothing run is never "proven" |
+| Exit 0 on the reverted tree | **Vacuous** | `BLOCKED: oracle: vacuous test — <name> still passes after reverting production changes` |
+| A compile error (`error[E`, `error TS`, `cannot find symbol`, an import or syntax error…) | CompileRed | By the repo's `oracle_compile_red` key. `warn` (default): not blocking, record `warning: oracle: compile_red; behavioral_red_unproven`. `block`: `BLOCKED: oracle: compile_red — the changed tests do not build against the base` |
+| Red, but the output does not contain `red_signal` | **Wrong reason** | `BLOCKED: oracle: red_reason_mismatch — <name> fails for a reason the plan did not state` |
+| Red with `red_signal`, then **green on the second run** of the same tree, or red there for another reason | **Flaky** | `BLOCKED: oracle: changed test is flaky — <name> failed on base once, then passed on rerun` (or `… failed on base for a different reason on rerun`) |
+| Red with `red_signal` twice, then not green on HEAD | Inconclusive | `UNVERIFIED: oracle: inconclusive (<name> is not green on HEAD: …)` |
+| Red with `red_signal` on the reverted tree, green on HEAD, for **every** test | **Proven** | `oracle: red_green=proven` |
 
-`behavioral_red_unproven` buộc **cả hai** reviewer ở trạm 5 trả lời thêm câu `ORACLE-RED`; một `yes` ở câu đó không phân xử được. Cách tránh: thêm ít nhất một test **biên dịch được trên base** (chỉ gọi code đã có trước thay đổi) và đỏ ở đó. Với module mới chỉ thêm, nối nó vào một điểm vào đã có ở base (CLI, hàm public, route) và test qua điểm vào đó; khi ấy đỏ mới là đỏ hành vi.
+Script exit codes: `0` proven, skipped or the compile-red warning; `2` `BLOCKED`; `3` `UNVERIFIED`; `1` the oracle did not run (usage error, an invalid `ORACLE.json`, a git error, or interrupted by a signal) → `UNVERIFIED: oracle did not run`. The script refuses a spec entry without `name`, `cmd` and `red_signal`, and a `red_signal` that is a generic word (`FAILED`, `Error`, `panic`).
 
-**Lượt đối chứng, sau khi Proven:**
+- **Attribution is per test.** The two trees differ only in the production change, each test runs alone, and it must fail by name for the stated reason. One proven test does not cover a vacuous one next to it: any single vacuous test blocks the gate.
+- **A flaky test of your own is a red gate, not a flake to rerun.** It goes through `unblock.md` as `gate_failed` with the instruction "make the test deterministic" (fixed seed, no real clock, no network, no order dependence). It is never classified `flaky_test`.
+- A small task (`SKILL.md`) may pass `--no-rerun` and skip the second run on the reverted tree.
+- `behavioral_red_unproven` obliges **both** reviewers at station 5 to answer the extra question `ORACLE-RED`; a `yes` there cannot be adjudicated away. How to avoid it: add at least one test that **compiles on the base** (it calls only code that existed before the change) and is red there. For a new, additive module, wire it into an entry point that already exists on base (CLI, public function, route) and test through that entry point; then the red is a behavioural red.
 
-1. **Chạy lại** đúng lệnh trên cây đã đưa về base. Lần này xanh → test chập chờn → `UNVERIFIED: flaky: changed tests failed on base once, then passed on rerun`. Task nhỏ (`SKILL.md`) được bỏ bước này khi lần chạy đỏ đã in rõ dòng tổng kết thất bại của trình chạy test.
-2. **Đối chứng trên base thuần:** đưa cả thay đổi test về base (xoá test mới, khôi phục test đã sửa) rồi chạy lại.
-   - Exit 0 → `oracle: red_green=proven`.
-   - Khác 0 → base vốn đã đỏ, không quy được cho test mới: `warning: oracle: red not attributable to the changed tests (base suite already fails without them); behavioral_red_unproven`.
+**Guard tests in a `behaviour` task.** A new test whose `red_condition` is `no behaviour change` (the regression AC: "existing behaviour is not broken") is green before and after by design. It is not in `ORACLE.json`; it follows "Characterization tests". It never counts as the red test a behaviour AC needs: a `behaviour` task whose spec has no entry at all → `BLOCKED: oracle: no test changes detected for production diff`.
 
-Dọn: `git worktree remove --force "$O"`.
+**Characterization tests** (for `refactor`, `config`, and guard tests). When no existing test covers the code touched, write a test that pins down the current behaviour **before** you change anything, and commit it on its own. It must be green on the base and green on HEAD, and it must really run:
 
-## 9. Tree trước và sau
+```sh
+C=$(mktemp -d "${TMPDIR:-/tmp}/aas-char.XXXXXX")/wt       # write this path on a tmp: journal line
+git worktree add --detach "$C" <sha of the characterization commit>    # base + the test only
+(cd "$C" && python3 "$SKILL/scripts/run_logged.py" run --timeout 540 --out "$G/char-base.log" -- <command for that test>)   # exit 0, more than 0 tests, the test's name in the log
+git worktree remove --force "$C"
+```
+
+Then the same command on HEAD, also exit 0 with the test named. Red on the base → the test does not describe current behaviour: fix the test, not the code. A characterization test edited after the change commit is a changed locked test (step 4).
+
+**Visual-only change.** When every changed production file is presentation only (style sheet, layout or markup resource, asset, string resource) and no logic that a unit test could assert changes, the plan declares the `red_green_tests` entries as `visual`, and the oracle is a capture pair instead of a test run:
+
+1. **Before:** build the base in a temporary worktree, run it locally, capture each screen and state the AC names with the step 6 command; take the measurements of `ui.md` §5.
+2. **After:** the same screens, states, viewport and device, from the build of HEAD.
+3. Each AC's measurement must differ between the two in the way the AC states, and the two images' hashes must differ. Record `oracle: visual red_green` with both image paths, both hashes and the measurements in `$G/oracle.txt`.
+
+A before capture that cannot be produced → `UNVERIFIED: oracle: visual before-capture missing`. A measurement that does not move → `BLOCKED: oracle: visual change not observable for AC-<n>`. Both reviewers answer `UI-VISUAL` on the pair (`ui.md` §6). A diff that mixes presentation with logic is not visual-only: the logic needs a red test.
+
+**Mutation check — tier L or priority P0.** After `red_green=proven`, apply **one real mutation per AC** to prove the AC's test bites:
+
+1. In a temporary detached worktree of HEAD (never in the task worktree), change the production line that implements the AC: invert the condition, drop the guard, or return early.
+2. Run that AC's test with its `cmd` from `ORACLE.json`. It must **fail**.
+3. Remove the worktree. Log one line per AC in `$G/mutation.txt`: `AC-<n> <file>:<line> <mutation> → <test name> exit <code>`.
+
+A mutant that survives → `BLOCKED: oracle: mutation survived — the test for AC-<n> still passes`. Strengthen the assertion; never weaken the mutation. A mutation that does not compile proves nothing: pick another.
+
+## 9. Tree before and after
 
 ```sh
 test "$(git rev-parse HEAD)" = "$HEAD_BEFORE" && test -z "$(git status --porcelain)"
 ```
 
-Sai → `UNVERIFIED: tree changed during gate`.
+False → `UNVERIFIED: tree changed during gate`.
 
-## 10. Biên nhận
+## 10. Receipt
 
-Dán nguyên khối vào báo cáo và thân PR. Nó không có chữ ký; giá trị của nó là ai cũng chạy lại được đúng lệnh trên đúng commit. Không chép nội dung dòng khớp luật `SEC-*` vào biên nhận, chỉ ghi `file:dòng`.
+Compute the diff fingerprint the review will be bound to, then write the receipt:
+
+```sh
+python3 "$SKILL/scripts/diff_fingerprint.py" "$BASE"      # prints <sha256> <number of paths>
+```
+
+Save the receipt as `$G/receipt.txt` and paste the whole block into the report and the PR body. It carries no signature; its value is that anyone can rerun exactly these commands on exactly this commit. Never copy the content of a line that matched a `SEC-*` rule into the receipt, only `file:line`.
 
 ```
-GATE <CLEAR|BLOCKED|UNVERIFIED> — chế độ <scoped|full>
-base: <sha>    head: <sha>    (tree sạch trước và sau)
-lệnh:
+GATE <CLEAR|BLOCKED|UNVERIFIED> — mode <scoped|full>
+base: <sha>    head: <sha>    (clean tree before and after)
+diff: <fingerprint> (<N> paths)    tier: <S|M|L>    kind: <behaviour|refactor|config|docs>
+commands (text from <file>@<base sha>):
   <lint>   exit 0   12s
   <test>   exit 0   48s   (37 passed)
-phạm vi: mọi file trong phạm vi  |  <N> file ngoài phạm vi
-kiểm tĩnh: 0 critical · 1 warn (LOG-001 src/x.ts:14) · suppressions: 0
-file khoá: không  |  <đường dẫn> M <hash> — mức cứng — duyệt bởi <reviewer A>+<reviewer B>  |  … — mức chỉ người — chờ người duyệt
-store: không áp dụng  |  0 critical · 1 warn · unresolved: 0
-proof: không cần — <lý do>  |  <đường dẫn ảnh> (sha256 <…>, thiết bị <…>)
-oracle: red_green=proven  |  compile_red; behavioral_red_unproven  |  skipped (<lý do>)
-lý do (nếu không CLEAR):
-  - <mỗi lý do một dòng, đúng chuỗi ở các bước trên>
+scope: every file in scope  |  <N> file(s) outside the scope
+risk areas: <declared> — recomputed from the diff: <same | + AREA>
+static checks: 0 critical · 1 warn (LOG-001 src/x.ts:14) · suppressions: 0
+secret scanner: not configured  |  <tool> exit 0  |  not run (tool missing)
+locked files: none  |  <path> M <hash> — hard tier — approved by <reviewer A>+<reviewer B>  |  … — human-only tier — awaiting human approval
+store: not applicable  |  0 critical · 1 warn · unresolved: 0
+dep audit: not applicable  |  <tool> exit 0  |  <N> high/critical
+proof: not needed — <reason>  |  <image path> (sha256 <…>, device <…>)
+oracle: red_green=proven (<N> tests)  |  compile_red; behavioral_red_unproven  |  visual red_green  |  skipped (<reason>)
+mutation: not required  |  <N> of <N> ACs killed
+evidence: <path of $G>
+reasons (when not CLEAR):
+  - <one reason per line, the exact string from the steps above>
 ```
 
-Gate lại trên **cùng commit, cùng base, cùng chế độ hoặc thấp hơn** thì dùng lại biên nhận `CLEAR` cũ, không cần chạy lại. Khác bất kỳ điều nào thì chạy lại từ đầu.
+A second gate on **the same commit, the same base, and the same or a lower mode** reuses the earlier `CLEAR` receipt without rerunning. Any difference means running again from the top.
 
-## Trước khi vào base
+## Before entering base
 
-Base đã đi tiếp kể từ lúc gate → gộp thử rồi gate lại trên cây đã gộp:
+When the base has moved since the gate → trial-merge, then gate again on the merged tree:
 
 ```sh
 git fetch origin
-M=$(mktemp -d "${TMPDIR:-/tmp}/aas-merge.XXXXXX")/wt
+M=$(mktemp -d "${TMPDIR:-/tmp}/aas-merge.XXXXXX")/wt      # write this path on a tmp: journal line
 git worktree add --detach "$M" origin/<base>
-cd "$M" && git merge --no-ff -m "trial merge" <nhánh task>
-BASE=$(git rev-parse origin/<base>)     # gate trên cây này xét diff BASE..HEAD
+cd "$M" && git merge --no-ff -m "trial merge" <task branch>
+BASE=$(git rev-parse origin/<base>)     # the gate on this tree examines the diff BASE..HEAD
 ```
 
-Commit gộp thử chỉ sống trong worktree tạm: không push, và xoá worktree khi gate xong.
+The trial merge commit lives only in the temporary worktree: do not push it, and remove the worktree when the gate is done.
 
-Xung đột → `merge_conflict`, xử lý theo `unblock.md`. Gộp sạch → chạy gate **full** trên cây này bằng lệnh lấy từ cấu hình **của base**, không phải của nhánh: đọc nguồn lệnh bằng `git show origin/<base>:<file cấu hình>` **trước** khi gộp, và dùng đúng các lệnh đó.
+A conflict → `merge_conflict`, handled by `unblock.md`. A clean merge → run a **full** gate on this tree with the commands taken from the **base's** configuration, not the branch's: read the command sources with `git show origin/<base>:<config file>` **before** merging, and use exactly those commands.
 
-Gộp sạch và diff của nhánh không đổi thì review `PASS` còn hiệu lực. Phải sửa gì trên nhánh để gộp được thì diff đã đổi: gate lại và review lại (`review.md`, mục 3).
+When the merge is clean and the branch's diff fingerprint is unchanged, the review `PASS` still holds. When anything had to change on the branch to make it mergeable, the diff has changed: gate again and review again (`review.md` §3).
 
-## Nhiều task con
+## Several subtasks
 
-Gộp các nhánh con vào một cây tích hợp và gate một lần. Đỏ → chia đôi, gate từng nửa, lặp tới khi còn một task đỏ. Hai nửa đều xanh mà gộp lại đỏ → đánh dấu nửa sau: `fails only in combination with: <id>`. Nhánh con xung đột với cây tích hợp thì gate riêng.
+Merge the subtask branches into one integration tree and gate once. Red → split in half, gate each half, repeat until one red task is left. Both halves green but the combination red → mark the second half: `fails only in combination with: <id>`. A subtask branch that conflicts with the integration tree is gated on its own.
+
+A subtask stacked on a prerequisite (`plan.md` §9) uses the prerequisite's head as its `<base sha>` until the prerequisite is on base. After that, trial-merge and gate it against `origin/<base>` as in "Before entering base".
+
+## Without `gh`, or with a non-GitHub remote
+
+The gate itself needs only `git` and the repo's own tools; nothing above changes. What changes is around it:
+
+- **Station 6.** Push the branch as usual. Open the change request with the host's own CLI when it is installed and logged in (`glab mr create`, `az repos pr create`, `bb pr create`…). No such CLI → stop at the pushed branch, save the PR body to `$EV/pr-body.md`, write `needs_human: open the pull request from branch task/<slug>`; the report is `NOT DONE`.
+- **CI.** Read the checks with the host's CLI (`glab ci status`, …). When the checks cannot be read at all, treat the change as having **no CI that runs the test suite**: the gate must be a full-mode `CLEAR`, and the report records `CI: none` with the reason (`not readable — no gh` or `non-GitHub remote`).
+- **`land: merge`.** Without a readable CI state and a mergeable-state check there is no auto-merge: stop at the open change request.
+- **No remote at all.** Use the local base branch in place of `origin/<base>` in every command of this file; station 6 stops at the committed branch (`SKILL.md`, station 2).

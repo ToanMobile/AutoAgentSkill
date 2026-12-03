@@ -8,7 +8,7 @@ path, mode, begin, end, skill_path = sys.argv[1:6]
 block = f"""{begin}
 ## AutoAgentSkill
 
-Mọi yêu cầu thay đổi code ở đây (thêm tính năng, sửa lỗi, refactor, đổi cấu hình) đi theo skill `auto-agent-skill`: đọc `{skill_path}/SKILL.md` trước khi sửa file đầu tiên và làm đủ các trạm của nó. Bỏ qua khi người dùng chỉ hỏi, nhờ đọc hay giải thích code, hoặc nói rõ "sửa nhanh, không cần quy trình".
+Every request here that changes code (a feature, a bug fix, a refactor, a configuration change) follows the `auto-agent-skill` skill: read `{skill_path}/SKILL.md` before you edit the first file and go through every station it describes. Skip this when the user only asks a question, asks you to read or explain code, or says "quick fix, no process".
 {end}
 """
 text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""

@@ -1,153 +1,190 @@
-# Chuẩn production — vùng rủi ro
+# Production standards — risk areas
 
-Một thay đổi đi vào sản phẩm có rất nhiều người dùng phải đúng cả khi chạy thật: dữ liệu lớn, nhiều phiên bản client cùng sống, triển khai cuốn chiếu, phụ thuộc hỏng giữa chừng. Test xanh trên máy bạn chưa nói gì về những điều đó.
+A change that ships to a product with a very large user base must be correct under real conditions: large data, many client versions alive at once, rolling deploys, dependencies that fail halfway. Green tests on your machine say nothing about any of that.
 
-File này chia các rủi ro ấy thành **vùng**. Vùng nào diff chạm thì luật của vùng đó bật; vùng không chạm thì bỏ qua. Repo đặt `prod: always` thì mọi vùng (trừ `UI` và `MONEY` khi không liên quan) bật cho mọi task có code.
+This file splits those risks into **areas**. When the diff touches an area, that area's rules apply; an untouched area is skipped. When the repo sets `prod: always`, every area in §1 is listed in `risk_areas` for every task that changes code, and each one is answered in the plan and in the report with either its evidence or an explicit `N/A — <why>` (for example `MONEY: N/A — no payment, balance or quota code in the diff`). A bare omission is not an answer; reviewers check each `N/A` under `PROD-UNDECLARED`.
 
-Dùng ở ba chỗ: kế hoạch khai `risk_areas` (trạm 1), bạn làm theo luật khi viết (trạm 3), reviewer hỏi các câu `PROD-*` (trạm 5).
+The areas are used in three places: the plan declares `risk_areas` (station 1), you follow the rules while writing (station 3), and reviewers ask the `PROD-*` questions (station 5).
 
-## 1. Vùng nào bật
+## 1. Which areas apply
 
-| Vùng | Bật khi kế hoạch hoặc diff chạm |
+| Area | Applies when the plan or the diff touches |
 |---|---|
-| `DATA` | Migration, DDL, model ORM, schema; định dạng lưu xuống đĩa hay gửi qua hàng đợi (JSON, TOML, protobuf, SQLite); script backfill |
-| `API` | Route, handler, RPC công khai; file OpenAPI, GraphQL, proto; chữ ký hàm của SDK hay thư viện xuất ra ngoài; schema của event, webhook, deep link |
-| `PERF` | Code nằm trên đường xử lý request, vòng lặp theo dữ liệu người dùng, đường render hay khung hình; truy vấn DB mới hoặc đổi; cache; nạp danh sách |
-| `RELY` | Lời gọi ra ngoài (HTTP, RPC, DB, hàng đợi, file, tiến trình con); retry, timeout, khoá, luồng, tác vụ nền, consumer |
-| `OBS` | Endpoint, job, worker hoặc đường lỗi mới; đổi log, metric, trace, cảnh báo |
-| `SEC` | Xác thực, phân quyền, phiên; phân tích input từ ngoài; đường dẫn file; tiến trình con; mã hoá; bí mật; webview, intent, deep link; upload |
-| `PRIV` | Trường dữ liệu cá nhân; log, analytics, crash report có dữ liệu người dùng; SDK bên thứ ba; xuất hay xoá dữ liệu |
-| `MONEY` | Thanh toán, hoá đơn, số dư, hạn mức, điểm thưởng, kiểm biên lai mua hàng |
-| `ROLLOUT` | Thay đổi hành vi người dùng thấy được trên sản phẩm đang chạy; hợp đồng giữa client đã phát hành và server; cờ tính năng; cấu hình từ xa |
-| `DEP` | Thêm hoặc nâng dependency trong manifest hay lockfile |
-| `UI` | Màn hình, component, style, tài nguyên giao diện. Luật nằm ở `ui.md` |
+| `DATA` | Migrations, DDL, ORM models, schemas; any format written to disk or sent through a queue (JSON, TOML, protobuf, SQLite); backfill scripts |
+| `API` | Public routes, handlers, RPCs; OpenAPI, GraphQL or proto files; signatures of an SDK or exported library; schemas of events, webhooks, queue messages, job payloads, deep links |
+| `PERF` | Code on a request path, a loop over user data, a render or frame path; a new or changed database query; caches; list loading |
+| `RELY` | Outbound calls (HTTP, RPC, database, queue, file, child process); retries, timeouts, locks, threads, background jobs, consumers |
+| `OBS` | A new endpoint, job, worker or error path; changes to logs, metrics, traces, alerts |
+| `SEC` | Authentication, authorisation, sessions; parsing of external input; file paths; child processes; cryptography; secrets; webviews, intents, deep links; uploads |
+| `PRIV` | Personal-data fields; logs, analytics or crash reports that carry user data; third-party SDKs; data export or deletion |
+| `MONEY` | Payments, invoices, balances, quotas, reward points, purchase-receipt validation |
+| `ROLLOUT` | A user-visible behaviour change on a live product; the contract between released clients and the server; feature flags; remote config |
+| `DEP` | Adding or upgrading a dependency in a manifest or lockfile |
+| `INFRA` | Infrastructure as code (Terraform, CloudFormation, Pulumi, Helm charts, Kubernetes manifests); Dockerfiles and container images; deploy pipeline definitions; runtime configuration (environment defaults, resource limits, autoscaling, network policy, IAM roles and policies) |
+| `UI` | Screens, components, styles, interface assets. The rules are in `ui.md` |
 
-Phân vân một vùng có bật hay không thì là có. Người phản biện soát việc khai vùng ở `PLAN-PROD`; gate tính lại từ diff thật; reviewer bắt vùng bị bỏ sót bằng `PROD-UNDECLARED`.
+When you are unsure whether an area applies, it applies. Challengers audit the declaration under `PLAN-PROD`; the gate recomputes the areas from the real diff (`gate.md` step 2); reviewers catch a missed area with `PROD-UNDECLARED`.
 
-## 2. Luật của từng vùng
+Many `INFRA` and `DEP` files are also locked files (`gate.md` step 4). The lock tier applies on top of the area rules; an area never lowers a lock.
 
-Mỗi vùng có hai phần: **phải làm**, và **bằng chứng** đưa vào báo cáo với nhãn `[tự chạy]`.
+## 2. Rules per area
 
-### DATA — dữ liệu và schema
+Each area has two parts: what you **must do**, and the **evidence** that goes into the report.
 
-- **Mở rộng → chuyển → thu gọn.** Một thay đổi schema đi qua ba bước triển khai riêng: thêm cái mới (tương thích ngược), chuyển code và dữ liệu sang, rồi mới gỡ cái cũ. Mỗi bước tự triển khai được và tự lùi được. Bước gỡ (xoá cột, xoá bảng, đổi kiểu làm mất dữ liệu) là **một task riêng**, không bao giờ đi cùng bản đổi code.
-- **Code cũ và code mới cùng chạy trên một schema** ở mọi thời điểm: triển khai cuốn chiếu và các phiên bản app cũ luôn có lúc chạy song song với bản mới.
-- **Không giữ khoá lâu trên bảng lớn.** Thêm cột cho phép null hoặc có default không ghi lại cả bảng; tạo index theo cách không chặn ghi; backfill theo lô, có giới hạn tốc độ, chạy lại được từ chỗ dừng. Không gói một lần ghi lại cả bảng vào một transaction.
-- **Migration có đường về** và có test: chạy lên, chạy xuống, chạy lên lần nữa, trên dữ liệu có các hàng biên (null, rỗng, trùng, cực dài).
-- **Định dạng lưu trữ có phiên bản.** Trình đọc mới đọc được dữ liệu cũ; dữ liệu do code mới ghi thì code cũ không vỡ khi gặp.
-- Bằng chứng: lệnh và kết quả của test migration; câu trả lời cho "lùi code về bản trước thì dữ liệu mới ghi còn đọc được không".
+Evidence is `[ran]` only when the command and its exit code are in the journal or its output is saved in the evidence directory as `$EV/prod-<AREA>-<what>.log`. Anything else you say about an area is `[agent-reported]`.
 
-### API — hợp đồng với bên gọi
+### DATA — data and schema
 
-- **Chỉ thêm, không phá.** Thêm trường tuỳ chọn, thêm endpoint. Không xoá, không đổi tên, không đổi kiểu, không đổi nghĩa một trường đang có. Bên nhận bỏ qua trường lạ. Thêm giá trị enum thì client cũ phải xử lý được giá trị không biết.
-- Thay đổi phá hợp đồng cần phiên bản mới của endpoint và đường ngừng dùng bản cũ; đó là một quyết định lớn.
-- **Client đã phát hành sống rất lâu.** Server phải phục vụ được các bản app cũ còn đang dùng. Không dựa vào việc "mọi người sẽ cập nhật".
-- Danh sách trả về **có phân trang và có trần**. Payload vào có giới hạn kích thước. Endpoint ghi có khoá idempotency. Endpoint công khai mới có giới hạn tần suất.
-- Bằng chứng: test hợp đồng cho thấy request và response kiểu cũ vẫn chạy.
+- **Expand → migrate → contract.** A schema change goes through three separately deployable steps: add the new shape (backward compatible), move code and data over, and only then remove the old shape. Each step deploys on its own and rolls back on its own. The removal step (dropping a column, dropping a table, a type change that loses data) is **its own task** and never ships with the code change.
+- **Old code and new code run on the same schema** at every moment: rolling deploys and old app versions always overlap with the new version for a while.
+- **No long locks on large tables.** Add columns as nullable or with a default that does not rewrite the table; build indexes in the non-blocking way; backfill in batches, rate-limited, resumable from where it stopped. Never wrap a full-table rewrite in one transaction.
+- **Migrations have a way back** and a test: run up, run down, run up again, on data that includes edge rows (null, empty, duplicate, very long).
+- **Stored formats are versioned.** A new reader reads old data; data written by new code does not break old code that meets it.
+- Run migrations only against a local or throwaway database (§5). Running one on a shared or production database is human work.
+- Evidence: the command and result of the migration test; the answer to "if the code is rolled back to the previous version, is the newly written data still readable".
 
-### PERF — hiệu năng trên đường nóng
+### API — the contract with callers
 
-- Nêu độ phức tạp theo kích thước dữ liệu thật. Không `O(N²)` ở chỗ map hay set giải được. Không truy vấn trong vòng lặp (N+1): gộp lô hoặc join.
-- Mỗi truy vấn mới có index phục vụ; dẫn tên index hoặc kế hoạch thực thi.
-- Không nạp cả tập dữ liệu vào bộ nhớ: stream hoặc phân trang. Không I/O chặn trên luồng chính hay luồng UI.
-- Cache phải có hạn sống, có cách làm mới khi dữ liệu đổi, và không để nhiều request cùng tính lại một khoá khi nó hết hạn.
-- Client: không render lại vô hạn; danh sách dài thì ảo hoá; ảnh có kích thước định trước; theo dõi kích thước bundle. Unity: không cấp phát trên heap trong `Update`/`FixedUpdate`/`LateUpdate` (dùng API `NonAlloc` với bộ đệm sẵn, cache `WaitForSeconds`, `StringBuilder` cho HUD, vòng `for` có chỉ số, không LINQ hay lambda bắt biến; cache `Camera.main` và `GetComponent`; pool đối tượng sinh nhiều).
-- Bằng chứng: **đo trước và sau** bằng benchmark sẵn có của repo; không có thì một test đếm số truy vấn, số lần cấp phát hoặc thời gian trên dữ liệu cỡ lớn. Ghi con số vào báo cáo. Chậm hơn quá 10% trên đường nóng mà spec không chấp nhận là một phát hiện P1.
+- **Add, never break.** Add optional fields, add endpoints. Never remove, rename, retype or change the meaning of an existing field. Receivers ignore unknown fields. When an enum gains a value, old clients must cope with a value they do not know.
+- A breaking change needs a new version of the endpoint and a deprecation path for the old one; that is a big decision.
+- **Released clients live for a very long time.** The server must keep serving the old app versions still in use. Never rely on "everyone will update".
+- **Asynchronous payloads are contracts too.** Events, webhooks, queue messages and job payloads follow the same add-only rule, in both directions: consumers still running the old code must accept the new payload, and the new code must accept every payload produced before the deploy (in-flight jobs, retries, delayed and dead-letter replays). Add fields as optional, never repurpose a field, and carry a payload version when the shape changes.
+- Lists returned are **paginated and capped**. Incoming payloads have a size limit. Write endpoints take an idempotency key. A new public endpoint has a rate limit.
+- Evidence: a contract test showing that old-style requests and responses still work; for an asynchronous payload, a test that feeds a payload in the old shape to the new consumer.
 
-### RELY — độ tin cậy
+### PERF — performance on the hot path
 
-- Mỗi lời gọi ra ngoài có **timeout kết nối và timeout đọc**. Retry có trần, có lùi kèm ngẫu nhiên, và **chỉ cho thao tác idempotent**.
-- Phụ thuộc hỏng thì hệ thống xuống cấp có chủ đích (trả lỗi rõ, dùng giá trị dự phòng, ngắt mạch), không treo và không kéo sập phần còn lại.
-- Consumer xử lý lại một message không gây hậu quả gấp đôi; message hỏng có chỗ để riêng; hàng đợi và pool có giới hạn.
-- Đóng stream, file, handle, kết nối trên **mọi** đường, kể cả đường lỗi. Huỷ timer, listener, token khi vòng đời kết thúc.
-- Tương tranh: nêu rõ ai giữ khoá nào, thứ tự khoá, điều gì xảy ra khi hai request cùng sửa một bản ghi.
-- Không nuốt lỗi; không `unwrap()`/`expect()`/`!!` trên đường production.
-- Bằng chứng: ít nhất một test tiêm lỗi (phụ thuộc trả lỗi hoặc quá giờ) cho thấy hành vi xuống cấp đúng như mô tả.
+- State the complexity in terms of real data sizes. No `O(N²)` where a map or set solves it. No query inside a loop (N+1): batch or join.
+- Every new query has an index that serves it; cite the index name or the execution plan.
+- Never load a whole data set into memory: stream or paginate. No blocking I/O on the main thread or the UI thread.
+- A cache has a lifetime, a way to refresh when the data changes, and protection against many requests recomputing the same key when it expires.
+- Clients: no endless re-rendering; virtualise long lists; images have predeclared sizes; track bundle size. Unity: no heap allocation in `Update`/`FixedUpdate`/`LateUpdate` (use the `NonAlloc` APIs with preallocated buffers, cache `WaitForSeconds`, use `StringBuilder` for the HUD, indexed `for` loops, no LINQ and no capturing lambdas; cache `Camera.main` and `GetComponent`; pool objects that spawn often).
+- Evidence: **measure before and after** with the repo's existing benchmark; if there is none, a test that counts queries, allocations or time on a large data set. Put the numbers in the report. More than 10% slower on a hot path, when the spec does not accept it, is a P1 finding.
 
-### OBS — quan sát được khi chạy thật
+### RELY — reliability
 
-- Đường mới có log **có cấu trúc** kèm mã tương quan; không có bí mật, token, email hay dữ liệu cá nhân trong log.
-- Có số đo cho ba câu hỏi: gọi bao nhiêu, lỗi bao nhiêu, mất bao lâu. Lỗi có mã phân biệt được và nói được bước xử lý.
-- Thân PR có một đoạn **vận hành**: nhìn vào đâu để biết thay đổi này đang hỏng, và lùi lại bằng cách nào.
-- Bằng chứng: tên log, metric đã thêm; test hoặc output cho thấy trường nhạy cảm đã được che.
+- Every outbound call has a **connect timeout and a read timeout**. Retries are capped, back off with jitter, and are used **only for idempotent operations**.
+- When a dependency fails, the system degrades on purpose (a clear error, a fallback value, a circuit breaker); it does not hang and does not take the rest down with it.
+- A consumer that processes a message twice causes no doubled effect; poison messages have a place to go; queues and pools are bounded.
+- **Jobs survive a deploy.** A job enqueued by the old code is processed correctly by the new code, and a job enqueued by the new code does not crash a worker still running the old code during the rolling deploy.
+- Close streams, files, handles and connections on **every** path, including error paths. Cancel timers, listeners and tokens when the lifecycle ends.
+- Concurrency: state who holds which lock, the lock order, and what happens when two requests change the same record at once.
+- Never swallow errors; no `unwrap()`/`expect()`/`!!` on a production path.
+- Evidence: at least one fault-injection test (the dependency returns an error or times out) showing the degradation behaves as described.
 
-### SEC — bảo mật và ranh giới tin cậy
+### OBS — observable when it runs for real
 
-- Mọi endpoint mới kiểm **xác thực và phân quyền ở server**, tới từng đối tượng: người dùng chỉ đọc và sửa được tài nguyên của mình.
-- Input từ ngoài được kiểm ở ranh giới và **đóng khi nghi ngờ**. Truy vấn có tham số. Output được mã hoá theo ngữ cảnh. Chống CSRF. URL do người dùng đưa vào không được dùng để gọi vào mạng nội bộ. HTML và URL không tin cậy phải được làm sạch.
-- Đường dẫn file: chuẩn hoá, chặn `..` và symlink, không đọc đường dẫn tuỳ ý trên máy chủ. Tiến trình con chạy bằng mảng tham số, không ghép chuỗi shell.
-- Bí mật lấy từ kho bí mật hoặc biến môi trường, không nằm trong code; file khoá và DB riêng tư chỉ chủ đọc được.
-- Mobile: kiểm intent, deep link và dữ liệu vào webview như input không tin cậy.
-- Kế hoạch có **ghi chú mối nguy** không quá 5 dòng: tài sản nào, cửa vào nào, kiểu lạm dụng nào, chặn bằng gì.
-- Bằng chứng: test cho ca bị từ chối (không đăng nhập, sai chủ, input độc hại).
+- A new path has **structured** logs with a correlation id; no secrets, tokens, emails or personal data in logs.
+- There are measurements for three questions: how many calls, how many errors, how long. Errors carry a distinguishable code and say what to do next.
+- **Metric labels are bounded.** Every label takes its values from a fixed, small set (route template, status class, error code, region). Never a user id, request id, session id, email, raw URL or free text as a label. State the upper bound of each new label's values; an unbounded label is a P1 finding because it takes the metrics store down at scale.
+- The PR body has an **operations** section: where to look to know this change is failing, and how to roll it back.
+- Evidence: the names of the logs and metrics added, with each new label and its bound; a test or output showing that sensitive fields are masked.
 
-### PRIV — dữ liệu cá nhân
+### SEC — security and trust boundaries
 
-- Thu ít nhất có thể. Không đưa dữ liệu cá nhân vào log, analytics, crash report.
-- Dữ liệu mới thuộc về người dùng thì **đường xoá tài khoản và đường xuất dữ liệu phải phủ tới nó**.
-- Mã hoá khi truyền và khi lưu. SDK bên thứ ba mới: nêu nó nhận dữ liệu gì.
-- Loại dữ liệu cá nhân **mới** (vị trí, danh bạ, sinh trắc, sức khoẻ, tài chính, trẻ em) cần người xét về pháp lý: ghi `needs_human: xét pháp lý cho việc thu <loại dữ liệu>`.
-- Bằng chứng: danh sách trường dữ liệu cá nhân mà diff thêm hoặc chạm, và nơi chúng đi tới.
+- Every new endpoint checks **authentication and authorisation on the server**, down to the object: a user can read and change only their own resources.
+- External input is validated at the boundary and **fails closed**. Queries are parameterised. Output is encoded for its context. CSRF is prevented. A user-supplied URL is never used to call into the internal network. Untrusted HTML and URLs are sanitised.
+- File paths: normalise, block `..` and symlinks, never read an arbitrary path on the server. Child processes are run with an argument array, never a concatenated shell string.
+- Secrets come from a secret store or environment variables, never from code; key files and private databases are readable by their owner only.
+- Mobile: treat intents, deep links and data entering a webview as untrusted input.
+- The plan carries a **threat note** of at most 5 lines: which asset, which entry point, which kind of abuse, what stops it.
+- Evidence: tests for the refused cases (not logged in, wrong owner, malicious input).
 
-### MONEY — tiền và hạn mức
+### PRIV — personal data
 
-- Mọi thao tác ghi tiền **idempotent**: gọi lại không trừ hai lần. Dùng kiểu số thập phân hoặc số nguyên đơn vị nhỏ nhất, không dùng số thực.
-- Có dấu vết kiểm toán cho mỗi thay đổi số dư. Kiểm biên lai và giá **ở server**.
-- Nút tiêu tiền, gửi, ký, duyệt: vô hiệu ngay ở lần chạm đầu, hiện trạng thái đang xử lý, chống chạm lặp ít nhất 1000 ms.
-- Bằng chứng: test gọi lặp, test hai request đồng thời, test làm tròn.
+- Collect as little as possible. No personal data in logs, analytics or crash reports.
+- New data that belongs to a user must be **covered by the account-deletion path and the data-export path**.
+- Encrypt in transit and at rest. A new third-party SDK: state what data it receives.
+- A **new** category of personal data (location, contacts, biometrics, health, financial, children) needs a human legal review: write `needs_human: legal review for collecting <data category>`.
+- Evidence: the list of personal-data fields the diff adds or touches, and where they go.
 
-### ROLLOUT — đưa ra cho người dùng
+### MONEY — money and quotas
 
-- Thay đổi hành vi có rủi ro đi sau **cờ tính năng, mặc định tắt**, nếu repo có cơ chế cờ. Không có cơ chế cờ thì thân PR ghi rõ các bước lùi lại.
-- Thay đổi không phụ thuộc thứ tự triển khai: chạy được khi server cũ và mới cùng sống, khi client cũ gặp server mới và ngược lại.
-- Không gộp migration, đổi code và bật cờ thành một bước không lùi được.
-- Bản mobile đã phát hành không thu hồi được: phần rủi ro phải tắt được từ server, và server phải chịu được bản app cũ.
-- Bằng chứng: tên cờ và giá trị mặc định; hoặc các bước lùi lại đã ghi trong thân PR.
+- Every operation that writes money is **idempotent**: calling it again never charges twice. Use a decimal type or integers in the smallest unit, never floating point.
+- There is an audit trail for every balance change. Receipts and prices are validated **on the server**.
+- Buttons that spend, send, sign or approve: disabled at the first tap, show a processing state, and reject repeated taps for at least 1000 ms.
+- Evidence: a repeated-call test, a test with two concurrent requests, a rounding test.
 
-### DEP — phụ thuộc
+### ROLLOUT — reaching users
 
-- Trước khi thêm: thư viện chuẩn hay code sẵn có trong repo làm được không.
-- Dependency mới phải: còn được bảo trì, giấy phép hợp với repo, ghim phiên bản và có trong lockfile, không có lỗ hổng nghiêm trọng đã biết.
-- Chạy công cụ kiểm của stack nếu máy có (`cargo audit`, `npm audit`, `pip-audit`, `osv-scanner`…) và ghi exit code. Không có công cụ thì ghi `chưa quét — <lý do>` vào mục "Còn hở".
-- Client: nêu mức tăng kích thước gói.
-- Manifest là file khoá mức cứng, nên thay đổi này cần đồng thuận `PASS` của hai reviewer độc lập (`gate.md`, bước 4).
+- A risky behaviour change ships behind a **feature flag, default off**, when the repo has a flag mechanism. When it has none, the PR body states the rollback steps. Either way the change is on the no-auto-merge list when there is no default-off flag (§4).
+- The change does not depend on deploy order: it works while old and new servers run together, when an old client meets a new server, and the reverse.
+- Never fold a migration, a code change and a flag flip into one step that cannot be rolled back.
+- A released mobile build cannot be recalled: the risky part must be switchable from the server, and the server must tolerate the old app.
+- Turning a flag on in a shared or production environment is human work (§5). You ship the flag off.
+- Evidence: the flag name and its default value; or the rollback steps written in the PR body.
 
-## 3. Câu hỏi cho reviewer
+### DEP — dependencies
 
-Hỏi các câu của những vùng có trong `risk_areas`. Đây là **mục chặn**: `yes` là trượt, và phải dẫn `file:dòng` trong diff (hoặc `<file>:1` cho một thiếu sót).
+- Before adding: can the standard library or code already in the repo do it.
+- A new dependency must be: still maintained, licensed compatibly with the repo, version-pinned and present in the lockfile, and free of known critical or high vulnerabilities in the pinned version.
+- Run the stack's audit tool (`cargo audit`, `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`…) and record the exit code; save the output as `$EV/prod-DEP-audit.log`. An advisory of critical or high severity against the version you add means that version is not added: pick a fixed version or another approach.
+- **No audit tool on this machine is not a note, it is missing evidence.** Do not install a tool globally to get it. Write `needs_human: run a vulnerability audit for <dependency>@<version> — no audit tool for <stack> on this machine`; the report is `NOT DONE` and the change is never auto-merged. Finish every other part of the task.
+- Lockfiles are produced by the package manager, never edited by hand (`handover.md`, Commits).
+- Clients: state the increase in package size.
+- A manifest is a hard-tier locked file, so this change needs a consensus `PASS` from two independent reviewers (`gate.md` step 4).
 
-| ID | Câu hỏi | Mức |
+### INFRA — infrastructure and runtime configuration
+
+- **You never apply.** No `terraform apply`, `pulumi up`, `kubectl apply`, `helm upgrade`, image push or pipeline trigger from the agent. You change the definition; a human, or the repo's own pipeline after a human merges, applies it (§5).
+- **Show what will change.** Run the read-only planner when it works without credentials to a shared environment (`terraform validate`, `terraform plan` against a local or mocked backend, `helm template`, `kubectl diff --server-side=false` or `kubectl apply --dry-run=client`, `docker build` for a changed Dockerfile) and save the output. When the planner needs real credentials, do not obtain them: write `needs_human: run <plan command> and review its output` and state it in the report.
+- **No secrets in images, state, manifests or build arguments.** Secrets are referenced from a secret store. No credential in a `Dockerfile` `ENV` or `ARG`, in a values file, or in committed state.
+- **Least privilege.** A new role, policy, service account or network rule grants the narrowest action and resource that works: no wildcard action on a wildcard resource, no `0.0.0.0/0` ingress unless the service is meant to be public, containers do not run as root and are not privileged without a stated reason.
+- **Every workload has resource limits and health checks**: CPU and memory requests and limits, readiness and liveness probes, and a timeout on startup. Images are pinned by version or digest, never `latest`.
+- **There is a rollback path**: the previous definition can be re-applied, the change does not destroy or replace a stateful resource (database, volume, bucket, queue) unless the plan says so and a human approves, and the PR body's operations section names the rollback step.
+- Evidence: the plan or diff output of the tool (`$EV/prod-INFRA-plan.log`), with the count of resources added, changed and destroyed; the list of new permissions and network openings.
+
+## 3. Questions for reviewers
+
+Ask the questions of the areas listed in `risk_areas`. These are **blocking items**: `yes` is a failure and must cite `file:line` in the diff (or `<file>:1` for an omission). A `no` also carries a citation, the line that shows the rule is met, and you check it the way `review.md` requires for every checklist answer.
+
+| ID | Question | Severity |
 |---|---|---|
-| `PROD-DATA` | Diff có bước schema hay dữ liệu nào không lùi được, làm vỡ code đang chạy, giữ khoá lâu trên bảng lớn, hoặc gộp bước gỡ với bước đổi code không? | P0 nếu có thể mất dữ liệu, còn lại P1 |
-| `PROD-API` | Diff có phá hợp đồng với client hay bên gọi đang tồn tại không; có danh sách không trần, endpoint ghi thiếu idempotency không? | P1 |
-| `PROD-PERF` | Diff có thêm N+1, `O(N²)` theo dữ liệu người dùng, truy vấn thiếu index, nạp không giới hạn, I/O chặn luồng chính, hoặc thiếu số đo trước–sau trên đường nóng không? | P1 |
-| `PROD-RELY` | Diff có lời gọi ra ngoài thiếu timeout, retry trên thao tác không idempotent, tài nguyên không đóng trên đường lỗi, hoặc lỗi bị nuốt không? | P1 |
-| `PROD-OBS` | Đường mới có thiếu log, số đo hoặc mã lỗi để biết nó hỏng khi chạy thật không; log có lộ bí mật hay dữ liệu cá nhân không? | P1; lộ bí mật là P0 |
-| `PROD-SEC` | Diff có thiếu kiểm xác thực hay phân quyền tới từng đối tượng, tin input từ ngoài, ghép chuỗi vào truy vấn hay shell, hoặc mở đường đọc file tuỳ ý không? | P0 |
-| `PROD-PRIV` | Diff có thu, ghi log hoặc gửi đi dữ liệu cá nhân mà không cần, hoặc bỏ sót đường xoá và xuất dữ liệu không? | P1 |
-| `PROD-MONEY` | Diff có thao tác tiền không idempotent, dùng số thực cho tiền, tin giá hay biên lai từ client, hoặc thiếu dấu vết kiểm toán không? | P0 |
-| `PROD-ROLLOUT` | Thay đổi có đòi mọi client hoặc mọi server cùng cập nhật một lúc, hoặc thiếu cả cờ tắt lẫn bước lùi lại không? | P1 |
-| `PROD-DEP` | Dependency mới có thiếu ghim phiên bản, giấy phép không hợp, không còn bảo trì, hoặc có lỗ hổng nghiêm trọng đã biết không? | P1 |
-| `PROD-UNDECLARED` | Diff có chạm một vùng ở mục 1 mà `risk_areas` không khai không? | P1 |
+| `PROD-DATA` | Does the diff contain a schema or data step that cannot be rolled back, breaks code that is running, holds a long lock on a large table, or ships the removal step together with the code change? | P0 when data can be lost, otherwise P1 |
+| `PROD-API` | Does the diff break the contract with an existing client, caller or consumer, including the payload of an event, queue message or job that old code or in-flight work still uses; is there an uncapped list, or a write endpoint without idempotency? | P1 |
+| `PROD-PERF` | Does the diff add an N+1, an `O(N²)` over user data, a query without an index, an unbounded load, blocking I/O on the main thread, or lack before-and-after numbers on a hot path? | P1 |
+| `PROD-RELY` | Does the diff have an outbound call without a timeout, a retry on a non-idempotent operation, a resource left open on an error path, a swallowed error, or a job that old and new workers cannot both process during a deploy? | P1 |
+| `PROD-OBS` | Does the new path lack the logs, measurements or error codes needed to know it is failing in production; does a metric carry an unbounded label; do logs expose secrets or personal data? | P1; exposed secrets are P0 |
+| `PROD-SEC` | Does the diff lack an authentication or per-object authorisation check, trust external input, concatenate strings into a query or a shell, or open a path to read arbitrary files? | P0 |
+| `PROD-PRIV` | Does the diff collect, log or send personal data it does not need, or leave the deletion and export paths uncovered? | P1 |
+| `PROD-MONEY` | Does the diff have a money operation that is not idempotent, use floating point for money, trust a price or receipt from the client, or lack an audit trail? | P0 |
+| `PROD-ROLLOUT` | Does the change require every client or every server to update at once, or lack both an off switch and rollback steps? | P1 |
+| `PROD-DEP` | Does a new dependency lack a pinned version, have an incompatible licence, appear unmaintained, have a known critical or high vulnerability, or come with no audit output at all? | P1 |
+| `PROD-INFRA` | Does the diff put a secret in an image, manifest, state or build argument; grant wildcard or public access that the task does not need; add a workload without resource limits or health checks; destroy or replace a stateful resource; or come with no plan or diff output? | P0 for an exposed secret or a destroyed stateful resource, otherwise P1 |
+| `PROD-UNDECLARED` | Does the diff touch an area in §1 that `risk_areas` does not declare, or, under `prod: always`, answer an area `N/A` when the diff does touch it? | P1 |
 
-## 4. Vùng không tự merge
+`PROD-UNDECLARED` cannot be rebutted in adjudication (`review.md` §10).
 
-Dù repo đặt `land: merge`, task chạm một trong các điều sau **dừng ở PR** như `land: pr`. Đây không phải việc cần người làm thay; dòng thứ ba của báo cáo ghi `Sẵn sàng merge — vùng <tên>: người bấm merge`.
+## 4. The no-auto-merge list
 
-- `DATA` có migration chạy trên dữ liệu thật;
+Even when the repo sets `land: merge`, a task that matches any line below **stops at the PR**, exactly as under `land: pr`. This is not work that needs a human to do it for you: the third line of the report reads `Ready to merge — area <name>: a human clicks merge`.
+
+- `DATA` with a migration that runs on real data;
 - `MONEY`;
-- `SEC` có đổi xác thực hoặc phân quyền;
-- `PRIV` có loại dữ liệu cá nhân mới;
-- `API` có thay đổi phá hợp đồng.
+- `SEC` that changes authentication or authorisation;
+- `PRIV` with a new category of personal data;
+- `API` with a breaking change;
+- `INFRA`;
+- `ROLLOUT` without a default-off flag;
+- any change on a base that deploys continuously;
+- an irreversible big decision (a `decision:` line with `class: big` and `reversible: no`);
+- a `UI` change whose required images no independent reviewer could view (`ui.md` §6).
 
-## 5. Việc nằm ngoài một task
+**Does the base deploy continuously?** Read the base's pipeline definitions (`git show origin/<base>:<file>` for `.github/workflows/*`, `.gitlab-ci.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `azure-pipelines.yml` and the like). A job that runs on push or merge to `<base>` and deploys, releases or publishes to an environment users reach means yes. Record the answer and the file that shows it in the `spec:` line. When the files do not let you decide, the answer is yes.
 
-Một task không tự chứng minh được mọi thứ một sản phẩm lớn cần. Những việc dưới đây là của người và của hệ thống vận hành. Bạn không giả vờ đã làm; khi thay đổi cần tới chúng, ghi **đúng việc cần làm** vào mục "Còn hở / chưa kiểm" của báo cáo:
+Tasks on this list are also promoted to tier L in the plan (`plan.md` §3), except the last two lines, which are only known after the plan.
 
-- thử tải trên môi trường giống production; ước lượng dung lượng;
-- đặt ngưỡng cảnh báo và mục tiêu mức dịch vụ;
-- phát hành theo từng phần người dùng và theo dõi số đo trong lúc đó;
-- kiểm thử xâm nhập; xét pháp lý và quyền riêng tư;
-- xử lý sự cố và trực vận hành.
+## 5. Work that lies outside a task
 
-AC nào **đòi** một trong các việc này thì AC đó là `needs_human:`.
+**Never run anything against a shared environment.** Tests, migrations, scripts, seed and backfill jobs, flag flips and infrastructure commands run only against a local or throwaway environment that this task created: a local database, a container, an emulator, a mocked backend. A staging, preview, shared development or production environment is never a target, even when credentials for it are present on the machine and even when it is the only way to get evidence. If a command's target is not clearly local (a connection string, a kube context, a cloud profile, a `--remote` flag), do not run it.
+
+A single task cannot prove everything a large product needs. The work below belongs to people and to the operations system. Do not pretend to have done it; when the change needs it, write **the exact work to do** in the report's "Open gaps / not verified" section:
+
+- deploying; running a migration or backfill on a shared or production database; turning a feature flag or remote config on or off in a shared or production environment; applying infrastructure changes;
+- load testing on a production-like environment; capacity estimates;
+- setting alert thresholds and service-level objectives;
+- releasing to a fraction of users and watching the measurements meanwhile;
+- penetration testing; legal and privacy review;
+- incident handling and on-call.
+
+An AC that **demands** one of these is `needs_human:` for that AC.

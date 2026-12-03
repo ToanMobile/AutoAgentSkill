@@ -1,130 +1,164 @@
-# UI/UX — vùng `UI`
+# UI/UX — the `UI` area
 
-Bật khi kế hoạch hoặc diff chạm màn hình, component, style hay tài nguyên giao diện (mobile, web, Unity UI). Dùng ở kế hoạch (`risk_areas`), khi viết (trạm 3), ở proof của gate (bước 6) và ở review (các câu `UI-*`).
+Applies when the plan or the diff touches a screen, a component, a style or an interface asset (mobile, web, Unity UI). It is used in the plan (`risk_areas`), while writing (station 3), in the gate's proof (`gate.md` step 6) and in review (the `UI-*` questions).
 
-## 1. Trước khi viết dòng UI đầu tiên
+## 1. Before the first line of UI
 
-- **Đọc hệ thiết kế của repo:** `DESIGN.md`, `PRODUCT.md`, `MOBILE-DESIGN.md`, file token, theme, và hai ba màn hình đã có gần nhất với việc đang làm. Chúng thắng mọi sở thích của bạn.
-- Repo chưa có gì và task thêm màn hình mới: viết bảng màu, cỡ chữ, nhịp khoảng cách và đường cong chuyển động vào một file thiết kế **trước**, đưa file đó vào kế hoạch.
-- **Chọn kiểu bề mặt**, vì nó quyết định mật độ và trọng tâm:
+- **Read the repo's design system:** `DESIGN.md`, `PRODUCT.md`, `MOBILE-DESIGN.md`, token files, the theme, and the two or three existing screens closest to the work. They beat any preference of yours.
+- The repo has nothing and the task adds a new screen: write the colour palette, type scale, spacing rhythm and motion curves into a design file **first**, and put that file in the plan.
+- **Pick the surface mode**, because it decides density and emphasis:
 
-  | Kiểu | Ví dụ | Ưu tiên |
+  | Mode | Examples | Priority |
   |---|---|---|
-  | Thuyết phục | Trang đích, màn chào, bảng giá | Một quan điểm rõ, tương phản chữ mạnh, một nút chính dứt khoát |
-  | Vận hành | Bảng điều khiển, danh sách, cài đặt, form | Quét mắt nhanh, mẫu quen của nền tảng, rõ ràng hơn trang trí |
-  | Đọc | Tài liệu, bài viết, log | Độ dài dòng dễ chịu, nhịp chữ, lướt được |
-  | Trải nghiệm | Thư viện ảnh, trình phát | Nội dung dẫn đầu, khung giao diện lùi lại |
+  | Persuade | Landing page, welcome screen, pricing | One clear point of view, strong type contrast, one decisive primary button |
+  | Operate | Dashboard, list, settings, form | Fast scanning, the platform's familiar patterns, clarity over decoration |
+  | Read | Documentation, article, log | Comfortable line length, type rhythm, skimmable |
+  | Experience | Gallery, player | Content leads, the interface frame steps back |
 
-- **Tinh chỉnh hay làm lại.** Mặc định là tinh chỉnh: giữ nhận diện đang có, sửa khoảng cách, căn hàng, chữ, trạng thái biên. Chỉ làm lại khi yêu cầu nói vậy; khi đó thay token một cách sạch và theo một hướng duy nhất, không lai hai hướng.
-- Đoán ý định sản phẩm từ repo. Không dừng lại hỏi màu hay font. Không gọi API tạo ảnh trả tiền.
-- **Làm theo bốn lượt, đúng thứ tự:** (1) *định hình* — xét luồng người dùng, thứ bậc thị giác và mật độ thông tin trước khi code; (2) *lọc* — bỏ đường kẻ và khung thừa, làm dịu widget ồn, thay nhãn mơ hồ; (3) *gia cố* — thử chuỗi dịch dài, số dài, khung hẹp, chế độ tối, chỉ dùng bàn phím; (4) *đánh bóng* — siết căn hàng, nhịp khoảng cách và chữ cuối cùng.
+- **Refine or redo.** The default is to refine: keep the existing identity, fix spacing, alignment, type and edge states. Redo only when the request says so; then replace the tokens cleanly and in a single direction, never a hybrid of two.
+- Infer the product intent from the repo. Do not stop to ask about colours or fonts. Do not call a paid image-generation API.
+- **Work in four passes, in this order:** (1) *shape* — consider the user flow, the visual hierarchy and the information density before coding; (2) *filter* — remove needless rules and frames, quieten noisy widgets, replace vague labels; (3) *harden* — try long translated strings, long numbers, narrow frames, dark mode, keyboard only; (4) *polish* — tighten alignment, spacing rhythm and type last.
 
-## 2. Bốn trạng thái của mỗi màn hình
+## 2. The four states of every screen
 
-Màn hình có dữ liệu phải có đủ bốn trạng thái. Thiếu một trạng thái là thiếu việc.
+A screen that shows data must have all four states. A missing state is missing work.
 
-| Trạng thái | Phải có |
+| State | Must have |
 |---|---|
-| Đang tải | Khung xương khớp bố cục thật, không chỉ một vòng xoay trơ trọi |
-| Rỗng | Giải thích theo đúng ngữ cảnh, và **một** hành động chính kế tiếp |
-| Lỗi | Nguyên nhân hiểu được, và nút Thử lại hoạt động thật |
-| Có dữ liệu | Định dạng theo dữ liệu thật, cắt chữ và xuống dòng đúng, không nhãn nào bị cắt |
+| Loading | A skeleton that matches the real layout, not a lone spinner |
+| Empty | An explanation in context, and **one** primary next action |
+| Error | A cause the user can understand, and a Retry button that really works |
+| With data | Formatting for real data, correct truncation and wrapping, no clipped label |
 
-## 3. Chuẩn đo được
+## 3. Measurable standards
 
-**Tiếp cận — bắt buộc**
+**Accessibility — required**
 
-- Tương phản chữ từ 4,5:1; chữ lớn từ 3:1.
-- Mọi điều khiển có nhãn ngữ nghĩa; ảnh có mô tả thay thế.
-- Thứ tự focus hợp lý, viền focus nhìn thấy được, dùng được chỉ bằng bàn phím.
-- Chịu được chữ phóng 200% mà không vỡ, không cắt.
-- Không truyền nghĩa chỉ bằng màu (trạng thái, biểu đồ).
-- Tôn trọng thiết lập giảm chuyển động của hệ điều hành.
+- Text contrast of at least 4.5:1; large text at least 3:1.
+- Every control has a semantic label; images have alternative text.
+- A sensible focus order, a visible focus ring, usable with the keyboard alone.
+- Survives text scaled to 200% without breaking or clipping.
+- Meaning is never carried by colour alone (states, charts).
+- Respects the operating system's reduced-motion setting.
 
-**Thao tác — bắt buộc**
+**Ergonomics — required**
 
-- Vùng chạm tối thiểu 48dp (Android), 44pt (iOS), 44px (web); cách nhau ít nhất 8px.
-- Hành động đắt (gửi, trả tiền, ký, duyệt): vô hiệu ngay ở lần chạm đầu, hiện đang xử lý, chống chạm lặp ít nhất 1000 ms.
-- Nút chính nằm trong tầm ngón cái ở mobile.
-- Bàn phím mềm không che ô đang nhập hay nút gửi. Nội dung không chui dưới tai thỏ, thanh hệ thống, vùng an toàn.
-- Quay lại đi đúng nơi người dùng chờ đợi; thanh điều hướng dưới không quá 5 mục.
+- Hit targets of at least 48dp (Android), 44pt (iOS), 44px (web); at least 8px apart.
+- Costly actions (send, pay, sign, approve): disabled at the first tap, show a processing state, and reject repeated taps for at least 1000 ms.
+- The primary button is within thumb reach on mobile.
+- The soft keyboard never covers the field being edited or the submit button. Content never slides under the notch, the system bars or outside the safe area.
+- Back goes where the user expects; a bottom navigation bar has at most 5 items.
 
-**Bố cục và chuyển động**
+**Layout and motion**
 
-- Giữ chỗ trước cho ảnh và nội dung tải sau, để bố cục không nhảy (CLS dưới 0,1 trên web).
-- Chỉ animate `transform` và `opacity`.
-- Không cuộn ngang ngoài ý muốn; không phần tử nào tràn khung chứa.
-- Mỗi màn hình có **một** điểm neo thị giác và một việc chính.
+- Reserve space for images and late-loading content so the layout does not jump (CLS below 0.1 on the web).
+- Animate only `transform` and `opacity`.
+- No unintended horizontal scrolling; no element overflows its container.
+- Each screen has **one** visual anchor and one primary job.
 
-**Form và dữ liệu**
+**Forms and data**
 
-- Nhãn luôn hiện, không dùng placeholder thay nhãn.
-- Báo lỗi tại chỗ, giữ nguyên những gì người dùng đã nhập.
+- Labels are always visible; a placeholder never replaces a label.
+- Errors are reported in place and everything the user typed is kept.
 
-**Token và chống giao diện "máy làm"**
+**Tokens, and avoiding the "machine-made" look**
 
-- Dùng token ngữ nghĩa (`surface`, `onSurface`, `primary`, `danger`…), không màu trần trong component. Nhịp khoảng cách 4/8/12/16/24/32.
-- Không: xám trơ `#808080`, gradient tím–xanh sáo mòn, thẻ lồng trong thẻ, ô icon trên mọi tiêu đề, emoji làm biểu tượng giao diện, viền thẻ lặp lại ở nơi chữ và khoảng trắng làm được việc.
+- Use semantic tokens (`surface`, `onSurface`, `primary`, `danger`…), never raw colours inside a component. Spacing rhythm 4/8/12/16/24/32.
+- Do not use: flat grey `#808080`, the stock purple-to-blue gradient, cards nested in cards, an icon tile on every heading, emoji as interface icons, repeated card borders where type and whitespace do the job.
 
-**Chữ trên giao diện**
+**Interface copy**
 
-- Nhãn ngắn, bắt đầu bằng động từ, nói đúng việc sẽ xảy ra. Không chữ đệm ("Chào mừng trở lại").
-- Không chữ giữ chỗ, không `localhost`, không lorem ipsum.
+- Labels are short, start with a verb, and say exactly what will happen. No filler ("Welcome back").
+- No placeholder text, no `localhost`, no lorem ipsum.
 
-**Chịu được ca biên**
+**Edge cases it must survive**
 
-- Chuỗi dài hơn 40% (bản dịch), số rất dài, tên rất dài.
-- Khung hẹp nhất mà sản phẩm hỗ trợ; chế độ tối nếu app có; phải-sang-trái nếu app có.
+- Strings 40% longer (translations), very long numbers, very long names.
+- The narrowest frame the product supports; dark mode if the app has one; right-to-left if the app has it.
 
-## 4. Theo nền tảng
+## 4. Per platform
 
-- **Mobile native** (Compose, SwiftUI, Flutter, React Native): xử lý tràn viền bằng inset của hệ thống (`WindowInsets`, `safeAreaInsets`, `SafeArea`); tránh bàn phím; theo mẫu điều hướng của nền tảng.
-- **Web:** HTML ngữ nghĩa và landmark; TypeScript nghiêm, không `any` để thoát kiểu; làm sạch HTML và URL không tin cậy; ảnh đầu trang có kích thước định trước để giữ LCP; console và network không có lỗi.
-- **Unity UI:** dùng sprite atlas và 9-slice thay cho panel bị kéo giãn; phản hồi khi nhấn (co 0,95); tắt `raycastTarget` ở phần tử trang trí; theo `Screen.safeArea`; mỗi asset thêm, chuyển hay đổi tên đi kèm file `.meta`; đồ thị `.asmdef` không vòng.
+- **Native mobile** (Compose, SwiftUI, Flutter, React Native): handle edge-to-edge with the system insets (`WindowInsets`, `safeAreaInsets`, `SafeArea`); avoid the keyboard; follow the platform's navigation patterns.
+- **Web:** semantic HTML and landmarks; strict TypeScript, no `any` as an escape hatch; sanitise untrusted HTML and URLs; above-the-fold images have predeclared sizes to protect LCP; the console and network show no errors.
+- **Unity UI:** use sprite atlases and 9-slice instead of stretched panels; press feedback (scale to 0.95); turn `raycastTarget` off on decorative elements; follow `Screen.safeArea`; every asset added, moved or renamed comes with its `.meta` file; the `.asmdef` graph has no cycle.
 
-## 5. Chụp và đo sau khi render
+## 5. Capture and measure after rendering
 
-Đây là phần proof của gate (`gate.md`, bước 6) cho task có vùng `UI`. Đo trên **màn hình đã render thật**, không suy từ code.
+This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measure on the **screen as really rendered**, never by inference from the code.
 
-**Bộ ảnh tối thiểu.** Với mỗi màn hình diff chạm:
+**Minimum image set.** For each screen the diff touches:
 
-- trạng thái có dữ liệu;
-- mỗi trạng thái đang tải, rỗng, lỗi mà diff thêm hoặc sửa;
-- trên khung hẹp nhất được hỗ trợ. Web: thêm 1440×900 và 390×844;
-- chế độ tối nếu app có; bàn phím đang mở nếu màn hình có ô nhập; chữ 200% nếu diff đổi bố cục chữ.
+- the with-data state;
+- each loading, empty and error state that the diff adds or changes;
+- on the narrowest supported frame. Web: also 1440×900 and 390×844;
+- dark mode if the app has one; the keyboard open if the screen has an input; 200% text if the diff changes text layout.
 
-Trạng thái nào không dựng được trong môi trường này thì ghi vào mục "Còn hở" kèm lý do. Không có ảnh nào thì là `BLOCKED: proof required`.
+A state that cannot be staged in this environment goes into the report's "Open gaps / not verified" section with the reason. No image at all is `BLOCKED: proof required`.
 
-**Đo gì.** Dùng công cụ repo đã có (Playwright, Cypress, Maestro, XCUITest, test của Compose, `uiautomator dump`…). Không thêm dependency chỉ để đo.
+**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png` (the proof directory of `gate.md` step 6) and record its sha256 (`shasum -a 256`).
 
-| Hạng mục | Cách đo | Đạt khi |
+| Platform | Capture command |
+|---|---|
+| Web | The repo's own browser runner (Playwright, Cypress, Puppeteer): `page.setViewportSize(...)`, then `page.screenshot({path, fullPage: true})`; dark mode with `colorScheme: 'dark'` |
+| Android | `adb exec-out screencap -p > "$EV/proof/ui-<…>.png"`; dark mode `adb shell cmd uimode night yes`; text scale `adb shell settings put system font_scale 2.0` |
+| iOS simulator | `xcrun simctl io booted screenshot "$EV/proof/ui-<…>.png"`; dark mode `xcrun simctl ui booted appearance dark`; text scale `xcrun simctl ui booted content_size accessibility-extra-extra-extra-large` |
+| Unity | An existing PlayMode test or editor method that calls `ScreenCapture.CaptureScreenshot`, run in batch mode; one heavy run at a time |
+
+Put back every device setting you changed (night mode, font scale, appearance) before the station ends.
+
+**What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it.
+
+| Item | Measuring command | Passes when |
 |---|---|---|
-| Tràn ngang | `scrollWidth` so với `clientWidth`, hoặc biên của cây giao diện | Không tràn |
-| Cắt, che | Biên của nhãn và nút so với cạnh màn hình, tai thỏ, bàn phím, thanh dính | Không phần tử tương tác nào bị cắt hay bị che |
-| Vùng chạm | Kích thước hộp thật của phần tử tương tác | Đạt ngưỡng ở mục 3 |
-| Tương phản | Màu chữ và màu nền **đã tính ra** | Đạt ngưỡng ở mục 3 |
-| Token | Màu, font, khoảng cách đã tính so với hệ thiết kế | Không lệch token |
-| Lỗi runtime | Console và network (web), logcat hay log thiết bị (mobile) | Không lỗi mới |
+| Horizontal overflow | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`. Mobile: node bounds from the interface tree against the screen width | Result is 0; no node beyond the frame |
+| Clipping, covering | Bounds of labels and buttons against the screen edges, the notch, the keyboard and sticky bars: web `getBoundingClientRect()` per interactive element; Android `adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml "$EV/"` and read each `bounds` | No interactive element is clipped or covered |
+| Hit targets | Web: `page.$$eval('a,button,input,select,textarea,[role=button],[tabindex]', els => els.map(e => { const r = e.getBoundingClientRect(); return [e.tagName, e.textContent.trim().slice(0, 30), r.width, r.height]; }).filter(x => x[2] < 44 || x[3] < 44))`. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump`, converted with `dp = px × 160 / density` (`adb shell wm density`). iOS: `element.frame` in an existing XCUITest | The list of failing elements is empty; thresholds of §3 |
+| Contrast | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the WCAG ratio `(L1 + 0.05) / (L2 + 0.05)` with `L = 0.2126 R + 0.7152 G + 0.0722 B` on linearised channels. Mobile: the same formula on the token values the screen resolves to, read from the theme at run time | Thresholds of §3 |
+| Layout shift (web) | `page.evaluate` a `PerformanceObserver` on `layout-shift` (`buffered: true`), sum `value` of entries without `hadRecentInput`, read 5 s after load | Below 0.1 |
+| Tokens | Computed colour, font and spacing against the design system's token values | No drift from the tokens |
+| Semantic labels | Web: the accessibility tree (`page.accessibility.snapshot()` or axe rules `label`, `button-name`, `image-alt`). Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: XCUITest `label` of each element | No interactive element without a name |
+| Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "<app>"'` | No new error |
 
-Ghi kết quả thành bảng trong báo cáo, nhãn `[tự chạy]`: thiết bị hoặc khung nhìn, phần tử trượt, giá trị đo được, sha256 của ảnh.
+**Labels on the numbers — strict.**
 
-**Giữ bằng chứng trung thực.** Không cắt ảnh để giấu lỗi. Không dùng ảnh trắng, ảnh cũ, ảnh của commit khác. Không hạ ngưỡng lint hay tắt assertion bố cục để qua.
+- A measurement is `[ran]` only when the measuring command and its log are in the evidence directory (`$EV/ui-measure-<item>.log`, with the exit code in the journal). The report's "Source" column names that file.
+- A standard you had no command for is written `not measured`, with the reason. `not measured` on a required item of §3 for a touched screen goes into "Open gaps / not verified".
+- A value you read off an image or estimated from the code is `[agent-reported]`, never `[ran]`, and never counts as the evidence this section asks for.
 
-Ảnh lưu ở thư mục bằng chứng của task. Khi gọi reviewer, chép ảnh vào `.aas/proof/` trong checkout của từng agent (`reviewers.md`).
+Put the results in the report's "UI measurements" table: device or viewport, failing element, measured value, source, the image's sha256.
 
-## 6. Câu hỏi cho reviewer
+**Keep the evidence honest.** Do not crop an image to hide a defect. Do not use a blank image, an old image, or an image from another commit. Do not lower a lint threshold or switch off a layout assertion to get through.
 
-Hỏi khi `risk_areas` có `UI`. Đây là **mục chặn**, mức P1. Bằng chứng là `file:dòng` trong diff; riêng `UI-VISUAL` dẫn `ảnh:<tên file>` kèm mô tả vùng lỗi.
+**What automation cannot show.** A dump of the accessibility tree proves a name exists; it does not prove what a screen reader says or in what order. A manual pass with a real screen reader (TalkBack, VoiceOver, NVDA) is human work:
 
-| ID | Câu hỏi |
+- when an `AC` asks for screen-reader behaviour, or the diff adds a custom interactive control (not the platform's native one), a modal or focus trap, a live region, or a custom gesture: write `needs_human: screen-reader pass on <screen> — <what to check>`, and list it in the report's "Needs a human" section;
+- for every other `UI` change: name the manual screen-reader pass in "Open gaps / not verified" as a follow-up. Never report it as done.
+
+Images are stored in the task's evidence directory. When calling reviewers, copy them into `.aas/proof/` inside each agent's checkout (`reviewers.md`).
+
+## 6. Questions for reviewers
+
+Ask when `risk_areas` contains `UI`. These are **blocking items**, severity P1. The evidence is `file:line` in the diff; for `UI-VISUAL` it is `image:<file name>` with a description of the faulty region.
+
+| ID | Question |
 |---|---|
-| `UI-STATES` | Màn hình có dữ liệu trong diff có thiếu trạng thái đang tải, rỗng hoặc lỗi không; trạng thái lỗi có thiếu đường thử lại không? |
-| `UI-A11Y` | Diff có thêm phần tử tương tác thiếu nhãn ngữ nghĩa, màu chữ không đạt tương phản, nghĩa chỉ truyền bằng màu, hoặc làm hỏng thứ tự focus không? |
-| `UI-ERGO` | Diff có vùng chạm dưới ngưỡng, hành động đắt thiếu chống chạm lặp, nội dung chui dưới vùng an toàn hoặc bị bàn phím che không? |
-| `UI-TOKENS` | Diff có dùng màu, font, khoảng cách trần thay cho token của hệ thiết kế, hoặc rơi vào các mẫu bị cấm ở mục 3 không? |
-| `UI-LAYOUT` | Diff có gây nhảy bố cục, tràn ngang, cắt chữ với chuỗi dài hoặc khung hẹp, hoặc animate thuộc tính ngoài `transform` và `opacity` không? |
-| `UI-COPY` | Diff có để lại chữ giữ chỗ, nhãn mơ hồ, hoặc thông báo lỗi không nói được người dùng phải làm gì không? |
-| `UI-VISUAL` | Mở từng ảnh proof: có chỗ nào tràn, cắt, chồng lấp, lệch hàng, khó đọc, hoặc trạng thái trong ảnh không khớp với thay đổi của diff không? |
-| `UI-PROOF` | Bộ ảnh có thiếu một trạng thái hoặc khung nhìn bắt buộc ở mục 5 mà báo cáo không nêu lý do không? |
+| `UI-STATES` | Does a data screen in the diff lack a loading, empty or error state; does the error state lack a retry path? |
+| `UI-A11Y` | Does the diff add an interactive element without a semantic label, text colour that fails contrast, meaning carried by colour alone, or a broken focus order? |
+| `UI-ERGO` | Does the diff have a hit target under the threshold, a costly action without repeated-tap protection, or content that slides under the safe area or is covered by the keyboard? |
+| `UI-TOKENS` | Does the diff use raw colours, fonts or spacing instead of the design system's tokens, or fall into the patterns banned in §3? |
+| `UI-LAYOUT` | Does the diff cause layout jumps, horizontal overflow, clipped text with long strings or narrow frames, or animate a property other than `transform` and `opacity`? |
+| `UI-COPY` | Does the diff leave placeholder text, a vague label, or an error message that does not tell the user what to do? |
+| `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, or a state in the image that does not match the diff's change? |
+| `UI-PROOF` | Does the image set lack a state or viewport required by §5 without the report giving a reason; or does the report label a UI number `[ran]` with no measuring log beside it? |
 
-Reviewer nào không mở được ảnh thì ghi rõ điều đó trong `evidence` của `UI-VISUAL` và trả `no`; khi **cả hai** reviewer đều không mở được ảnh, báo cáo ghi `UI-VISUAL: chưa ai xem ảnh` vào mục "Còn hở".
+**`UI-VISUAL` has three answers: `yes`, `no`, `unable_to_view`.**
+
+- A reviewer that cannot open the images answers `unable_to_view` and lists the files it could not open. It never answers `no` for an image it did not see.
+- A reviewer that answers `yes` or `no` lists every image it opened as `image:<file name>` with one line saying what that image shows (the screen, the state, one visible text). You check each line against the image; a description that does not match the image makes the answer `unable_to_view` for that file.
+- An image is **viewed** when at least one independent reviewer (a different provider from the author; a stand-in does not count) gave a `yes` or `no` that lists it with a matching description.
+- A `UI-VISUAL` finding cannot be rebutted by an adjudicator who did not view the image (`review.md` §10).
+
+When a required image of §5 was viewed by **no** independent reviewer:
+
+1. try once more with the other calling route for images that `reviewers.md` gives for that agent;
+2. still not viewed → write `needs_human: view the proof images <files> — no independent reviewer could open them`; the report is `NOT DONE`, its "Open gaps / not verified" section carries `UI-VISUAL: images not viewed by an independent reviewer`, and the task is never auto-merged (`production.md` §4), whatever `land` says.

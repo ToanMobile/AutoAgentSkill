@@ -58,7 +58,7 @@ run() { if [ "$DRY" = 1 ]; then say "  (dry-run) $*"; else "$@"; fi; }
 
 # Content hash of a skill folder, ignoring the install stamp.
 tree_hash() {
-  ( cd "$1" && find . -type f ! -name "$STAMP" ! -name '.DS_Store' -print0 | LC_ALL=C sort -z \
+  ( cd "$1" && find . -type f ! -name "$STAMP" ! -name '.DS_Store' ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z \
       | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1 )
 }
 
@@ -86,6 +86,8 @@ install_one() {
     run ln -s "$SRC" "$dest"; say "+ $dest -> $SRC"
   else
     run cp -R "$SRC" "$dest"
+    # Caches and Finder files are not part of the skill.
+    [ "$DRY" = 1 ] || { find "$dest" -type d -name '__pycache__' -prune -exec rm -rf {} + ; find "$dest" -type f \( -name '.DS_Store' -o -name '*.pyc' \) -delete; }
     [ "$DRY" = 1 ] || printf '%s\n' "$want" > "$dest/$STAMP"
     say "+ $dest"
   fi

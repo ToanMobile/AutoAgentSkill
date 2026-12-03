@@ -6,9 +6,9 @@ Every other key and hook in the file is kept as it is.
 """
 import json, os, sys
 path, mode, mark = sys.argv[1:4]
-reminder = ("[" + mark + "] Nếu prompt này yêu cầu THAY ĐỔI CODE (thêm tính năng, sửa lỗi, refactor, đổi cấu hình): "
-            "làm theo skill auto-agent-skill, đọc SKILL.md của nó trước khi sửa file đầu tiên. "
-            "Nếu chỉ hỏi, đọc hay giải thích code thì bỏ qua dòng này.")
+reminder = ("[" + mark + "] If this prompt asks for a CODE CHANGE (a feature, a bug fix, a refactor, a configuration change): "
+            "follow the auto-agent-skill skill and read its SKILL.md before you edit the first file. "
+            "If it only asks a question or asks you to read or explain code, ignore this line.")
 command = "printf '%s\\n' '" + reminder + "'"
 data = {}
 if os.path.exists(path):
@@ -40,6 +40,14 @@ if hooks:
 else:
     data.pop("hooks", None)
 if mode == "remove" and not os.path.exists(path):
+    sys.exit(0)
+if mode == "remove" and not data:
+    # Nothing but our hook was in the file: an empty settings file is the same as none.
+    os.remove(path)
+    try:
+        os.rmdir(os.path.dirname(path) or ".")
+    except OSError:
+        pass
     sys.exit(0)
 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 open(path, "w", encoding="utf-8").write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
