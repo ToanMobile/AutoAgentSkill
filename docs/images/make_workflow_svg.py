@@ -188,7 +188,7 @@ add(f'<text x="{nx:.1f}" y="{QY + 38}" font-family="{SANS}" font-size="13.5" fil
 KW = (PW - 44 - 4 * 16) / 5
 cards = [
     ("1. Planning", "3 AI", VIOLET, [("Claude: Author", ORANGE), ("Grok + Antigravity", INDIGO)],
-     ["Read-only. Two blind challengers,", "one for a small task. Tier S", "(safe docs only) skips it."]),
+     ["Read-only. Two blind challengers;", "tier XS and tier S (safe docs", "only) skip the challenge."]),
     ("2. Code & Tests", "1 AI", TEAL, [("Claude: Implementer", ORANGE)],
      ["One task, one worktree, one branch.", "Red test first, smallest fix, root", "cause. Hard rules replace a sandbox."]),
     ("3. Gate & Tests", "0 AI", GREEN, [("Scripts run real commands", GREEN)],

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Gate step 8: the red -> green oracle, test by test.
 
-Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block] [--no-rerun]
+Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block]
+                 [--pass-env NAME]... [--allow-credential-env]
+       oracle.py mutate --base SHA --spec ORACLE.json --ac AC-<n> --patch FILE [--head HEAD]
                  [--pass-env NAME]... [--allow-credential-env]
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
    "setup": "python3 -m venv .venv && .venv/bin/pip install -q -e .",
-   "tests": [{"name": "test_rejects_expired",
+   "tests": [{"name": "test_rejects_expired", "ac_ref": "AC-1",
               "test_path": "tests/test_auth.py",
               "cmd": ".venv/bin/pytest tests/test_auth.py::test_rejects_expired -v",
               "red_signal": "assert 401 == 200"}],
@@ -30,9 +32,12 @@ ORACLE.json, written from the approved plan:
               `reason`. With `pinned_at` (the commit that added a guard
               test) the file's content there must equal its content on HEAD.
   production_paths
-              optional. Changed files the test-name rules would mistake for
-              tests (`PodSpec.java`, `src/spec/parser.go`): they are treated
-              as production and put back to base.
+              optional. Changed files the test-name, doc or lockfile rules
+              would misread (`PodSpec.java`, `src/spec/parser.go`, a `.md`
+              template the app ships): they are treated as production and
+              put back to base.
+  ac_ref      the AC the test proves, as in the plan; `mutate` runs the
+              tests of one AC.
   name        the test's own name, exactly as the runner prints it
               (`test_rejects_expired`, `tests::adds`, `TestRejectsExpired`).
               It must appear, case-sensitively, in the output of the red run
@@ -58,9 +63,9 @@ the main checkout is found through `git rev-parse --git-common-dir`). A
 refused copy is BLOCKED (exit 2) with the reason.
 
 Every command (setup and cmd) runs with the clean environment of
-`run_logged.py --clean-env`: PATH, HOME, the user and locale variables, CI
-and the toolchain locations, plus each --pass-env NAME. A name that looks like
-a credential is refused (exit 1) unless --allow-credential-env is given. The
+`run_logged.py --clean-env` (its allowlist, with MAESTRO_CLI_NO_ANALYTICS=1
+always set), plus each --pass-env NAME. A name that looks like a credential
+is refused (exit 1) unless --allow-credential-env is given. The
 first line printed is `oracle: env=clean passed=<names|none>`.
 
 Every test file this diff adds or modifies (and every Rust file whose inline
@@ -69,8 +74,19 @@ test module changed) must be the `test_path` of an entry or be listed in
 is listed (`oracle: changed test <path>: <name>`) and must be named by an
 entry with that `test_path`, or its file must be in `unchanged_guards`.
 Test definitions are read for Python, Go, Rust, Java, Kotlin, Groovy, Scala,
-Swift, C#, C++ (gtest), JavaScript/TypeScript, Dart, Ruby, Elixir and PHP;
-for another file type the script says so and the reviewers compare it.
+Swift, C#, C++ (gtest), JavaScript/TypeScript, Dart, Ruby, Elixir and PHP.
+A Maestro flow (a .yaml or .yml file under a `.maestro` directory) is one
+test. Its name is Maestro's: the `name:` of the config section before the
+first `---` line, else the file name without its extension. The runner
+config `.maestro/config.yaml` (or `.yml`) directly under `.maestro` is not
+a test file: the oracle reverts it with the production code.
+A changed test file of another type that is not in `unchanged_guards` passes
+only when every hunk of its diff (the changed lines and git's hunk heading)
+contains the name of an entry with that `test_path`; otherwise UNVERIFIED.
+In a file whose tests are read, a hunk that changes a line outside every test
+definition (a helper, a fixture, setUp, module level; blank lines, comments
+and added import lines aside) is UNVERIFIED the same way, unless the hunk
+names an entry with that `test_path` or the file is in `unchanged_guards`.
 For each test the script:
   1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason.
      A run that exits non-zero with a build or import error (SyntaxError,
@@ -78,9 +94,14 @@ For each test the script:
      the runner then reports 0 tests; a run that exits 0 after running a test
      is a vacuous test, whatever else its output says;
   2. runs it there once more: a pass, or a failure without red_signal, means
-     the test is flaky (skipped with --no-rerun);
+     the test is flaky;
   3. runs the same `cmd` on the head tree: it must PASS, by name, and must
      have executed at least one test.
+"By name" means the test's whole title, after colour codes are removed: the
+name not preceded by a letter, digit, `_` or `-`, and followed by the end of
+the line, by a mark such as `(`, `[`, `:` or `)`, or by spaces and then a mark
+or a status word (FAIL, PASS, ERROR, ok, skip, `with data set`). So `adds` is
+not named by the title `adds negative numbers`.
 
 Result line and exit code:
   oracle: red_green=proven                         0
@@ -93,7 +114,8 @@ Result line and exit code:
                                                        worktree_copy_files refused, red_reason_mismatch,
                                                        compile_red with block, changed test is flaky)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
-                                                       name not found, not green on HEAD)
+                                                       name not found, not green on HEAD,
+                                                       a test file whose tests are not read)
 Usage error, bad spec, a refused --pass-env, git error or interruption by a
 signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
 SIGTERM and SIGINT; leftovers of a run that was SIGKILLed are swept by the
@@ -102,8 +124,47 @@ next run.
 Output is line-buffered: a line is printed before and after every setup and
 test run, and one every 60 seconds while a command is still running, so a
 watcher (`run_logged.py wait --idle`) sees that the oracle is alive.
+
+mutate: the mutation check, proof that the tests of one AC bite. In a
+temporary worktree of HEAD it applies --patch FILE, a unified diff (`git diff`
+output, any context size) that replaces lines of production code. Refused
+(exit 2, `refused: <why>`): a test file, a doc or a lockfile (a file listed in
+production_paths is production whatever its name or extension), a file the
+task (--base..HEAD) did not add or modify, a new, deleted,
+renamed or binary file or a mode change; a hunk that removes no line, removes
+a line the task did not add or change, changes nothing, or whose old side is
+not HEAD's text at its stated line numbers. Then it copies
+`worktree_copy_files`, runs `setup`, and runs each test whose `ac_ref` is --ac,
+in the clean environment above, until one is killed:
+  mutation: AC-<n> killed by <name>        0  the test exited non-zero, a line
+                                              of its output names it by name
+                                              with a failure mark and no pass
+                                              mark, and no line names it with
+                                              only a pass mark. Failure marks:
+                                              FAIL, failed, ERROR, not ok, ✕, ✗,
+                                              ×, ●, ❌, Dart's `[E]`, or a
+                                              numbered entry `<n>) <title>`
+                                              (mocha, RSpec, PHPUnit) outside a
+                                              list of skipped, risky,
+                                              incomplete, pending or warned
+                                              tests
+  mutation: AC-<n> survived                1  every test of the AC passed
+  refused: <why>                           2  also: usage error, bad spec, git
+                                              error, no test with that ac_ref,
+                                              a mutation that does not build
+  mutation: AC-<n> inconclusive (<why>)    3  setup failed, a timeout or kill,
+                                              0 tests ran, or a failure whose
+                                              output names no test of the AC
+  mutation: AC-<n> inconclusive — build cache may replay the unmutated
+  result; give the test command <flag>     3  instead of `survived` when a test
+                                              command runs Gradle without
+                                              --rerun-tasks/--no-build-cache or
+                                              Bazel without --nocache_test_results
+After every run its temporary worktrees are removed and `git worktree prune`
+is run, in both modes.
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -114,14 +175,16 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import clean_env  # noqa: E402
+from static_check import header_path  # noqa: E402
 import worktree_files  # noqa: E402
 
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NEUTRAL = {"LICENSE", "CHANGELOG", "CHANGELOG.md", ".gitignore"}
 LOCK_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Package.resolved"}
-TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e",
+TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro",
              "testdata", "fixtures", "golden", "snapshots"}
 COMPILE_RED = [
     r"error\[E\d+", r"error TS\d+", r"cannot find symbol", r"could not compile", r"Compilation failed",
@@ -147,7 +210,11 @@ SOME_TESTS = [
 GENERIC_SIGNALS = {"fail", "failed", "failure", "error", "errors", "panic", "panicked", "exception", "traceback",
                    "assert", "assertionerror", "assertion failed", "test failed", "not ok"}
 SPEC_KEYS = {"timeout", "setup", "tests", "unchanged_guards", "production_paths"}
+AC_ID = re.compile(r"AC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 HEARTBEAT = 60  # seconds between "still running" lines
+MAESTRO_CONFIG = "config.y*ml"  # .maestro/config.yaml is runner config, never a flow
+YAML_DOC_END = re.compile(r"^---[ \t]*$", re.M)
+YAML_NAME = re.compile(r"^name[ \t]*:[ \t]*(.*?)[ \t]*$", re.M)
 
 
 class Interrupted(BaseException):
@@ -172,8 +239,11 @@ def git(*args, cwd=None):
 
 
 def is_test(path):
+    """A test file or test data: the same definition as static_check.py and locked_files.py."""
     parts = path.split("/")
     name = parts[-1]
+    if len(parts) > 1 and parts[-2] == ".maestro" and fnmatch.fnmatchcase(name, MAESTRO_CONFIG):
+        return False
     stem = name.rsplit(".", 1)[0]
     return (any(p in TEST_DIRS for p in parts[:-1]) or name.startswith("test_")
             or any(m in name for m in ("_test.", ".test.", ".spec.")) or stem.endswith(("Test", "Tests", "Spec")))
@@ -278,6 +348,8 @@ def load_spec(path):
             value = test.get(key)
             if not isinstance(value, str) or not value.strip():
                 raise SpecError(f"test {i} has no `{key}` (a non-empty string is required)")
+        if "ac_ref" in test and not (isinstance(test["ac_ref"], str) and AC_ID.fullmatch(test["ac_ref"])):
+            raise SpecError(f"test {i} ({test['name']}): `ac_ref` must be an AC id such as AC-3")
         test["test_path"] = norm_path(test["test_path"])
         if test["red_signal"].strip().lower().rstrip(":!.") in GENERIC_SIGNALS:
             raise SpecError(f"test {i} ({test['name']}): red_signal `{test['red_signal']}` is generic; "
@@ -445,8 +517,8 @@ def revert_production(tree, base, head, root, production_paths):
             if status in "AM":
                 changed_tests.append(path)
             continue
-        lock = is_lock(path)
-        if is_neutral(path) and not lock:
+        lock = is_lock(path) and path not in production_paths
+        if is_neutral(path) and not lock and path not in production_paths:
             continue
         target = os.path.join(tree, path)
         head_text = None
@@ -584,8 +656,51 @@ def block_end(text, m, how):
     return len(text)
 
 
+def is_maestro_flow(path):
+    return ".maestro" in path.split("/")[:-1] and path.endswith((".yaml", ".yml")) and is_test(path)
+
+
+def maestro_flow_name(path, text):
+    """Maestro's name for a flow: `name:` in the config section before the first `---`, else the file stem."""
+    end = YAML_DOC_END.search(text)
+    found = YAML_NAME.search(text[:end.start()]) if end else None
+    value = found.group(1) if found else ""
+    if value[:1] in ("'", '"'):
+        quote = value[0]
+        close = value.find(quote, 1)
+        while quote == "'" and close != -1 and value[close + 1:close + 2] == "'":
+            close = value.find(quote, close + 2)           # '' is a quote inside a single-quoted value
+        value = value[1:close] if close != -1 else ""
+        value = value.replace("''", "'") if quote == "'" else value
+    else:
+        value = re.split(r"[ \t]#", value, maxsplit=1)[0].strip()
+    return value or path.split("/")[-1].rsplit(".", 1)[0]
+
+
 def test_bodies(path, text):
     """{test name: [text of each definition]} for the tests defined in `text`; None for a file type not read."""
+    found = test_defs(path, text)
+    if found is None:
+        return None
+    bodies = {}
+    for name, start, end in found:
+        bodies.setdefault(name, []).append(text[start:end].rstrip())
+    return bodies
+
+
+def test_line_spans(path, text):
+    """[(first line, last line)] (1-based) of each test definition in `text`; None for a file type not read."""
+    found = test_defs(path, text)
+    if found is None:
+        return None
+    return [(text.count("\n", 0, start) + 1, text.count("\n", 0, start + len(text[start:end].rstrip())) + 1)
+            for _, start, end in found]
+
+
+def test_defs(path, text):
+    """[(test name, start, end)] of the tests defined in `text` (character offsets); None for a file type not read."""
+    if is_maestro_flow(path):
+        return [(maestro_flow_name(path, text), 0, len(text))] if text.strip() else []
     defs = [(rx, group, how) for exts, rx, group, how in TEST_DEFS if path.endswith(exts)]
     if not defs:
         return None
@@ -595,7 +710,7 @@ def test_bodies(path, text):
         if start >= taken:                                 # two patterns can match one definition: keep the first
             found.append((start, m, group, how))
             taken = m.end()
-    bodies = {}
+    result = []
     for k, (start, m, group, how) in enumerate(found):
         limit = found[k + 1][0] if k + 1 < len(found) else len(text)
         if how == "brace":
@@ -615,8 +730,8 @@ def test_bodies(path, text):
         name = m.group(group)
         if path.endswith((".c", ".cc", ".cpp", ".cxx")):
             name = re.sub(r"\s*,\s*", ".", name)           # gtest prints Suite.Name
-        bodies.setdefault(name.strip("`"), []).append(text[start:limit if end is None else end].rstrip())
-    return bodies
+        result.append((name.strip("`"), start, limit if end is None else end))
+    return result
 
 
 def file_at(root, commit, path):
@@ -628,19 +743,88 @@ def names_match(name, spec_name):
     return name == spec_name or re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", spec_name) is not None
 
 
+def unnamed_hunks(root, base, head, path, tests):
+    """Start lines (on HEAD) of the hunks of `path` that name no test of an entry with that test_path."""
+    names = [t["name"] for t in tests if t["test_path"] == path]
+    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path, cwd=root)
+    hunks, current = [], None
+    for line in diff.split("\n"):
+        if line.startswith("@@"):
+            found = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$", line)
+            current = [int(found.group(1)) if found else 0, found.group(2) if found else line]
+            hunks.append(current)
+        elif current is not None and line[:1] in ("+", "-"):
+            current.append(line[1:])
+    return [h[0] for h in hunks
+            if not any(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text) for name in names for text in h[1:])]
+
+
+HASH_COMMENT = (".py", ".rb", ".ex", ".exs", ".yaml", ".yml")
+IMPORT_LINE = re.compile(r"^\s*(?:import\s|from\s+\S+\s+import\s|use\s|using\s|#include\s)")
+GO_IMPORT_PATH = re.compile(r"^\s*(?:[\w.]+\s+)?\"[^\"]+\"\s*$")
+
+
+def neutral_line(path, line, added):
+    """A changed line that cannot change what a test checks: blank, a comment, or an added import."""
+    bare = line.strip()
+    if not bare or bare.startswith("//") or (bare.startswith("#") and path.endswith(HASH_COMMENT)):
+        return True
+    return added and (IMPORT_LINE.match(line) is not None or (path.endswith(".go") and GO_IMPORT_PATH.match(line)))
+
+
+def outside_hunks(root, base, head, path, tests):
+    """Start lines (on HEAD) of the hunks of a read test file that change a line outside every test definition
+    (a helper, a fixture, setUp, module level) and name no test of a spec entry with that test_path."""
+    spans = {"+": test_line_spans(path, file_at(root, head, path)) or [],
+             "-": test_line_spans(path, file_at(root, base, path)) or []}
+    names = [t["name"] for t in tests if t["test_path"] == path]
+    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path, cwd=root)
+    hunks, current = [], None
+    for line in diff.split("\n"):
+        found = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$", line)
+        if found:
+            current = {"at": int(found.group(2)), "-": int(found.group(1)), "+": int(found.group(2)),
+                       "outside": False, "text": [found.group(3)]}
+            hunks.append(current)
+        elif current is not None and line[:1] in ("+", "-"):
+            side, number = line[0], current[line[0]]
+            if not neutral_line(path, line[1:], side == "+") and \
+                    not any(first <= number <= last for first, last in spans[side]):
+                current["outside"] = True
+            current[side] += 1
+            current["text"].append(line[1:])
+    return [h["at"] for h in hunks if h["outside"]
+            and not any(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", t) for n in names for t in h["text"])]
+
+
 def unlisted_tests(root, base, head, changed_tests, tests, guards):
-    """List every test the diff adds or changes; return True (after a BLOCKED line) when one is not in the spec.
+    """List every test the diff adds or changes. Return 2 (after a BLOCKED line) when one is not in the spec,
+    3 (after an UNVERIFIED line) when a file whose tests are not read has a hunk that names no spec test, else 0.
 
     A test is covered by a spec entry with the same test_path whose name names it, or by its file being
-    listed in unchanged_guards.
+    listed in unchanged_guards. In a file whose tests are read, a hunk that changes a line outside every test
+    (a helper, a fixture, setUp, module level) and names no spec test is also UNVERIFIED (3), unless the file
+    is in unchanged_guards: such a line can change what an existing test checks.
     """
     guard_reason = {g["path"]: g["reason"] for g in guards}
-    blocked = False
+    blocked, unread, outside = False, [], []
     for path in changed_tests:
         head_bodies = test_bodies(path, file_at(root, head, path))
         if head_bodies is None:
-            say(f"oracle: {path}: test names are not read for this file type; the reviewers compare it with the spec")
+            if path in guard_reason:
+                say(f"oracle: {path}: test names are not read for this file type (unchanged_guards: {guard_reason[path]})")
+                continue
+            lines = unnamed_hunks(root, base, head, path, tests)
+            if lines:
+                unread.append(f"{path} at line {', '.join(str(n) for n in lines[:5])}")
+            else:
+                say(f"oracle: {path}: test names are not read for this file type; every hunk names a test of the spec")
             continue
+        lines = outside_hunks(root, base, head, path, tests)
+        if lines and path in guard_reason:
+            say(f"oracle: {path}: a change outside every test (unchanged_guards: {guard_reason[path]})")
+        elif lines:
+            outside.append(f"{path} at line {', '.join(str(n) for n in lines[:5])}")
         base_bodies = test_bodies(path, file_at(root, base, path)) or {}
         for name in sorted(head_bodies):
             if sorted(head_bodies[name]) == sorted(base_bodies.get(name, [])):
@@ -652,7 +836,18 @@ def unlisted_tests(root, base, head, changed_tests, tests, guards):
             else:
                 say(f"BLOCKED: oracle: changed test {name} is not in the plan ({path})")
                 blocked = True
-    return blocked
+    if blocked:
+        return 2
+    if unread:
+        say(f"UNVERIFIED: oracle: inconclusive (test names are not read in {'; '.join(unread)}: "
+            "a hunk there names no test of the spec)")
+        return 3
+    if outside:
+        say(f"UNVERIFIED: oracle: inconclusive (a change outside every test — a helper, fixture, setUp or "
+            f"module-level line — that names no test of the spec: {'; '.join(outside)}; it can change what an "
+            "existing test checks: name it in the plan or list the file in unchanged_guards)")
+        return 3
+    return 0
 
 
 def parse_args(argv):
@@ -663,7 +858,6 @@ def parse_args(argv):
     parser.add_argument("--head", default="HEAD", help="the commit under gate (default HEAD)")
     parser.add_argument("--compile-red", choices=("warn", "block"), default="warn",
                         help="what a test that does not compile against the base means (default warn)")
-    parser.add_argument("--no-rerun", action="store_true", help="skip the second run on the reverted tree")
     parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                         help="also pass this variable to setup and cmd (repeatable)")
     parser.add_argument("--allow-credential-env", action="store_true",
@@ -716,8 +910,9 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
         for path in uncovered:
             say(f"BLOCKED: oracle: test file not covered {path}")
         return 2
-    if unlisted_tests(root, base, head, changed_tests, tests, guards):
-        return 2
+    code = unlisted_tests(root, base, head, changed_tests, tests, guards)
+    if code:
+        return code
     for guard in guards:
         if "pinned_at" not in guard:
             continue
@@ -774,24 +969,23 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
                 print(f"  {name}: red (exit {code}) but the output lacks the planned red_signal\n{tail(out)}")
                 print(f"BLOCKED: oracle: red_reason_mismatch — {name} fails for a reason the plan did not state")
                 return 2
-            if name not in out:
+            if not named(name, out):
                 print(f"  {name}: red (exit {code}) but the runner output does not name this test\n{tail(out)}")
                 print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
                 return 3
-            if not args.no_rerun:
-                code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree", env)
-                if code2 is None or killed(code2):
-                    print(f"  {name}: the rerun on the reverted tree timed out or was killed\n{tail(out2)}")
-                    print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
-                    return 3
-                if code2 == 0:
-                    print(f"  {name}: red once, then passed on rerun")
-                    print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base once, then passed on rerun")
-                    return 2
-                if red_signal not in out2:
-                    print(f"  {name}: red twice, but the rerun lacks the red_signal\n{tail(out2)}")
-                    print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base for a different reason on rerun")
-                    return 2
+            code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree", env)
+            if code2 is None or killed(code2):
+                print(f"  {name}: the rerun on the reverted tree timed out or was killed\n{tail(out2)}")
+                print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
+                return 3
+            if code2 == 0:
+                print(f"  {name}: red once, then passed on rerun")
+                print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base once, then passed on rerun")
+                return 2
+            if red_signal not in out2:
+                print(f"  {name}: red twice, but the rerun lacks the red_signal\n{tail(out2)}")
+                print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base for a different reason on rerun")
+                return 2
             print(f"  {name}: red on reverted tree (exit {code}, red_signal found)")
 
         code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree", env)
@@ -808,7 +1002,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
             print(f"  {name}: not green on HEAD (exit {code3})\n{tail(out3)}")
             print(f"UNVERIFIED: oracle: inconclusive ({name} is not green on HEAD: exit {code3})")
             return 3
-        if name not in out3:
+        if not named(name, out3):
             print(f"  {name}: exit 0 on HEAD but the runner output does not name this test\n{tail(out3)}")
             print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
             return 3
@@ -824,7 +1018,352 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     return 0
 
 
+# ---- mutate: the mutation check of one AC ------------------------------------------------------
+
+class Refused(Exception):
+    """The mutation patch or the request is refused (exit 2)."""
+
+
+FORBIDDEN_HEADERS = ("new file mode", "deleted file mode", "old mode", "new mode", "rename from", "rename to",
+                     "copy from", "copy to", "similarity index", "dissimilarity index", "Binary files",
+                     "GIT binary patch")
+# A test command whose build tool may replay a cached result of the unmutated code, and the flag that stops it.
+BUILD_CACHE = [
+    (re.compile(r"(?:^|[\s;&|(/])(?:gradlew|gradle)(?:\.bat)?(?=\s|$|[;&|)])"),
+     re.compile(r"(?:^|\s)--(?:rerun-tasks|no-build-cache)(?=\s|$|[;&|)])"), "--rerun-tasks"),
+    (re.compile(r"(?:^|[\s;&|(/])(?:bazel|bazelisk)(?=\s|$|[;&|)])"),
+     re.compile(r"(?:^|\s)--nocache_test_results(?=\s|$|[;&|)])"), "--nocache_test_results"),
+]
+FAIL_WORD = re.compile(r"(?i)(?<![\w-])(?:fail(?:ed|s|ure)?|error(?:ed)?|not ok)(?![\w-])|[✕✗✘×●❌]|\[E\]")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+NUMBERED = re.compile(r"^\s*\d+\)\s")
+# A list heading: PHPUnit "There was 1 failure:", "2 tests triggered 2 warnings:", RSpec "Failures:", "Pending: (...)".
+LIST_HEADER = re.compile(r"(?i)^\s*(?:there (?:was|were) \d+ (?P<kind>.+?)|\d+ tests? triggered \d+ (?P<issue>.+?)"
+                         r"|(?P<rspec>failures|pending))\s*:(?:\s*\(.*\))?\s*$")
+FAILING_LIST = re.compile(r"(?i)^(?:phpunit )?(?:failures?|errors?)$")
+PASS_WORD = re.compile(r"(?i)(?<![\w-])pass(?:ed|es)?(?![\w-])|(?<![\w-])(?<!not )ok(?![\w-])|[✓✔]")
+
+
+def parse_patch(text):
+    """{path: [hunk]} of a unified diff. A hunk: {"start": old start line, "old": [...], "new": [...],
+    "removed": [old line numbers], "old_eof": bool, "new_eof": bool} (`*_eof`: that side ends without a newline).
+    Raises Refused on anything but in-place edits of text files."""
+    files, path, old_path, hunk, left_old, left_new, last = {}, None, None, None, 0, 0, None
+    started = False
+    for raw in text.split("\n"):
+        if hunk is not None and (left_old or left_new) and raw[:1] in (" ", "-", "+", ""):
+            kind, body = (raw[:1] or " "), raw[1:]
+            if kind in " -":
+                if not left_old:
+                    raise Refused(f"{path}: a hunk has more old lines than its heading counts")
+                if kind == "-":
+                    hunk["removed"].append(hunk["start"] + len(hunk["old"]))
+                hunk["old"].append(body)
+                left_old -= 1
+            if kind in " +":
+                if not left_new:
+                    raise Refused(f"{path}: a hunk has more new lines than its heading counts")
+                hunk["new"].append(body)
+                left_new -= 1
+            last = kind
+            continue
+        if raw.startswith("\\"):
+            if hunk is None or last is None:
+                raise Refused("a `\\ No newline` marker outside a hunk")
+            if last in " -":
+                hunk["old_eof"] = True
+            if last in " +":
+                hunk["new_eof"] = True
+            continue
+        if hunk is not None and (left_old or left_new):
+            raise Refused(f"{path}: a hunk ends before the line counts of its heading")
+        last = None
+        if raw.startswith(FORBIDDEN_HEADERS):
+            raise Refused(f"the patch creates, deletes, renames or changes the mode of a file, or is binary: {raw[:60]!r}")
+        if raw.startswith("--- "):
+            old_path, path, hunk, started = header_path(raw), None, None, True
+        elif raw.startswith("+++ ") and started and path is None:
+            path = header_path(raw)
+            if old_path is None or path is None:
+                raise Refused("the patch creates or deletes a file")
+            if path != old_path:
+                raise Refused(f"the patch renames {old_path} to {path}")
+            if path in files:
+                raise Refused(f"{path} appears twice in the patch")
+            files[path] = []
+        elif raw.startswith("@@"):
+            found = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
+            if not found or path is None:
+                raise Refused(f"a hunk heading outside a file or not readable: {raw[:60]!r}")
+            left_old = 1 if found.group(2) is None else int(found.group(2))
+            left_new = 1 if found.group(4) is None else int(found.group(4))
+            hunk = {"start": int(found.group(1)), "old": [], "new": [], "removed": [], "old_eof": False,
+                    "new_eof": False}
+            files[path].append(hunk)
+        elif not started or raw.startswith(("diff --git ", "index ")) or not raw.strip():
+            continue                                          # preamble, file headings, blank lines
+        else:
+            raise Refused(f"a line outside any hunk: {raw[:60]!r} (give plain `git diff` output)")
+    if hunk is not None and (left_old or left_new):
+        raise Refused(f"{path}: the last hunk ends before the line counts of its heading")
+    if not files or not any(files.values()):
+        raise Refused("the patch changes no file")
+    return files
+
+
+def task_files(root, base, head, production_paths):
+    """{path: set of HEAD line numbers the task added or changed} for the production files the task adds or modifies.
+    Returns (that map, {path: why it may not be mutated} for the other files the task touches)."""
+    allowed, other = {}, {}
+    raw = git("diff", "--name-status", "--no-renames", "-z", base, head, cwd=root).split("\0")
+    for i in range(0, len(raw) - 1, 2):
+        status, path = raw[i][0], raw[i + 1]
+        if status not in "AM":
+            continue
+        if path in production_paths:
+            allowed[path] = set()                         # production by the plan, whatever its extension
+        elif is_test(path):
+            other[path] = "a test file"
+        elif is_lock(path):
+            other[path] = "a lockfile"
+        elif is_neutral(path):
+            other[path] = "a doc or neutral file (list it in production_paths if it is production)"
+        else:
+            allowed[path] = set()
+    for path in allowed:
+        diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path, cwd=root)
+        for found in re.finditer(r"(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff):
+            start, count = int(found.group(1)), 1 if found.group(2) is None else int(found.group(2))
+            allowed[path].update(range(start, start + count))
+    return allowed, other
+
+
+def apply_patch(tree, files, allowed, other):
+    """Check every hunk against the task's lines and HEAD's text, then write the mutated files into `tree`."""
+    for path, hunks in files.items():
+        if path not in allowed:
+            raise Refused(f"{path}: {other.get(path, 'a file this task does not add or modify')} — "
+                          "a mutation changes production code the task added or changed")
+        target = os.path.join(tree, path)
+        if os.path.islink(target) or not os.path.isfile(target):
+            raise Refused(f"{path}: not a regular file on HEAD")
+        with open(target, "rb") as handle:
+            content = handle.read().decode("utf-8", "surrogateescape")
+        lines = content.split("\n")
+        final_nl = content.endswith("\n") or content == ""
+        if final_nl:
+            lines.pop()
+        end = 0
+        for hunk in sorted(hunks, key=lambda h: h["start"]):
+            start = hunk["start"]
+            where = f"{path}: the hunk at line {start}"
+            if not hunk["removed"]:
+                raise Refused(f"{where} removes no line; a mutation replaces a line the task added or changed")
+            stray = [n for n in hunk["removed"] if n not in allowed[path]]
+            if stray:
+                raise Refused(f"{where} changes line {stray[0]}, which the task did not add or change")
+            if hunk["old"] == hunk["new"] and hunk["old_eof"] == hunk["new_eof"]:
+                raise Refused(f"{where} changes nothing")
+            if start - 1 < end:
+                raise Refused(f"{where} overlaps the hunk before it")
+            stop = start - 1 + len(hunk["old"])
+            if lines[start - 1:stop] != hunk["old"]:
+                raise Refused(f"{where}: its old side is not HEAD's text at those line numbers")
+            if (hunk["old_eof"] or hunk["new_eof"]) and stop != len(lines):
+                raise Refused(f"{where}: a `No newline` marker on a hunk that does not end the file")
+            if stop == len(lines) and hunk["old_eof"] != (not final_nl):
+                raise Refused(f"{where}: its old side is not HEAD's text at the end of the file")
+            end = stop
+        for hunk in sorted(hunks, key=lambda h: -h["start"]):
+            start = hunk["start"]
+            if start - 1 + len(hunk["old"]) == len(lines):
+                final_nl = not hunk["new_eof"]
+            lines[start - 1:start - 1 + len(hunk["old"])] = hunk["new"]
+        text = "\n".join(lines) + ("\n" if final_nl and lines else "")
+        with open(target, "wb") as handle:
+            handle.write(text.encode("utf-8", "surrogateescape"))
+    changed = set(git("diff", "--name-only", "-z", cwd=tree).split("\0")) - {""}
+    if changed != set(files):
+        raise Refused(f"the patch leaves the tree unchanged or changes other files ({', '.join(sorted(changed)) or 'none'})")
+
+
+def cache_flag(cmd):
+    """The flag `cmd` lacks so that its build tool cannot replay a cached test result, or None."""
+    for tool, flag_rx, flag in BUILD_CACHE:
+        if tool.search(cmd) and not flag_rx.search(cmd):
+            return flag
+    return None
+
+
+def title_rx(name):
+    """The test's whole title on a line: see "By name" in the docstring."""
+    return re.compile(r"(?<![\w-])" + re.escape(name)
+                      + r"(?=$|[^\w\s.-]|\.(?!\w)|[ \t]+(?:[^\w\s]|(?i:fail|pass|error|ok\b|not ok|skip|with data set)))")
+
+
+def plain_lines(out):
+    return [ANSI.sub("", line) for line in out.splitlines()]
+
+
+def named(name, out):
+    title = title_rx(name)
+    return any(title.search(line) for line in plain_lines(out))
+
+
+def failure_line(name, out):
+    """The first line of `out` that names `name` as failed, or None; None also when a line names it as passed."""
+    title, found, kind = title_rx(name), None, None
+    for line in plain_lines(out):
+        header = LIST_HEADER.match(line)
+        if header:
+            kind = header.group("kind") or header.group("issue") or header.group("rspec")
+            continue
+        at = title.search(line)
+        if not at:
+            continue
+        rest = line[:at.start()] + " " + line[at.end():]
+        failed = FAIL_WORD.search(rest) or (NUMBERED.match(line) and (kind is None or FAILING_LIST.match(kind)))
+        if PASS_WORD.search(rest) and not FAIL_WORD.search(rest):
+            return None                                    # the test itself passed: never a kill
+        if failed and not PASS_WORD.search(rest) and found is None:
+            found = line.strip()
+    return found
+
+
+def parse_mutate_args(argv):
+    parser = argparse.ArgumentParser(prog="oracle.py mutate", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base", required=True, help="the base sha the task's diff is taken from")
+    parser.add_argument("--spec", required=True, help="path of ORACLE.json")
+    parser.add_argument("--ac", required=True, help="the AC whose tests must kill the mutant, e.g. AC-2")
+    parser.add_argument("--patch", required=True, help="the mutation, a unified diff against HEAD")
+    parser.add_argument("--head", default="HEAD", help="the commit under gate (default HEAD)")
+    parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                        help="also pass this variable to setup and cmd (repeatable)")
+    parser.add_argument("--allow-credential-env", action="store_true",
+                        help="allow a --pass-env name that looks like a credential (only after a `decision:` line)")
+    return parser.parse_args(argv)
+
+
+def mutate(args, timeout, setup, tests, production_paths, root, work, env):
+    ac = args.ac
+    mine = [t for t in tests if t.get("ac_ref") == ac]
+    if not mine:
+        raise Refused(f"ORACLE.json has no red->green test with ac_ref {ac}")
+    try:
+        patch = open(args.patch, encoding="utf-8", errors="surrogateescape").read()
+    except OSError as err:
+        raise Refused(f"cannot read the patch {args.patch}: {err.strerror}")
+    files = parse_patch(patch)
+    base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
+    head = git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=root).strip()
+    allowed, other = task_files(root, base, head, production_paths)
+    tree = os.path.join(work, "mutant")
+    git("worktree", "add", "--detach", tree, head, cwd=root)
+    apply_patch(tree, files, allowed, other)
+    say(f"oracle: mutation of {ac} applied to {', '.join(sorted(files))}")
+    if copy_local_files(main_root(root), tree):
+        raise Refused("worktree_copy_files refused")
+    if setup:
+        code, out = run(setup, tree, timeout, "setup on the mutated tree", env)
+        if code != 0:
+            why = "timeout" if code is None else f"exit {code}"
+            print(f"  setup on the mutated tree: {why}\n{tail(out)}")
+            print(f"mutation: {ac} inconclusive (setup failed: {why})")
+            return 3
+    unclear, broken = [], []
+    for test in mine:
+        name = test["name"]
+        code, out = run(test["cmd"], tree, timeout, f"{name}: run on the mutated tree", env)
+        if code is None or killed(code):
+            unclear.append(f"{name}: {'timeout' if code is None else f'killed, exit {code}'}")
+            print(f"  {name}: timed out or killed on the mutated tree\n{tail(out)}")
+            continue
+        line = failure_line(name, out) if code != 0 else None
+        if line:
+            print(f"  {name}: {line}")
+            print(f"mutation: {ac} killed by {name}")
+            return 0
+        if code != 0 and matches(COMPILE_RED, out):
+            broken.append(name)
+            print(f"  {name}: the mutated code does not build (exit {code})\n{tail(out)}")
+        elif ran_no_tests(out):
+            unclear.append(f"0 tests ran for {name}")
+            print(f"  {name}: the command ran no test (exit {code})\n{tail(out)}")
+        elif code != 0:
+            unclear.append(f"{name} exited {code} but no failure line names it")
+            print(f"  {name}: exit {code}, no output line names it as failed\n{tail(out)}")
+        else:
+            print(f"  {name}: still passes with the mutation")
+    if broken:
+        raise Refused(f"the mutation does not build ({', '.join(broken)}): pick another mutation")
+    cached = sorted({flag for flag in (cache_flag(t["cmd"]) for t in mine) if flag})
+    if cached:
+        print(f"mutation: {ac} inconclusive — build cache may replay the unmutated result; "
+              f"give the test command {' / '.join(cached)}")
+        return 3
+    if unclear:
+        print(f"mutation: {ac} inconclusive ({'; '.join(unclear)})")
+        return 3
+    print(f"mutation: {ac} survived")
+    return 1
+
+
+def main_mutate(argv):
+    try:
+        args = parse_mutate_args(argv)
+    except SystemExit as stop:  # argparse: 0 after --help, 2 on a usage error
+        return 0 if stop.code == 0 else 2
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+    if not AC_ID.fullmatch(args.ac):
+        print(f"refused: --ac {args.ac!r} is not an AC id such as AC-3")
+        return 2
+    try:
+        timeout, setup, tests, _guards, production_paths = load_spec(args.spec)
+        root = git("rev-parse", "--show-toplevel").strip()
+        env, passed = clean_env(args.pass_env, args.allow_credential_env)
+    except (SpecError, ValueError) as err:
+        print(f"refused: {err}")
+        return 2
+    except (subprocess.CalledProcessError, OSError):
+        print("refused: not inside a git repository")
+        return 2
+    say(f"oracle: env=clean passed={','.join(n if n in env else f'{n}(unset)' for n in passed) or 'none'}")
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, on_signal)
+    work = None
+    try:
+        sweep_stale(root)
+        work = tempfile.mkdtemp(prefix="aas-oracle.")
+        with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+        return mutate(args, timeout, setup, tests, production_paths, root, work, env)
+    except (Refused, SpecError) as err:
+        print(f"refused: {err}")
+        return 2
+    except subprocess.CalledProcessError as err:
+        detail = (err.stderr or b"").decode("utf-8", "replace").strip() or f"exit {err.returncode}"
+        print(f"refused: git failed: {' '.join(str(a) for a in err.cmd[:4])}…: {detail}")
+        return 2
+    except Interrupted as stop:
+        print(f"mutation: {args.ac} inconclusive (interrupted by signal {stop.signum})")
+        return 3
+    finally:
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, signal.SIG_IGN)
+        if work:
+            subprocess.run(["git", "worktree", "remove", "--force", os.path.join(work, "mutant")], cwd=root,
+                           capture_output=True)
+            shutil.rmtree(work, ignore_errors=True)
+            subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True)
+
+
 def main(argv):
+    if argv[:1] == ["mutate"]:
+        return main_mutate(argv[1:])
     try:
         args = parse_args(argv)
     except SystemExit as stop:  # argparse: 0 after --help, 2 on a usage error

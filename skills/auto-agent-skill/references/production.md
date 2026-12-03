@@ -19,11 +19,11 @@ The areas are used in three places: the plan declares `risk_areas` (station 1), 
 | `PRIV` | Personal-data fields; logs, analytics or crash reports that carry user data; third-party SDKs; data export or deletion |
 | `MONEY` | Payments, invoices, balances, quotas, reward points, purchase-receipt validation |
 | `ROLLOUT` | A user-visible behaviour change on a live product; a risky internal change users never see directly — a rewritten query on a hot path, a change to a cache, a retry policy, a queue or its consumers, rate limiting, load shedding or routing; the contract between released clients and the server; feature flags; remote config |
-| `DEP` | Adding or upgrading a dependency in a manifest or lockfile |
+| `DEP` | Adding or upgrading a dependency in a manifest (a version catalog such as `gradle/libs.versions.toml` included) or lockfile |
 | `INFRA` | Infrastructure as code (Terraform, CloudFormation, Pulumi, Helm charts, Kubernetes manifests); Dockerfiles and container images; deploy pipeline definitions; runtime configuration (environment defaults, resource limits, autoscaling, network policy, IAM roles and policies) |
 | `UI` | Screens, components, styles, interface assets. The rules are in `ui.md` |
 
-When you are unsure whether an area applies, it applies. Challengers audit the declaration under `PLAN-PROD`; the gate recomputes the areas from the real diff (`gate.md` step 2); reviewers catch a missed area with `PROD-UNDECLARED`.
+When you are unsure whether an area applies, it applies. Challengers audit the declaration under `PLAN-PROD`; the gate recomputes the areas from the real diff's paths and from its added lines — SQL or migration statements (`DATA`), route declarations (`API`), payment SDK calls (`MONEY`), SwiftUI, Compose or Flutter views (`UI`) — and blocks on any it finds that `risk_areas` does not declare (`gate.md` step 2); reviewers catch a missed area with `PROD-UNDECLARED`.
 
 Many `INFRA` and `DEP` files are also locked files (`gate.md` step 4). The lock tier applies on top of the area rules; an area never lowers a lock.
 
@@ -33,7 +33,7 @@ Each area has two parts: what you **must do**, and the **evidence** that goes in
 
 Evidence is `[ran]` only when it comes from a command run through `run_logged.py` whose output is saved in the evidence directory as `$EV/prod-<AREA>-<n>.log` (`<n>` counts from 1 per area: `prod-PERF-1.log`, `prod-PERF-2.log`). Anything else you say about an area is `[agent-reported]`.
 
-**Evidence is a run, never a sentence.** Each active area below requires a run when its condition holds:
+**Evidence is a run, never a sentence.** Each active area needs its run; the gate blocks without one (`gate.md` step 10). When an area's condition in the **When** column does not hold, the plan answers it `N/A — <why>` instead of declaring it; an area the gate finds in the diff is answered by its run or by `prod-<AREA>-unavailable.log`:
 
 | Area | The run that is required | When |
 |---|---|---|
@@ -47,10 +47,10 @@ Evidence is `[ran]` only when it comes from a command run through `run_logged.py
 | `DEP` | The stack's audit tool | Always |
 | `INFRA` | The read-only planner or renderer | Always |
 | `PRIV` | A test that each new personal-data field is covered by the account-deletion path and the data-export path | The diff adds a field that holds personal data |
-| `ROLLOUT` | The tests run with the flag off (the old behaviour, unchanged) and with it on | The change ships behind a flag. Without a flag mechanism there is no run: the rollback steps in the plan's `risk_areas` entry, which reviewers receive in the `PLAN` block, are the evidence, cited as `plan:risk_areas` |
+| `ROLLOUT` | The tests run with the flag off (the old behaviour, unchanged) and with it on; without a flag mechanism, the rollback rehearsal: the tests run on the revert of the change (`git revert --no-commit` in a temporary worktree) | Always |
 | `UI` | The captures and measurements of `ui.md`, checked by `gate.md` step 6 | — |
 
-A test that is already in `red_green_tests` counts: run it once more. Every evidence run is written `python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 --idle 1200 --clean-env --touch "$LOCK" -- <command> > "$EV/prod-<AREA>-<n>.log" 2>&1`: the receipt reads run_logged's own `exit=` and `env=` lines inside the log, and a log without them is `UNVERIFIED`.
+For `PERF`, `RELY` and `PRIV` the run is judged against the spec's `AC-NFR-<AREA>` target (`SKILL.md`, station 0). Each run is written with the run command of `gate.md` step 10, which says how the receipt reads it.
 
 The gate enforces this at step 10 (`gate.md`), and prose in the report never stands in for a missing file:
 
@@ -87,7 +87,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - Never load a whole data set into memory: stream or paginate. No blocking I/O on the main thread or the UI thread.
 - A cache has a lifetime, a way to refresh when the data changes, and protection against many requests recomputing the same key when it expires.
 - Clients: no endless re-rendering; virtualise long lists; images have predeclared sizes; track bundle size. Unity: no heap allocation in `Update`/`FixedUpdate`/`LateUpdate` (use the `NonAlloc` APIs with preallocated buffers, cache `WaitForSeconds`, use `StringBuilder` for the HUD, indexed `for` loops, no LINQ and no capturing lambdas; cache `Camera.main` and `GetComponent`; pool objects that spawn often).
-- Evidence: **measure before and after by one procedure.** Build the base in a temporary worktree (`tmp:` line); after one warm-up, run base and head alternately at least five times each; report the median and the spread (lowest to highest) of each, and the data size: the repo's benchmark data, or at least 100 000 rows or items when there is none. Prefer deterministic counters — queries, allocations, rows read — to wall time; evidence that is wall time only is marked `indicative`. Save it as `prod-PERF-<n>.log` and put the numbers in the report. A median more than 10% slower on a hot path, when the spec does not accept it, is a P1 finding. A measurement on this machine is not a load test: section 5 of the report names the production-like load test still to run as `load test: <what> — <where>` (§5), and `done_check.py` looks for that line in `$EV/pr-body.md`.
+- Evidence: **measure before and after by one procedure.** Build the base in a temporary worktree (`tmp:` line); after one warm-up, run base and head alternately at least five times each, each run over many operations, on the repo's benchmark data or at least 100 000 rows or items when there is none, and at the concurrency the path sees. Prefer deterministic counters — queries, allocations, rows read — to wall time. The command prints, for base and for head, `p50=`, `p95=` and `p99=` (a deterministic counter: `count=`), and `data_size=` or `concurrency=`; wall time alone adds a line `indicative`. A log without those numbers is `UNVERIFIED`, and an `indicative` one puts `PERF: indicative` on the receipt, which keeps the task off auto-merge (§4). Save it as `prod-PERF-<n>.log` and put the numbers in the report. A p50, p95 or p99 more than 10% slower on a hot path, beyond what `AC-NFR-PERF` accepts, is a P1 finding. A measurement on this machine is not a load test: section 5 of the report names the production-like load test still to run as `load test: <what> — <where>` (§5), and `done_check.py` looks for that line in `$EV/pr-body.md`.
 
 ### RELY — reliability
 
@@ -136,7 +136,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 ### ROLLOUT — reaching users
 
-- A risky behaviour change — user-visible, or internal on a hot path (a rewritten query, a cache, a retry policy, a queue, rate limiting, routing) — ships behind a **feature flag, default off**, when the repo has a flag mechanism. "Users cannot see it" does not make a change safe to ship without a switch. When it has none, the plan's `risk_areas` entry for `ROLLOUT` states the rollback steps, where the reviewers can read them, and the PR body repeats them. Either way the change is on the no-auto-merge list when there is no default-off flag (§4).
+- A risky behaviour change — user-visible, or internal on a hot path (a rewritten query, a cache, a retry policy, a queue, rate limiting, routing) — ships behind a **feature flag, default off**, when the repo has a flag mechanism. "Users cannot see it" does not make a change safe to ship without a switch. When it has none, the plan's `risk_areas` entry for `ROLLOUT` states the rollback steps, where the reviewers can read them, the PR body repeats them, and §2's revert run rehearses them. Either way the change is on the no-auto-merge list when there is no default-off flag (§4).
 - The change does not depend on deploy order: it works while old and new servers run together, when an old client meets a new server, and the reverse.
 - Never fold a migration, a code change and a flag flip into one step that cannot be rolled back.
 - A released mobile build cannot be recalled: the risky part must be switchable from the server, and the server must tolerate the old app.
@@ -166,7 +166,10 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 ## 3. Questions for reviewers
 
-Ask the questions of the areas on the receipt's `risk areas:` line: each ID belongs to the area its second word names (`PROD-DATA-LOSS` to `DATA`). `PROD-UNDECLARED` and `PROD-SECRET-EXPOSED` are asked on every task. These are **blocking items**: `yes` is a failure and must cite `file:line` in the diff (or `<file>:1` for an omission). A `no` also carries a citation, the line that shows the rule is met, and you check it the way `review.md` requires for every checklist answer. When a `prod-<AREA>-<n>.log` of the area is on the receipt, a `no` must cite a line of it, `evidence:prod-<AREA>-<n>.log:<line>`; `PROD-ROLLOUT` and `PROD-PRIV` may also cite `plan:risk_areas` (`review.md` §7); a reviewer who sees `prod-<AREA>-unavailable.log`, or no evidence at all for a required run, cannot answer `no` on the part that run would have shown.
+Ask the questions of the areas on the receipt's `risk areas:` line: each ID belongs to the area its second word names (`PROD-DATA-LOSS` to `DATA`; `PROD-SECRET-EXPOSED`: below). `PROD-UNDECLARED` and `PROD-SECRET-EXPOSED` are asked on every task. You check each answer the way `review.md` §7 requires for every checklist answer.
+
+<!-- rules:prod-items -->
+The `PROD-*` items are **blocking items**: `yes` means the defect is present and cites `file:line` in the diff (or `<file>:1` for an omission); `no` means the rule is met and cites the line that shows it. When a `prod-<AREA>-<n>.log` of the item's area is on the receipt, a `no` cites a line of it, `evidence:prod-<AREA>-<n>.log:<line>`. `PROD-SECRET-EXPOSED` belongs to `OBS`, `INFRA`, `PRIV` and `SEC`: when a log of any of them is on the receipt, its `no` cites a line of one of those logs. `PROD-ROLLOUT` and `PROD-PRIV` may also cite `plan:risk_areas`. With `prod-<AREA>-unavailable.log`, or no evidence at all for a required run, you cannot answer `no` on the part that run would have shown.
 
 | ID | Question | Severity |
 |---|---|---|
@@ -184,7 +187,8 @@ Ask the questions of the areas on the receipt's `risk areas:` line: each ID belo
 | `PROD-DEP` | Does a new dependency lack a pinned version, have an incompatible licence, appear unmaintained, have a known critical or high vulnerability, or come with no audit output at all? | P1 |
 | `PROD-INFRA` | Does the diff grant wildcard or public access that the task does not need; add a workload without resource limits or health checks; or come with no plan or diff output? | P1 |
 | `PROD-INFRA-DESTROY` | Does the diff destroy or replace a stateful resource (database, volume, bucket, queue)? | P0 |
-| `PROD-UNDECLARED` | Does the diff touch an area in §1 that `risk_areas` does not declare, or, under `prod: always`, answer an area `N/A` when the diff does touch it? | P1 |
+| `PROD-UNDECLARED` | Does the diff touch a risk area (data, API, performance, reliability, observability, security, personal data, money, rollout, dependencies, infrastructure, UI) that `risk_areas` does not declare, or, under `prod: always`, answer an area `N/A` when the diff does touch it? | P1 |
+<!-- /rules:prod-items -->
 
 `PROD-UNDECLARED` cannot be rebutted in adjudication (`review.md` §10).
 
@@ -199,6 +203,7 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 - `API` with a breaking change;
 - `INFRA`;
 - `ROLLOUT` without a default-off flag;
+- `PERF` measured only indicatively (`PERF: indicative` on the receipt, §2);
 - any change on a base that deploys continuously;
 - an irreversible big decision (a `decision:` line with `class: big` and `reversible: no`).
 
@@ -210,8 +215,9 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 
 **Other stops at the PR**, each defined where it arises and none of them ever auto-merged:
 
-- tier XS (`SKILL.md`, "The stations"): `Ready to merge — tier XS: a human clicks merge`;
-- tier S (`review.md` §1): `Ready to merge — tier S: a human clicks merge`;
+- tier XS and tier S (`SKILL.md`, the tier table);
+- an `OBS` or `ROLLOUT` task, whose post-merge watch is handed to a human (§5);
+- a review whose `PASS` rests on a Grok call retried at low effort after a timeout (`reviewers.md`);
 - evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication, with a stand-in seated or with one independent reviewer, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
 - a `UI` change whose required images no independent reviewer could view (`ui.md` §6): `NOT DONE` with `needs_human: view the proof images <files> — no independent reviewer could open them`;
 - a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`.
@@ -230,3 +236,5 @@ A single task cannot prove everything a large product needs. The work below belo
 - incident handling and on-call.
 
 An AC that **demands** one of these is `needs_human:` for that AC.
+
+**The watch after merge.** When `OBS` or `ROLLOUT` is active, hand the watch over with `needs_human: post-merge watch of <signals> for <duration>`: the signals are the changed path's error rate and alerts (`OBS`) and the rollout's health measures (`ROLLOUT`); the duration is the soak time the repo or its runbook states, else 24 hours. `done_check.py` requires this line whenever the receipt shows either area. It does not hold the report at `NOT DONE`, it is always a merge blocker, and the report lists it with its id in section 7.

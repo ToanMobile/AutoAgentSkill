@@ -3,7 +3,7 @@
 
 Usage:
   check_plan.py selfcheck <plan> --journal <journal> [--repo <dir>] [--base <rev>]
-  check_plan.py check <plan> --answer <file> --journal <journal> [--previous <plan-round json>]
+  check_plan.py check <plan> --answer <file> --run-dir <dir> --journal <journal> [--previous <plan-round json>]
                       [--repo <dir>] [--base <rev>] [--no-search-tool --callers <file>] [--stand-in]
   check_plan.py merge --selfcheck <file> --a <check out> [--b <check out> | --single <reason>]
                       [--previous <plan-round json>]
@@ -15,25 +15,37 @@ surround it. The journal is `<slug>.md`; from its path the script takes the
 repository root (`<root>/.aas/tasks/<slug>.md`) and the evidence directory
 (`<slug>.evidence/`). It reads these journal lines: `request:`, `steer:`,
 the newest `spec:`, `derived:`, `state:`, `narrowed:`, `plan_round:`,
-`plan_approved:`, `guard_pinned:`, `red_signal_amended:`. The `spec:` line
+`plan_approved:`, `guard_pinned:`, `red_seen:`, `red_signal_amended:`,
+`gate:`, `decision:`, `reviewer_down:`, `reviewer_up:`. The `spec:` line
 carries `kind=… priority=P<n> scope=<path>,<path> base=<branch>` before its
 first AC, `request_ref=<file> sha256=<hash>` anywhere on the line, then
-`AC-<n>: <text> | trace: "<verbatim sentence>"` per AC, then
+`AC-<n>: <text> | trace: "<verbatim sentence>"` per AC,
+`AC-NFR-<PERF|RELY|PRIV>: <number or policy "<name>"> | trace: "…"` (or
+`| derived: <source>`) per active area of those three, then
 `not covered: "<sentence>" — <why>` for each sentence of the request no AC
 traces, and `non-goals: …`. One `derived:` line per spec field (scope,
 priority, kind, base) reads `derived: <field> = <value> — from "<source sentence>"` or
 `derived: <field> = <value> — default`.
 
 selfcheck  plan.md section 4: every deterministic item, by name. It also
-           computes the tier by the rules of section 3 (the plan's `tier` may
-           be stricter, never lighter), whether the task is a small task, the
-           round-1 read budget and the contract hash (sha256 of the JSON block
-           without `dispositions` and `open_questions`). Prints one JSON object
-           (save it as $EV/plan-selfcheck-w<wave>-r<round>.json).
+           prints `tier: <XS|S|M|L> (predicted)` by the rules of section 3
+           (the plan's `tier` must equal it; a predicted XS may be planned as
+           M), the challengers needed, the round-1 read budget and the
+           contract hash (sha256 of the JSON block without `dispositions` and
+           `open_questions`). A json block that does not parse is named by
+           line and column of the plan file. Challenger citations of a
+           `not covered:` sentence are read from the plan-check-*.json files
+           in $EV. Prints one JSON object (save it as
+           $EV/plan-selfcheck-w<wave>-r<round>.json).
            --repo defaults to the root above the journal; --base defaults to
            origin/<spec base>, else <spec base>.
-check      one challenger answer (plan.md section 5), fail closed. The answer
-           file is named plan-w<wave>-r<round>-<agent>[-retry].out; a `-retry`
+check      one challenger answer (plan.md section 5), fail closed (exit 2 on
+           a repo-root scope without tier L and its decision line). The answer
+           file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
+           claude, grok, antigravity or agy) and is byte for byte the out.log of
+           --run-dir, a finished run_logged.py run whose cmdline calls that
+           agent's CLI through `preflight.py wrap … --` (else exit 2); a run
+           that exited non-zero is TRANSPORT. A `-retry`
            answer is the re-asked one (final). Verdicts: CONVERGED, REVISE,
            NEEDS_DECISION (the effective verdict: a CONVERGED with a failed
            item, a P0/P1 issue or an upheld P0/P1 counts as REVISE), MALFORMED
@@ -51,12 +63,16 @@ merge      plan.md sections 6 and 7 on one or two check outputs and the
            closes earlier ones, applies the five convergence conditions,
            detects the deadlock type, computes the next round's read budget,
            and prints the JSON object to save as $EV/plan-round-w<k>-r<n>.json,
+           refusing a seat whose run no longer holds its answer,
            whose `plan_round_line` is the journal line to write verbatim.
-           --single <reason> when only one challenger sat (`small task` is
-           accepted only when the selfcheck says small_task).
+           Round 1 is refused when its selfcheck fails any item but
+           `not-covered`. --single <reason> when only one challenger sat:
+           the policy reason (`not in providers`, `file access not
+           confined …`) of a `reviewer_down:` line in force in the journal
+           beside the plan.
 oracle-spec
            prints ORACLE.json for gate step 8 from the approved plan: one entry
-           per red->green test (name, test_path, cmd, red_signal; the
+           per red->green test (name, ac_ref, test_path, cmd, red_signal; the
            red_signal replaced only by one `red_signal_amended:` line written
            after the approval whose old value is the plan's), unchanged_guards
            with `pinned_at` from the newest `guard_pinned:` line of each guard
@@ -68,7 +84,12 @@ oracle-spec
            the approval), when no plan-round JSON with result
            CONVERGED (tier XS or S: a PASS selfcheck) holds the plan's
            contract hash with its plan_round line in the journal, on a second
-           amendment for one test, or a guard test with no pin.
+           amendment for one test or one written after the wave's first
+           `gate:` line, on a red->green test without a `red_seen: <test>
+           <sha> exit <non-zero>` line since the approval or whose
+           $EV/red-<test>.log (characters outside A-Za-z0-9._- as `_`) is
+           empty, lacks the red_signal in force or the amendment's observed
+           line, and on a guard test with no pin.
            Nothing is printed on stdout when it refuses.
 
 Exit codes:
@@ -84,6 +105,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -112,6 +134,20 @@ TIERS = ("XS", "S", "M", "L")
 AREAS = ("DATA", "API", "PERF", "RELY", "OBS", "SEC", "PRIV", "MONEY", "ROLLOUT", "DEP", "INFRA", "UI")
 MAY_PROMOTE = {"DATA", "API", "ROLLOUT"}   # promoted only as the plan declares: real data, breaking, no flag-off
 EDGES = ("empty", "bounds", "long-input", "symlink", "concurrency", "mid-failure")
+# plan.md section 2, the edge table: an edge is required by the plan's kind (not on tier XS) or by an active area.
+EDGE_NEEDS = {"empty": ({"behaviour"}, {"DATA", "API", "SEC", "PRIV", "UI"}),
+              "bounds": ({"behaviour"}, {"DATA", "API", "PERF", "MONEY"}),
+              "long-input": (set(), {"API", "SEC", "DATA", "OBS", "UI"}),
+              "symlink": (set(), {"SEC"}),
+              "concurrency": (set(), {"DATA", "RELY", "PERF", "MONEY"}),
+              "mid-failure": (set(), {"DATA", "RELY", "MONEY", "PRIV", "ROLLOUT", "INFRA"})}
+NFR_AREAS = ("PERF", "RELY", "PRIV")       # each active one needs an `AC-NFR-<AREA>:` target on the spec line
+NA = re.compile(r"^\s*N/A\s*(?:—|--|-)\s*(\S.*)$", re.S)
+OBLIGATION = re.compile(r"(?i)\b(add|fix|must|should|shall|when|if|ensure)\b")
+OUT_OF_SCOPE = re.compile(r'^out of scope per\s+"(.+)"', re.S)
+POLICY_DOWN = ("not in providers", "file access not confined")   # reviewers.md: a seat empty by policy
+ROOT_SCOPE = re.compile(r"^[./*]*$")
+RED_SEEN = re.compile(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", re.S)
 CHECK_IDS = ["PLAN-SPEC", "PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK", "PLAN-FEASIBILITY",
              "PLAN-COMPLETENESS", "PLAN-PROD"]
 SPEC_FIELDS = ("priority", "kind", "scope", "base")
@@ -123,7 +159,7 @@ GUARD_CONDITION = "no behaviour change"
 VAGUE_CONDITIONS = {"fails", "fail", "passes", "pass", "red", "green", "works", "it works", "it fails", "broken",
                     "fixed", "ok", "error", "test fails", "test passes"}
 SEARCH_WORDS = re.compile(r"(?i)\b(git grep|grep|rg|ripgrep|ag|ack|searched|search|find)\b")
-AFFECTS = re.compile(r"\bAC-\d+\b|(?i:\boracle\b|\bred_signal\b)")
+AFFECTS = re.compile(r"\bAC-(?:\d+|NFR-[A-Z]+)\b|(?i:\boracle\b|\bred_signal\b)")
 ANSWER_NAME = re.compile(r"^plan-w(\d+)-r(\d+)-([A-Za-z0-9_.]+?)(-retry)?\.out$")
 QUESTION = re.compile(r"^\s*(Q\d+):\s*(.+?)\s*((?:\|\s*\(\d+\)\s*[^|]+)+)$", re.S)
 ORDER = {"P0": 0, "P1": 1, "P2": 2}
@@ -158,13 +194,14 @@ def norm(text):
 def load_plan(path):
     raw = read_bytes(path, "the plan")
     text = raw.decode("utf-8", "replace")
-    blocks = re.findall(r"^```json[ \t]*\r?\n(.*?)^```[ \t]*$", text, re.M | re.S)
+    blocks = list(re.finditer(r"^```json[ \t]*\r?\n(.*?)^```[ \t]*$", text, re.M | re.S))
     if len(blocks) != 1:
         raise BadInput(f"the plan {path} must hold exactly one fenced ```json block (found {len(blocks)})")
     try:
-        plan = json.loads(blocks[0])
-    except ValueError as err:
-        raise BadInput(f"the plan's json block does not parse: {err}")
+        plan = json.loads(blocks[0].group(1))
+    except json.JSONDecodeError as err:  # name the place in the plan file, not in the block
+        line = text.count("\n", 0, blocks[0].start(1)) + err.lineno
+        raise BadInput(f"the plan's json block does not parse at {path} line {line} column {err.colno}: {err.msg}")
     if not isinstance(plan, dict):
         raise BadInput("the plan's json block must be one JSON object")
     return plan, raw
@@ -186,7 +223,7 @@ def load_json(path, what):
 
 
 JOURNAL_PREFIXES = ("request", "spec", "plan_approved", "plan_round", "guard_pinned", "red_signal_amended", "derived",
-                    "state", "steer", "narrowed")
+                    "state", "steer", "narrowed", "red_seen", "gate", "decision", "reviewer_down", "reviewer_up")
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
 ENTRY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?(" + "|".join(JOURNAL_PREFIXES) + r"):\s?(.*)$")
 
@@ -238,7 +275,7 @@ def replans(state_text):
 
 # ---------------------------------------------------------------- the spec line
 
-MARKER = re.compile(r"(?:^|(?<=[\s|;]))(AC-(\d+):|not covered:|non-goals:)")
+MARKER = re.compile(r"(?:^|(?<=[\s|;]))(AC-(\d+):|AC-NFR-([A-Z]+):|not covered:|non-goals:)")
 
 
 REQUEST_REF = re.compile(r"[|;]?\s*request_ref=([^\s|;,]+)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
@@ -250,12 +287,14 @@ def parse_spec(text):
     text = REQUEST_REF.sub(" ", text)
     marks = list(MARKER.finditer(text))
     head = text[:marks[0].start()] if marks else text
-    spec = {"raw": raw, "acs": [], "not_covered": [], "non_goals": None, "errors": []}
+    spec = {"raw": raw, "acs": [], "nfr": [], "not_covered": [], "non_goals": None, "errors": []}
     for key in SPEC_FIELDS:
         tail = r"([^\s|;]+(?:\s*,\s*[^\s|;]+)*)" if key == "scope" else r"([^\s|;]+)"
         found = re.search(r"\b" + key + r"\s*[=:]\s*" + tail, head)
         spec[key] = found.group(1).strip("`,") if found else None
-    spec["scope_paths"] = [p.strip().rstrip("/") for p in (spec["scope"] or "").split(",") if p.strip()]
+    raw_scope = [p.strip() for p in (spec["scope"] or "").split(",") if p.strip()]
+    spec["root_scope"] = [p for p in raw_scope if ROOT_SCOPE.match(p)]
+    spec["scope_paths"] = [p.rstrip("/") for p in raw_scope]
     spec["request_refs"] = [(name, digest) for name, digest in refs if digest]
     for name, digest in refs:
         if not digest:
@@ -266,14 +305,18 @@ def parse_spec(text):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         seg = text[mark.end():end].strip().rstrip("|;,").strip()
         if mark.group(1).startswith("AC-"):
-            ac = {"id": f"AC-{int(mark.group(2))}", "text": seg, "trace": None}
-            tr = re.search(r"\|\s*trace:\s*(.*)$", seg, re.S)
+            nfr = mark.group(3)
+            ac = {"id": f"AC-NFR-{nfr}" if nfr else f"AC-{int(mark.group(2))}", "text": seg, "trace": None,
+                  "derived": None}
+            tr = re.search(r"\|\s*(trace|derived):\s*(.*)$", seg, re.S)
             if tr:
                 ac["text"] = seg[:tr.start()].strip()
-                value = tr.group(1).strip().rstrip("|;,").strip()
-                if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                value = tr.group(2).strip().rstrip("|;,").strip()
+                if tr.group(1) == "derived":
+                    ac["derived"] = value if nfr and value else None
+                elif len(value) >= 2 and value[0] == '"' and value[-1] == '"':
                     ac["trace"] = value[1:-1]
-            spec["acs"].append(ac)
+            (spec["nfr"] if nfr else spec["acs"]).append(dict(ac, area=nfr) if nfr else ac)
         elif mark.group(1) == "not covered:":
             nc = re.match(r'^"(.*)"\s*(?:—|--|-)\s*(.+)$', seg, re.S)
             spec["not_covered"].append({"sentence": nc.group(1), "why": nc.group(2).strip()} if nc
@@ -374,8 +417,9 @@ def path_areas(path):
 
 
 def clean_path(p):
+    """Relative, normalised (no `./`, `//`, trailing `/` or `..`), as locked_files.py and the gate require."""
     return isinstance(p, str) and p.strip() == p and p != "" and not p.startswith("/") and "\\" not in p \
-        and ".." not in p.split("/")
+        and ".." not in p.split("/") and p == posixpath.normpath(p)
 
 
 # ---------------------------------------------------------------- selfcheck
@@ -401,11 +445,18 @@ def nonempty(value):
 
 
 def is_guard(test):
-    return norm(test.get("red_condition", "")).lower().rstrip(".") == GUARD_CONDITION
+    """A guard entry whose file the task adds or changes (an `existing_unchanged` test is in neither list)."""
+    return norm(test.get("red_condition", "")).lower().rstrip(".") == GUARD_CONDITION \
+        and test.get("existing_unchanged") is not True
 
 
 def is_red_green(test):
     return not test.get("existing_unchanged") and not test.get("visual") and not is_guard(test)
+
+
+def na_reason_ok(text):
+    found = NA.match(text) if isinstance(text, str) else None
+    return bool(found) and len(re.findall(r"\w+", found.group(1))) >= 3
 
 
 def parse_questions(plan):
@@ -437,7 +488,9 @@ def risk_entries(plan):
         if area not in AREAS:
             errors.append(f"risk_areas entry {entry!r:.60}: `area` must be one of {', '.join(AREAS)}")
             continue
-        if isinstance(entry.get("how"), str) and re.match(r"^\s*N/A\s*(?:—|--|-)\s*\S", entry["how"]):
+        if isinstance(entry.get("how"), str) and NA.match(entry["how"]):
+            if not na_reason_ok(entry["how"]):
+                errors.append(f"risk_areas {area}: `N/A — <why>` needs a reason of at least three words")
             na.add(area)
             continue
         if not (nonempty(entry.get("how")) and nonempty(entry.get("check"))):
@@ -458,10 +511,11 @@ def risk_entries(plan):
 def compute_tier(plan, spec, repo, files, adds_only, active, promoted):
     """The tier by plan.md section 3 from the plan's own prediction, with the reasons; and the facts used."""
     priority = spec.get("priority")
-    test_files = [p for p in files if _IS_TEST(p) and p not in set(as_list(plan.get("production_paths")))]
+    production = set(p for p in as_list(plan.get("production_paths")) if isinstance(p, str))
+    test_files = [p for p in files if _IS_TEST(p) and p not in production]
     facts = {"high_risk": [], "locked": [], "unsafe_docs": [], "production_files": []}
     for p in files:
-        existing_test = repo.exists(p) and _IS_TEST(p)
+        existing_test = repo.exists(p) and p in test_files     # production_paths override the test heuristics
         marker = repo.exists(p) and LF.ALLOW_MARK in repo.show(p)
         hard = locked_pattern(p) or marker
         if hard or (existing_test and p not in adds_only) or risk_word(p):
@@ -481,16 +535,37 @@ def compute_tier(plan, spec, repo, files, adds_only, active, promoted):
         reasons.append("high-risk file: " + ", ".join(facts["high_risk"]))
     if promoted:
         reasons.append("promoted area: " + ", ".join(sorted(promoted)))
+    if spec.get("root_scope"):
+        reasons.append("scope is the repo root: " + ", ".join(spec["root_scope"]))
     if reasons:
         return "L", reasons, facts
     if files and not facts["unsafe_docs"]:
         return "S", ["every file is a safe doc"], facts
-    soft_ok = all(p in adds_only and _IS_TEST(p) and not locked_pattern(p) for p in facts["locked"])
+    soft_ok = all(p in adds_only and p in test_files and not locked_pattern(p) for p in facts["locked"])
     if (priority in ("P2", "P3") and plan.get("kind") in ("behaviour", "refactor") and not active and soft_ok
             and len(facts["production_files"]) <= 2):
         return "XS", ["P2/P3, behaviour or refactor, at most 2 production files, no active area, no locked file "
                       "but an existing test that only gains lines (the receipt decides on the real diff)"], facts
     return "M", ["not L, not S, not XS"], facts
+
+
+def plan_tier(plan, spec, repo):
+    """The predicted tier of plan.md section 3, for a caller that has not run the whole self-check."""
+    files = [e.get("path") for e in obj_list(plan.get("files_to_change")) if clean_path(e.get("path"))]
+    adds_only = {e.get("path") for e in obj_list(plan.get("files_to_change")) if e.get("adds_tests_only") is True}
+    active, _, promoted, _ = risk_entries(plan)
+    return compute_tier(plan, spec, repo, files, adds_only, active, promoted)[0]
+
+
+def root_scope_problem(spec, tier, entries):
+    """plan.md section 1: a root scope needs tier L and a `decision:` line naming `scope=<value>`."""
+    for value in spec.get("root_scope") or []:
+        named = any(re.search(r"\bscope\s*=\s*" + re.escape(value) + r"(?![\w/.*-])", e[2])
+                    for e in entries if e[1] == "decision")
+        if tier != "L" or not named:
+            return (f"scope {value!r} is the repo root: allowed only on tier L with a decision: line naming "
+                    f"`scope={value}` (tier {tier}, decision line {'found' if named else 'missing'})")
+    return None
 
 
 def safe_doc(path, repo):
@@ -502,7 +577,26 @@ def safe_doc(path, repo):
     return not any(not is_doc(hit) for hit in repo.mentions(name) if hit != path)
 
 
-def selfcheck(plan, raw, spec, entries, repo, ref_texts):
+def challenger_citations(ev):
+    """The PLAN-SPEC evidence and PLAN-SPEC issues of every well-formed challenger answer in $EV whose
+    answer file still has the sha256 its check recorded; normalised, lower case."""
+    texts = []
+    for path in sorted(glob.glob(os.path.join(ev, "plan-check-w*-r*-*.json"))):
+        try:
+            out = load_json(path, "a check output")
+            answer = read_bytes(str(out.get("answer_file")), "the answer")
+        except BadInput:
+            continue
+        if out.get("tool") != "check_plan.py check" or out.get("verdict") in ("MALFORMED", "TRANSPORT") \
+                or sha256(answer) != out.get("answer_sha256") or out.get("stand_in") or not run_bound(out):
+            continue
+        texts.append(str((out.get("plan_spec") or {}).get("evidence", "")))
+        texts += [str(i.get("description", "")) for i in out.get("issues", []) + out.get("dropped", [])
+                  if isinstance(i, dict) and i.get("category") == "PLAN-SPEC"]
+    return [norm(t).lower() for t in texts]
+
+
+def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
     c = Checks()
     request = newest(entries, "request")
     request_text = request[2] if request else ""
@@ -576,6 +670,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
     for err in area_errors:
         c.fail("risk-areas", err)
     tier, tier_reasons, facts = compute_tier(plan, spec, repo, files, adds_only, active, promoted)
+    effective = "M" if tier == "XS" and plan.get("tier") == "M" else tier  # plan.md section 3: XS planned as M
     docs_s = kind == "docs" and tier == "S"
     acs = [a["id"] for a in spec["acs"]]
     names = {t.get("name") for t in tests if nonempty(t.get("name"))}
@@ -637,6 +732,8 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
             c.fail("oracle-ready", f"test {label!r}: a guard, existing_unchanged or visual entry has no red_signal")
         if t.get("existing_unchanged") and isinstance(t.get("test_path"), str) and not repo.exists(t["test_path"]):
             c.fail("oracle-ready", f"test {label!r}: existing_unchanged but {t['test_path']} is not on the base")
+        if t.get("existing_unchanged") and t.get("test_path") in files:
+            c.fail("test-files", f"test {label!r}: existing_unchanged, but {t.get('test_path')} is in files_to_change")
     # 10. invariants cover the plan, 16. the edge list
     invariants = obj_list(plan.get("invariants_and_edge_cases"))
     covered = {}
@@ -645,9 +742,11 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
         test = inv.get("test")
         if not nonempty(inv.get("invariant")):
             c.fail("invariants", f"invariant {refs}: `invariant` is empty")
-        na_test = isinstance(test, str) and re.match(r"^N/A\s*(?:—|--|-)\s*\S", test)
+        na_test = isinstance(test, str) and NA.match(test)
         if na_test and not all(isinstance(r, str) and r.startswith("edge:") for r in refs):
             c.fail("invariants", f"invariant {refs}: only an edge may be `N/A — <why>`; an AC or area names a test")
+        elif na_test and not na_reason_ok(test):
+            c.fail("invariants", f"invariant {refs}: `N/A — <why>` needs a reason of at least three words")
         elif not na_test and test not in names:
             c.fail("invariants", f"invariant {refs}: test {test!r} is not a name in red_green_tests")
         for r in refs:
@@ -661,8 +760,11 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
                 c.fail("invariants", f"risk area {area} has no invariants_and_edge_cases entry")
     if code_task:
         for edge in EDGES:
-            if f"edge:{edge}" not in covered:
-                c.fail("edges", f"edge:{edge} has no invariants_and_edge_cases entry (a test, or `N/A — <why>`)")
+            kinds, areas = EDGE_NEEDS[edge]
+            why = ([f"kind {kind}"] if kind in kinds and effective != "XS" else []) + sorted(active & areas)
+            if why and f"edge:{edge}" not in covered:
+                c.fail("edges", f"edge:{edge} is required by {', '.join(why)} (plan.md section 2): add an "
+                       "invariants_and_edge_cases entry with a test, or `N/A — <why>`")
     for r in covered:
         if isinstance(r, str) and r.startswith("edge:") and r[5:] not in EDGES:
             c.fail("edges", f"{r} is not an edge of the list: {', '.join(EDGES)}")
@@ -681,7 +783,8 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
                    "unchanged_guards")
     for t in tests:
         if is_guard(t) and t.get("test_path") not in guard_paths:
-            c.fail("test-files", f"guard test {t.get('name')!r}: its file {t.get('test_path')} is not in unchanged_guards")
+            c.fail("test-files", f"guard test {t.get('name')!r}: its file {t.get('test_path')} is not in unchanged_guards "
+                   "(an existing test the task does not touch is `\"existing_unchanged\": true` instead)")
         if (is_red_green(t) or is_guard(t)) and t.get("test_path") not in files:
             c.fail("test-files", f"test {t.get('name')!r}: test_path {t.get('test_path')} is not in files_to_change")
     for p in production:
@@ -697,11 +800,13 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
     if tier == "L" or plan.get("tier") == "L":
         if not good_alt:
             c.fail("alternatives", "a tier L plan needs at least one alternatives_rejected entry")
-    # 13. tier by rule
+    # 13. tier by rule: the plan's tier is the predicted one; only XS may be planned as M (its line count is unknown)
     declared = plan.get("tier")
-    allowed = {"L": {"L"}, "M": {"M", "L"}, "S": {"S", "M", "L"}, "XS": {"XS", "M", "L"}}[tier]
-    if declared in TIERS and declared not in allowed:
-        c.fail("tier", f"tier {declared} is lighter than the rules give: {tier} ({'; '.join(tier_reasons)})")
+    if declared in TIERS and declared != tier and not (tier == "XS" and declared == "M"):
+        c.fail("tier", f"tier {declared} is not the predicted tier {tier} ({'; '.join(tier_reasons)})")
+    problem = root_scope_problem(spec, tier, entries)
+    if problem:
+        c.fail("scope", problem)
     # 14. traces (I8)
     if spec["errors"]:
         for err in spec["errors"]:
@@ -721,13 +826,49 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
         elif len(norm(trace)) < 12 and not any(norm(trace).rstrip(".!?。！？ ") == norm(s).rstrip(".!?。！？ ")
                                                for src in sources for s in sentences(src)):
             c.fail("traces", f"{ac['id']}: the trace is a fragment shorter than 12 characters and not a whole sentence")
+    # the non-functional targets: one AC-NFR-<AREA> per active PERF, RELY or PRIV area, none for another area
+    nfr_seen = {}
+    for nfr in spec["nfr"]:
+        area = nfr["area"]
+        if area not in NFR_AREAS or area not in active:
+            c.fail("traces", f"{nfr['id']}: only an active {', '.join(NFR_AREAS)} area has an AC-NFR target")
+        if area in nfr_seen:
+            c.fail("traces", f"{nfr['id']} is written twice on the spec: line")
+        nfr_seen[area] = nfr
+        if not (re.search(r"\d", nfr["text"]) or re.search(r'(?i)\bpolicy\s+["`][^"`]+["`]', nfr["text"])):
+            c.fail("traces", f"{nfr['id']}: the target needs a number or a named policy (`policy \"<name>\"`)")
+        if nfr["trace"] is None and not nonempty(nfr["derived"]):
+            c.fail("traces", f"{nfr['id']}: no `| trace: \"<verbatim sentence>\"` and no `| derived: <source>`")
+        elif nfr["trace"] is not None and not any(norm(nfr["trace"]) in norm(s) for s in sources):
+            c.fail("traces", f"{nfr['id']}: the trace is not verbatim in request:, a steer: line or REQUEST_REF")
+    for area in NFR_AREAS:
+        if area in active and area not in nfr_seen:
+            c.fail("traces", f"risk area {area} is active: the spec: line needs `AC-NFR-{area}: <number or named "
+                   "policy> | trace: \"…\"` (or `| derived: <source>`)")
+    citations = None
     for nc in spec["not_covered"]:
         if nc["sentence"] is None:
             c.fail("traces", f"not covered entry is not `\"<sentence>\" — <why>`: {nc.get('raw', '')[:80]!r}")
-        elif not any(norm(nc["sentence"]) in norm(s) for s in sources):
+            continue
+        if not any(norm(nc["sentence"]) in norm(s) for s in sources):
             c.fail("traces", f"not covered sentence is not verbatim in the request: {nc['sentence'][:80]!r}")
-    claimed = [a["trace"] for a in spec["acs"] if a["trace"]] + [n["sentence"] for n in spec["not_covered"]
-                                                                  if n["sentence"]]
+            continue
+        if not OBLIGATION.search(nc["sentence"]):
+            continue
+        per = OUT_OF_SCOPE.match(nc["why"])
+        if per and not overlaps(per.group(1), nc["sentence"]) and any(
+                norm(per.group(1)) in norm(s) for s in [request_text] + steer_texts):
+            continue
+        if citations is None:
+            citations = challenger_citations(ev)
+        key = norm(nc["sentence"]).rstrip(".!?。！？ ").lower()
+        disposed = any(key in norm(d).lower() for d in as_list(plan.get("dispositions")) if isinstance(d, str))
+        if not (disposed and any(key in text for text in citations)):
+            c.fail("not-covered", f"not covered sentence asks for something ({OBLIGATION.search(nc['sentence']).group(1)!r}):"
+                   f" its reason must start `out of scope per \"<another request or steer sentence>\"`, or a "
+                   f"challenger's PLAN-SPEC item must quote it and `dispositions` record it: {nc['sentence'][:80]!r}")
+    claimed = [a["trace"] for a in spec["acs"] + spec["nfr"] if a["trace"]] + [n["sentence"] for n in
+                                                                                spec["not_covered"] if n["sentence"]]
     for sentence in sentences(request_text):
         if not any(overlaps(sentence, cl) for cl in claimed):
             c.fail("traces", f"request sentence neither traced by an AC nor listed as not covered: {sentence[:80]!r}")
@@ -753,7 +894,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts):
             c.fail("derived", f"the newest derived: {field} = {dvalue} differs from the spec's {value}")
         if source is not None and not any(norm(source) in norm(s) for s in sources):
             c.fail("derived", f"derived: {field}: the source sentence is not verbatim in the request: {source[:80]!r}")
-    return c, tier, tier_reasons, facts, active, questions
+    return c, tier, effective, tier_reasons, facts, active, questions
 
 
 def same_value(field, a, b, spec):
@@ -798,15 +939,11 @@ def cmd_selfcheck(args):
     root, ev = paths_from_journal(args.journal, args.repo)
     repo = open_repo(args, spec, root)
     ref_texts, ref_errors = ref_texts_for(spec, root, ev)
-    c, tier, tier_reasons, facts, active, questions = selfcheck(plan, raw, spec, entries, repo, ref_texts)
+    c, tier, effective, tier_reasons, facts, active, questions = selfcheck(plan, raw, spec, entries, repo, ref_texts,
+                                                                          ev)
     for err in ref_errors:
         c.fail("traces", err)
     files = [e.get("path") for e in obj_list(plan.get("files_to_change"))]
-    declared = plan.get("tier") if plan.get("tier") in TIERS else tier
-    effective = max(declared, tier, key=lambda t: {"XS": 0, "S": 0, "M": 1, "L": 2}[t])
-    small = (spec.get("priority") in ("P2", "P3") and effective != "L" and len(spec["acs"]) <= 2
-             and len(spec["scope_paths"]) <= 2 and len(files) <= 2 and not facts["locked"]
-             and not facts["high_risk"] and not questions and not active)
     out = {
         "tool": "check_plan.py selfcheck",
         "plan_file": os.path.abspath(args.plan),
@@ -815,15 +952,15 @@ def cmd_selfcheck(args):
         "base": repo.sha,
         "result": "FAIL" if c.failed else "PASS",
         "failed_checks": c.failed,
-        "declared_tier": plan.get("tier"),
-        "computed_tier": tier,
+        "tier": f"{tier} (predicted)",
         "tier_reasons": tier_reasons,
+        "declared_tier": plan.get("tier"),
         "high_risk_files": facts["high_risk"],
         "locked_files": facts["locked"],
-        "small_task": bool(small),
-        "challengers_needed": 0 if effective in ("XS", "S") else (1 if small else 2),
+        "challengers_needed": 0 if effective in ("XS", "S") else 2,
         "read_budget_round1": read_budget(effective, len(files)),
         "files": len(files),
+        "files_to_change": [p for p in files if isinstance(p, str)],
         "acs": [a["id"] for a in spec["acs"]],
         "active_areas": sorted(active),
         "open_questions": sorted(questions),
@@ -885,6 +1022,51 @@ def location_kind(loc, plan, spec, repo, files):
     return f"{path} is neither on the base nor in the plan"
 
 
+AGENT_CLI = {"claude": ("claude", "claude"), "grok": ("grok", "grok"), "antigravity": ("agy", "antigravity"),
+             "agy": ("agy", "antigravity")}      # the agent in the answer's file name: (its CLI, its provider)
+
+
+def bind_run(run_dir, data, agent):
+    """The answer is the untouched out.log of a finished run_logged.py run of that agent's CLI, called through
+    `preflight.py wrap`. Returns (command line, exit code); bad input otherwise (exit 2)."""
+    paths = {n: os.path.join(run_dir, n) for n in ("out.log", "exit", "cmdline")}
+    if read_bytes(paths["out.log"], "the run's out.log") != data:
+        raise BadInput(f"--answer is not byte for byte the out.log of {run_dir}: copy the answer untouched")
+    code = read_text(paths["exit"], "the run's exit code").strip()
+    if not re.fullmatch(r"-?\d+", code):
+        raise BadInput(f"{run_dir} has no exit code yet: wait for the run to finish")
+    cmdline = [re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), line)
+               for line in read_text(paths["cmdline"], "the run's command line").split("\n") if line]
+    wrap = next((i for i, a in enumerate(cmdline[:-1]) if os.path.basename(a) == "preflight.py"
+                 and cmdline[i + 1] == "wrap"), None)
+    if wrap is None or "--" not in cmdline[wrap:]:
+        raise BadInput(f"{run_dir}: the call did not go through `preflight.py wrap … -- <cli>` (reviewers.md)")
+    rest = cmdline[wrap + 2:]
+    cli = cmdline[wrap + cmdline[wrap:].index("--") + 1:]
+    want = AGENT_CLI.get(agent.lower())
+    if want is None:
+        raise BadInput(f"agent {agent!r} of the answer's file name is not one of {', '.join(AGENT_CLI)}")
+    if not cli or os.path.basename(cli[0]) != want[0]:
+        raise BadInput(f"{run_dir} ran {os.path.basename(cli[0]) if cli else 'nothing'!r}, not {want[0]!r}, the CLI of "
+                       f"{agent}")
+    named = [rest[i + 1] for i, a in enumerate(rest[:rest.index("--")]) if a == "--agent" and i + 1 < len(rest)]
+    if any(n.lower() != want[1] for n in named):
+        raise BadInput(f"{run_dir}: preflight.py wrap --agent {named[0]} is not {want[1]}")
+    return cmdline, int(code)
+
+
+def run_bound(out):
+    """A check output whose run directory still holds its answer byte for byte, from a run that exited 0."""
+    run_dir = out.get("run_dir")
+    if not isinstance(run_dir, str) or out.get("run_exit") != 0:
+        return False
+    try:
+        return sha256(read_bytes(os.path.join(run_dir, "out.log"), "out.log")) == out.get("answer_sha256") \
+            and read_text(os.path.join(run_dir, "exit"), "exit").strip() == "0"
+    except BadInput:
+        return False
+
+
 def parse_callers(path):
     text = read_text(path, "the callers file")
     heads = re.findall(r"^## (.+?) — (.+)$", text, re.M)
@@ -903,6 +1085,10 @@ def cmd_check(args):
     spec = parse_spec(spec_entry[2])
     root, _ = paths_from_journal(args.journal, args.repo)
     repo = open_repo(args, spec, root)
+    tier = plan_tier(plan, spec, repo)
+    problem = root_scope_problem(spec, tier, entries)
+    if problem:
+        raise BadInput(problem + " (plan.md section 1)")
     name = ANSWER_NAME.match(os.path.basename(args.answer))
     if not name:
         raise BadInput("the answer file must be named plan-w<wave>-r<round>-<agent>[-retry].out")
@@ -919,17 +1105,19 @@ def cmd_check(args):
     elif previous is not None:
         raise BadInput("round 1 has no --previous")
     answer_raw = read_bytes(args.answer, "the answer")
+    run_cmdline, run_exit = bind_run(args.run_dir, answer_raw, agent)
     text = answer_raw.decode("utf-8", "replace")
     files = [e.get("path") for e in obj_list(plan.get("files_to_change"))]
     out = {"tool": "check_plan.py check", "answer_file": os.path.abspath(args.answer),
            "answer_sha256": sha256(answer_raw), "plan_sha256": sha256(raw), "contract_sha256": contract_hash(plan),
            "wave": wave, "round": rnd, "agent": agent, "final": final, "stand_in": bool(args.stand_in),
            "malformed": [], "notes": [], "checklist_failed": [], "issues": [], "dropped": [], "resolved": {},
-           "votes": [], "raised_questions": [], "caller_search": "not_required"}
+           "votes": [], "raised_questions": [], "caller_search": "not_required",
+           "run_dir": os.path.abspath(args.run_dir), "run_cmdline": run_cmdline, "run_exit": run_exit}
     objects = json_objects(text)
-    if not text.strip():
+    if not text.strip() or run_exit != 0:
         out["verdict"] = "TRANSPORT"
-        out["malformed"].append("empty answer")
+        out["malformed"].append("empty answer" if run_exit == 0 else f"the run exited {run_exit}")
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 1
     if len(objects) != 1:
@@ -973,8 +1161,13 @@ def cmd_check(args):
     reopened = rnd == 1 or (previous or {}).get("completeness_reopened", True) \
         or signatures != (previous or {}).get("changed_signatures")
     comp = seen.get("PLAN-COMPLETENESS")
+    evidence = str((comp or {}).get("evidence", ""))
+    if comp and comp.get("pass") is True and reopened and "L" in (plan.get("tier"), tier):
+        for e in obj_list(plan.get("files_to_change")):
+            p = e.get("path")
+            if not e.get("optional") and isinstance(p, str) and repo.exists(p) and p not in evidence:
+                bad.append(f"PLAN-COMPLETENESS: tier L, the pass does not name the file read: {p}")
     if comp and comp.get("pass") is True and signatures and reopened:
-        evidence = str(comp.get("evidence", ""))
         if args.callers:
             out["caller_search"] = "author_file"
             for cmd, count in parse_callers(args.callers):
@@ -984,11 +1177,8 @@ def cmd_check(args):
             out["caller_search"] = "own"
             if not SEARCH_WORDS.search(evidence) or not re.search(r"\d", evidence):
                 bad.append("PLAN-COMPLETENESS: a pass must cite the caller search it ran and the number of callers")
-        if plan.get("tier") == "L":
-            for e in obj_list(plan.get("files_to_change")):
-                p = e.get("path")
-                if not e.get("optional") and isinstance(p, str) and repo.exists(p) and p not in evidence:
-                    bad.append(f"PLAN-COMPLETENESS: tier L, the pass does not name the file read: {p}")
+    spec_item = seen.get("PLAN-SPEC") or {}
+    out["plan_spec"] = {"pass": spec_item.get("pass"), "evidence": str(spec_item.get("evidence", ""))}
     # issues
     issues = ans.get("issues", [])
     if not isinstance(issues, list):
@@ -1106,10 +1296,47 @@ def cmd_check(args):
 
 # ---------------------------------------------------------------- merge (one round)
 
+def affects(description, planned):
+    """plan.md section 6: a P2 whose description names an AC, the oracle, a red_signal or a planned file is P1."""
+    return bool(AFFECTS.search(description)) or any(
+        re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", description) for p in planned if nonempty(p))
+
+
 def loc_key(issue):
     loc = re.sub(r"\s+", "", str(issue.get("location", ""))).lstrip("./")
     loc = re.sub(r":(\d+)-\d+$", r":\1", loc)
     return issue.get("category"), loc
+
+
+def empty_seat(sc, reason, sitting):
+    """plan.md section 5: one challenger only for a seat left empty by policy; the reason is that of a
+    `reviewer_down:` line of the task journal (beside the plan file the selfcheck read) that no `reviewer_up:`
+    followed."""
+    plan_file = str(sc.get("plan_file", ""))
+    slug = re.sub(r"\.plan(?:\.draft)?\.md$", "", os.path.basename(plan_file))
+    journal = os.path.join(os.path.dirname(plan_file), slug + ".md")
+    if slug == os.path.basename(plan_file) or not os.path.isfile(journal):
+        raise BadInput(f"--single: no task journal {journal} beside the plan file the selfcheck read")
+    down = {}
+    for _, prefix, text in load_journal(journal):
+        agent = (text.split() or [""])[0].lower()
+        if prefix == "reviewer_down":
+            down[agent] = norm(re.sub(r"^\S+\s*(?:—|--|-)?\s*", "", text, count=1)).lower()
+        elif prefix == "reviewer_up":
+            down.pop(agent, None)
+    want = norm(reason).lower()
+    if not want.startswith(POLICY_DOWN):
+        raise BadInput(f"--single {reason!r}: one challenger only for a seat empty by policy ({', '.join(POLICY_DOWN)}); "
+                       "an outage is a stand-in or blocked infra (reviewers.md)")
+    match = [agent for agent, why in down.items() if want == why]
+    if not match:
+        raise BadInput(f"--single {reason!r}: no reviewer_down: line in force with that reason (plan.md section 5)")
+    if str(sitting).lower() in match:
+        raise BadInput(f"--single: the seat that answered ({sitting}) is the one recorded as down")
+
+
+def predicted_tier(sc):
+    return (str(sc.get("tier") or "").split() or [""])[0]
 
 
 def cmd_merge(args):
@@ -1124,11 +1351,14 @@ def cmd_merge(args):
         if seat.get("tool") != "check_plan.py check":
             raise BadInput(f"{flag} is not a check_plan.py check output")
         seat["_file"], seat["_sha256"] = os.path.abspath(path), sha256(read_bytes(path, flag))
+        if seat.get("verdict") != "TRANSPORT" and not run_bound(seat):
+            raise BadInput(f"{flag}: {seat.get('agent')}'s answer is not bound to its run (check --run-dir; out.log "
+                           "unchanged, exit 0)")
         seats.append(seat)
     if args.b and args.single:
         raise BadInput("--single is for a round with one challenger: no --b")
     if not args.b and not nonempty(args.single):
-        raise BadInput("one check output needs --single <reason> (`small task`, or the reviewer_down reason)")
+        raise BadInput("one check output needs --single <reason>: the reason of the empty seat's reviewer_down: line")
     wave, rnd = seats[0].get("wave"), seats[0].get("round")
     for s in seats:
         if s.get("verdict") == "TRANSPORT":
@@ -1146,13 +1376,14 @@ def cmd_merge(args):
         raise BadInput(f"round {rnd} needs --previous: the plan-round JSON of wave {wave} round {rnd - 1}")
     if rnd == 1 and previous is not None:
         raise BadInput("round 1 has no --previous")
-    if args.single and args.single.strip().lower() == "small task":
-        if not sc.get("small_task"):
-            raise BadInput("--single 'small task' but the selfcheck says small_task: false (plan.md section 5)")
-        if previous and len(previous.get("seats", [])) == 2:
-            raise BadInput("a task that has used two challengers keeps two to the end")
-    if sc.get("challengers_needed") == 0:
-        raise BadInput(f"tier {sc.get('declared_tier')}: no challenge (selfcheck only)")
+    if args.single:
+        empty_seat(sc, args.single, seats[0].get("agent"))
+    early = sorted({f.get("item") for f in as_list(sc.get("failed_checks")) if isinstance(f, dict)} - {"not-covered"})
+    if rnd == 1 and early:
+        raise BadInput(f"round 1 went out on a selfcheck that fails {', '.join(early)}: fix the plan, selfcheck "
+                       "PASS, then call round 1 again (plan.md section 4)")
+    if sc.get("challengers_needed") != 2:
+        raise BadInput(f"tier {sc.get('tier')}: no challenge (selfcheck only)")
 
     # earlier issues
     earlier = [i for i in as_list((previous or {}).get("open_issues")) if isinstance(i, dict)]
@@ -1167,6 +1398,9 @@ def cmd_merge(args):
         else:
             still_open.append(dict(issue, status=states))
     # new issues
+    planned = sc.get("files_to_change")
+    if not isinstance(planned, list):
+        raise BadInput("--selfcheck has no files_to_change list: run selfcheck again with this script")
     groups = {}
     for s in seats:
         for issue in s.get("issues", []):
@@ -1182,7 +1416,7 @@ def cmd_merge(args):
                   "proposed_fix": " / ".join(dict.fromkeys(i.get("proposed_fix") or "" for i in items if
                                                            i.get("proposed_fix"))),
                   "raised_by": agents, "seat_ids": [i["id"] for i in items]}
-        if sev == "P2" and len(agents) >= 2 and any(AFFECTS.search(i["description"]) for i in items):
+        if sev == "P2" and any(affects(i["description"], planned) for i in items):
             merged["severity"], merged["promoted_from"] = "P1", "P2"
             promoted.append(merged["id"])
         new.append(merged)
@@ -1231,7 +1465,7 @@ def cmd_merge(args):
         nxt = f"fix the plan for the open issues, then round {rnd + 1}"
     r1 = sc.get("read_budget_round1") or 0
     budget = max(8, math.ceil(r1 / 2))
-    if sc.get("declared_tier") == "L" or sc.get("computed_tier") == "L":
+    if sc.get("declared_tier") == "L" or predicted_tier(sc) == "L":
         cited = {re.sub(r":\d+(?:-\d+)?$", "", i["location"]) for i in open_issues
                  if not str(i["location"]).startswith(("plan:", "spec:"))}
         budget = max(budget, len(cited))
@@ -1272,6 +1506,31 @@ def cmd_merge(args):
 
 # ---------------------------------------------------------------- oracle-spec
 
+def red_log_path(ev, name):
+    return os.path.join(ev, "red-" + re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".log")
+
+
+def red_log(ev, name, seen, signal, observed):
+    """plan.md section 2: the red test was seen red in this wave, its log shows the red_signal in force,
+    and an amendment quotes a line of that log."""
+    if name not in seen:
+        raise BadInput(f"red->green test {name!r}: no `red_seen: {name} <sha> exit <n>` line since plan_approved:")
+    if seen[name] == 0:
+        raise BadInput(f"red->green test {name!r}: the newest red_seen: line says exit 0, not red")
+    path = red_log_path(ev, name)
+    try:
+        text = read_text(path, "the red log")
+    except BadInput:
+        raise BadInput(f"red->green test {name!r}: no red log {path}")
+    lines = [norm(line) for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise BadInput(f"red->green test {name!r}: the red log {path} is empty")
+    if signal not in text:
+        raise BadInput(f"red->green test {name!r}: the red log {path} does not contain the red_signal {signal!r}")
+    if observed is not None and not (norm(observed) and any(norm(observed) in line for line in lines)):
+        raise BadInput(f"red_signal_amended for {name}: the observed line is not a line of {path}")
+
+
 def cmd_oracle_spec(args):
     plan, raw = load_plan(args.plan)
     entries = load_journal(args.journal)
@@ -1310,14 +1569,15 @@ def cmd_oracle_spec(args):
             except BadInput:
                 continue
             if sc.get("result") == "PASS" and sc.get("contract_sha256") == chash and \
-                    sc.get("computed_tier") in ("XS", "S"):
+                    predicted_tier(sc) in ("XS", "S"):
                 ok = True
     if not ok:
         raise BadInput(f"no plan-round-w*-r*.json in {ev} with result CONVERGED for this contract and its plan_round "
                        "line in the journal (tier XS or S: no PASS selfcheck of this contract)")
     after = [e for e in entries if e[0] > approved[0]]
+    first_gate = next((e[0] for e in after if e[1] == "gate"), None)
     amended = {}
-    for _, _, text in (e for e in after if e[1] == "red_signal_amended"):
+    for index, _, text in (e for e in after if e[1] == "red_signal_amended"):
         parts = text.split(" | ")
         if len(parts) < 3 or " → " not in " | ".join(parts[1:-1]):
             raise BadInput(f"red_signal_amended: line not in the form `<test> | <old> → <new> | <observed line>`: "
@@ -1326,7 +1586,16 @@ def cmd_oracle_spec(args):
         old, new = " | ".join(parts[1:-1]).split(" → ", 1)
         if test in amended:
             raise BadInput(f"a second red_signal_amended for {test}: back to the plan for a new wave (plan.md section 2)")
+        if first_gate is not None and index > first_gate:
+            raise BadInput(f"red_signal_amended for {test} is written after this wave's first gate: line (plan.md "
+                           "section 2)")
         amended[test] = (old.strip(), new.strip(), observed)
+    seen = {}
+    for _, _, text in (e for e in after if e[1] == "red_seen"):
+        found = RED_SEEN.match(text.strip())
+        if not found:
+            raise BadInput(f"red_seen: line not in the form `<test> <sha> exit <n>`: {text[:80]!r}")
+        seen[found.group(1).strip()] = int(found.group(3))
     pins = {}
     for _, _, text in (e for e in entries if e[1] == "guard_pinned"):
         found = re.match(r"^(\S+)\s+([0-9a-fA-F]{7,40})\s*$", text.strip())
@@ -1338,9 +1607,9 @@ def cmd_oracle_spec(args):
     for t in obj_list(plan.get("red_green_tests")):
         if not is_red_green(t):
             continue
-        entry = {k: t.get(k) for k in ("name", "test_path", "cmd", "red_signal")}
+        entry = {k: t.get(k) for k in ("name", "ac_ref", "test_path", "cmd", "red_signal")}
         if not all(nonempty(v) for v in entry.values()):
-            raise BadInput(f"red->green test {t.get('name')!r} lacks name, test_path, cmd or red_signal")
+            raise BadInput(f"red->green test {t.get('name')!r} lacks name, ac_ref, test_path, cmd or red_signal")
         names.add(entry["name"])
         if entry["name"] in amended:
             old, new, observed = amended[entry["name"]]
@@ -1350,6 +1619,7 @@ def cmd_oracle_spec(args):
             if not new or new not in observed:
                 raise BadInput(f"red_signal_amended for {entry['name']}: the new value is not in the observed line")
             entry["red_signal"] = new
+        red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2])
         tests.append(entry)
     for test in amended:
         if test not in names:
@@ -1392,6 +1662,7 @@ def main(argv):
     p = sub.add_parser("check")
     p.add_argument("plan")
     p.add_argument("--answer", required=True)
+    p.add_argument("--run-dir", required=True)
     p.add_argument("--journal", required=True)
     p.add_argument("--previous")
     p.add_argument("--repo")

@@ -1,7 +1,8 @@
 (version 1)
-; Confines the file reads of one read-only reviewer CLI call (see references/reviewers.md).
-; Parameters: AGENT (claude | grok | antigravity), AGENT_DIR (real path holding the call's
-; checkouts and TMPDIR), HOME, CLAUDE_DIR (Claude's config directory; any value for the others).
+; Confines one read-only reviewer CLI call (see references/reviewers.md): what it may read and where it may write.
+; Parameters: AGENT (claude | grok | antigravity | none), AGENT_DIR (real path holding the call's checkouts
+; and its tmp/), HOME, CLAUDE_DIR (Claude's config directory), GROK_DIR (Grok's own directory, ~/.grok),
+; GROK_AUTH (Grok's login file); an unused one gets any value.
 (allow default)
 (deny file-read-data (subpath "/"))
 (allow file-read-data
@@ -11,10 +12,20 @@
   (subpath "/dev")
   (subpath (param "AGENT_DIR")))
 (define (home p) (string-append (param "HOME") p))
+; Grok: its installed binaries and its login file only; its settings, sessions and MCP servers live in a
+; fresh GROK_HOME under tmp/ (preflight.py wrap).
 (if (equal? (param "AGENT") "grok")
-  (allow file-read-data (subpath (home "/.grok"))))
+  (allow file-read-data (subpath (string-append (param "GROK_DIR") "/downloads")) (literal (param "GROK_AUTH"))))
 (if (equal? (param "AGENT") "antigravity")
   (allow file-read-data (subpath (home "/.gemini")) (subpath (home "/Library/Keychains"))))
 (if (equal? (param "AGENT") "claude")
   (allow file-read-data (subpath (param "CLAUDE_DIR")) (literal (home "/.claude.json"))
     (subpath (home "/.local/share/claude")) (subpath (home "/Library/Keychains"))))
+; Writes: the call's tmp/ (TMPDIR, Claude's CLAUDE_CODE_TMPDIR and Grok's GROK_HOME all point there) and /dev.
+; No CLI state directory is writable, so a call cannot leave a setting, hook, memory or MCP server behind.
+; Tested 2026-12-03 (Claude Code 2.1.335, Grok 1.0.100, agy 1.5.23): each CLI answers with only these
+; writable; Claude's writes to its config directory and agy's to ~/.gemini/antigravity-cli (conversations,
+; logs, cache) are refused and both go on. Claude and agy keep their logins in the keychain (a service, not
+; a file write); Grok's login file is only read (its tokens last 7 days, then a human runs `grok login`).
+(deny file-write* (subpath "/"))
+(allow file-write* (subpath "/dev") (subpath (string-append (param "AGENT_DIR") "/tmp")))

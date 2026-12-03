@@ -1,53 +1,97 @@
 #!/usr/bin/env python3
-"""The budget of a root task, computed from its journal (unblock.md, "Budget of a root task").
+"""The budget of a root task and the digest of its newest failure (unblock.md).
 
 Usage:
-  budget.py <journal> [--subtasks N] [--now <iso time>]
+  budget.py <journal> [--subtasks N] [--now <iso time>] [--gate-dir G | --log FILE]
+
+<journal> is `$ROOT/.aas/tasks/<slug>.md`; the register of detached runs is
+read from `<slug>.runs` beside it (it may not exist yet).
 
 Counts from the `request:` line, or from the newest `unblocked:` line that
 carries the user's words (any `unblocked:` line except the resume forms
 `unblocked: quota|infra|t3 — resumed by …`).
 
 Unblock steps: every `unblock[T2]`, `unblock[T3]` and `unblock[T4]` line,
-written `unblock[T<n>] <class> digest=<digest>: …`. A line of class `infra`
-or `quota` is not counted; class `flaky_test` counts once per digest; a line
-whose class cannot be read is counted. Every such line is counted however its
-class and digest are written: the parse never drops a step.
+written `unblock[T<n>] <class> …`. A line of class `infra` or `quota` is not
+counted; every other line counts 1, a line whose class cannot be read
+included. The `digest=` an author wrote on a line is never read.
 
-Active minutes: the sum of the session intervals, each from a
-`session: start` line to its `session: end` line. A session with no end line
-ends at its last journal line; the newest one, when it has no end line, ends
-now (`--now` sets "now"), so run this after writing your `session: start`.
-From that sum the waits on other agents are taken away: the union of the
-spans `start=<iso>` + `elapsed=<s>` of the `call:` lines, so two calls that
-ran in parallel are taken away once. A `call:` line without both values
-takes nothing away. Partial minutes are rounded up.
+Active minutes, computed twice; the larger counts:
+  journal  the session intervals (`session: start` to its `session: end`; a
+           session with no end line ends at its last journal line, the newest
+           one now: `--now` sets "now", so run this after your `session:
+           start`), minus the union of the `call:` lines' `start=` +
+           `elapsed=` spans;
+  runs     the union of those session intervals and every registered run that
+           is not a call (from its `started` file to the mtime of its `exit`
+           file; a live run to now), minus the union of the waits of the
+           calls, each taken from the run directory its `call:` line names
+           with `run=<dir>` (`started` to `exit`). When that directory is gone,
+           the line's own span counts only if its start is within 5 s of the
+           register's entry for that directory and it lasted at most 960 s; a
+           call line without `run=`, or whose directory is not registered,
+           takes nothing away.
+Two calls that ran in parallel are taken away once. Partial minutes are
+rounded up. A run outside every session interval is printed.
 
 --subtasks N   the number of subtasks the task was split into; the minute
                limit 180 is multiplied by 1 + min(N-1, 3)/2 (unblock.md).
+--gate-dir G   the gate directory `$EV/gate-<short head>` of a gate that is
+               not CLEAR: prints `digest: <12 hex>`, the sha256 of the
+               receipt's reasons plus the last 20 lines of every command run
+               in G whose newest run did not exit 0, with paths, hex runs and
+               digits normalised; then `same failure: <k> in a row`, counted
+               over the receipts of the sibling `gate-*` directories written
+               since the counting origin (a CLEAR one breaks the run).
+--log FILE     a failure that is not a gate (conflict, CLI error): prints
+               `digest:` of the last 20 normalised lines of FILE.
 
-Prints each counted step, each session, and last the line
+Prints each counted step, each session, both active times, and last the line
   budget: steps <a>/10, active <m>/<limit> min
 which is the text a `budget_exceeded:` line copies.
 
 Exit codes: 0 one more step fits (a < 10 and m < limit); 1 the budget is
-spent: write `budget_exceeded:` and go to T5; 2 usage error, a journal that
-cannot be read, no `request:` line, or a `session:` or `call:` line whose time
-cannot be read.
+spent: write `budget_exceeded:` and go to T5; 3 the budget fits but
+--gate-dir shows the same failure 3 times in a row (unblock.md, T1 row 14);
+2 usage error, a journal not named `<slug>.md` or that cannot be read, no
+`request:` line, a line that carries a journal prefix (SKILL.md's journal
+table) but no readable time before it, an
+unreadable register line, or a --gate-dir with no receipt, a CLEAR receipt,
+or a newer receipt beside it.
 """
+import hashlib
+import json
 import math
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 
 STEPS_LIMIT = 10
 MINUTES = 180
+CALL_CAP = 960          # the 900 s limit of one call (reviewers.md) plus a minute of slack
 TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 LINE = re.compile(rf"^\s*(?:[-*]\s+)?({TIME})\s+(.*)$")
 RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)
 STEP = re.compile(r"^unblock\[T(\d)\]")
+# The prefixes of SKILL.md's journal table (t_budget.py checks this list against the table).
+PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:", "plan_round:", "plan_approved:",
+            "steer:", "snapshot:", "gate:", "review:", "call:", "vote_self:", "repro:", "CI:", "exited:",
+            "worktree_files:", "red_seen:", "guard_pinned:", "red_signal_amended:", "tmp:", "reviewer_down:",
+            "root_cause:", "narrowed:", "audit_rework:", "unblock[T", "gate_diagnostic:", "ladder reset:",
+            "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:")
+# A journal line gone wrong: up to two tokens holding a digit (a time in another form), then a prefix.
+UNTIMED = re.compile(r"^\s*(?:[-*]\s+)?(?:\S*\d\S*\s+){0,2}(" + "|".join(re.escape(p) for p in PREFIXES) + ")")
 CLASS = re.compile(r"^\]\s*([A-Za-z][A-Za-z_-]*)(?=\s|:|$)")
-DIGEST = re.compile(r"\bdigest=(.*?)(?::\s|:$|$)")
+RUN_DIR = re.compile(r"\brun=(\S+)")
+NORMALISE = [
+    (re.compile(r"(?<![\w.~-])(?:/[^\s/:'\"()\[\],;]+){2,}/?"), "<path>"),
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<uuid>"),
+    (re.compile(r"\b(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}\b"), "<hex>"),
+    (re.compile(r"0x[0-9a-fA-F]+"), "<hex>"),
+    (re.compile(r"\d+"), "<n>"),
+]
+GATE_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-AC-\d+)(?:-r(\d+))?$")
 
 
 class BadInput(Exception):
@@ -67,6 +111,14 @@ def when(text):
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
+def epoch(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc)
+
+
+def fmt(stamp):
+    return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def union(spans):
     merged = []
     for a, b in sorted(spans):
@@ -81,40 +133,205 @@ def overlap(spans, a, b):
     return sum(max(0.0, (min(b, y) - max(a, x)).total_seconds()) for x, y in spans)
 
 
-def compute(lines, subtasks, now):
-    entries = []
+def clipped_seconds(spans, origin, waits):
+    """Seconds covered by `spans` after `origin`, minus the part covered by `waits`."""
+    total = 0.0
+    for a, b in union(spans):
+        a = max(a, origin)
+        if b > a:
+            total += (b - a).total_seconds() - overlap(waits, a, b)
+    return max(0.0, total)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+    return True
+
+
+def key(path):
+    return os.path.normpath(os.path.abspath(path))
+
+
+def read_register(path, now):
+    """{run dir: (register start, started, ended or None, gone)} from the register file."""
+    runs = {}
+    if not os.path.exists(path):
+        return runs
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError as err:
+        raise BadInput(f"cannot read the register {path}: {err.strerror}")
     for raw in lines:
+        if not raw.strip():
+            continue
+        parts = raw.split()
+        if len(parts) < 3 or not parts[-1].isdigit():
+            raise BadInput(f"a register line that cannot be read: {raw.strip()[:120]}")
+        registered, work, pid = when(parts[0]), " ".join(parts[1:-1]), int(parts[-1])
+        started, ended, gone = registered, None, not os.path.isdir(work)
+        try:
+            started = epoch(int(open(os.path.join(work, "started")).read().strip()))
+        except (OSError, ValueError):
+            pass
+        exit_file = os.path.join(work, "exit")
+        if os.path.exists(exit_file):
+            ended = epoch(os.path.getmtime(exit_file))
+        elif not gone and alive(pid):
+            ended = max(now, started)
+        runs[key(work)] = (registered, started, ended, gone)
+    return runs
+
+
+def normalise(text):
+    for pattern, token in NORMALISE:
+        text = pattern.sub(token, text)
+    return text
+
+
+def tail(path, n=20):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read().splitlines()[-n:]
+    except OSError as err:
+        raise BadInput(f"cannot read {path}: {err.strerror}")
+
+
+def receipt_of(gate):
+    """(written time, result, reasons) of <gate>/receipt.txt, or None when it has none."""
+    path = os.path.join(gate, "receipt.txt")
+    if not os.path.isfile(path):
+        return None
+    lines = tail(path, 10 ** 6)
+    head = re.match(r"^GATE (CLEAR|BLOCKED|UNVERIFIED)\b", lines[0] if lines else "")
+    if not head:
+        raise BadInput(f"{path} does not start with `GATE <result>`")
+    written = epoch(os.path.getmtime(path))
+    try:
+        with open(os.path.join(gate, "receipt.json"), encoding="utf-8") as handle:
+            written = when(json.load(handle)["written"])
+    except (OSError, ValueError, KeyError, TypeError, BadInput):
+        pass
+    reasons, inside = [], False
+    for line in lines:
+        if line.startswith("reasons (when not CLEAR):"):
+            inside = True
+        elif inside and line.startswith("  - "):
+            reasons.append(line[4:].strip())
+        elif inside:
+            inside = False
+    return written, head.group(1), reasons
+
+
+def gate_digest(gate):
+    found = receipt_of(gate)
+    if found is None:
+        raise BadInput(f"{gate} has no receipt.txt: run gate_receipt.py first")
+    _, result, reasons = found
+    if result == "CLEAR":
+        return None
+    newest = {}
+    for name in sorted(os.listdir(gate)):
+        m = GATE_RUN.match(name)
+        if m and os.path.isdir(os.path.join(gate, name)):
+            rank = int(m.group(2) or 1)
+            if rank >= newest.get(m.group(1), (0, ""))[0]:
+                newest[m.group(1)] = (rank, name)
+    parts = ["reasons:"] + [normalise(r) for r in sorted(reasons)]
+    for base in sorted(newest):
+        work = os.path.join(gate, newest[base][1])
+        try:
+            code = open(os.path.join(work, "exit")).read().strip()
+        except OSError:
+            code = "none"
+        if code != "0":
+            parts.append(f"command {base} exit {normalise(code)}:")
+            parts += [normalise(line.rstrip()) for line in tail(os.path.join(work, "out.log"))]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
+
+
+def same_in_a_row(gate, digest, origin):
+    gate = key(gate)
+    parent, mine = os.path.dirname(gate), None
+    history = []
+    for name in os.listdir(parent):
+        other = key(os.path.join(parent, name))
+        if not name.startswith("gate-") or not os.path.isdir(other):
+            continue
+        found = receipt_of(other)
+        if found is None:
+            continue
+        if other == gate:
+            mine = found[0]
+        history.append((found[0], other, found[1]))
+    newer = [o for w, o, _ in history if mine is not None and w > mine and o != gate]
+    if newer:
+        raise BadInput(f"{newer[0]} holds a newer receipt than --gate-dir: give the newest gate")
+    count = 0
+    for written, other, result in sorted(history, reverse=True):
+        if written < origin or result == "CLEAR":
+            break
+        if (digest if other == gate else gate_digest(other)) != digest:
+            break
+        count += 1
+    return count
+
+
+def parse(lines):
+    """The journal's (time, text) entries; BadInput for a line that carries a journal prefix but no readable
+    time before it (it would be dropped silently). Also used by retro.py."""
+    entries = []
+    for number, raw in enumerate(lines, 1):
         m = LINE.match(raw)
         if m:
             entries.append((when(m.group(1)), m.group(2).strip()))
-        elif re.search(r"(?:^|\s)(?:session:\s*(?:start|end)\b|call:)", raw):
-            raise BadInput(f"a journal line without a readable time: {raw.strip()[:120]}")
+        elif UNTIMED.match(raw):
+            raise BadInput(f"line {number} has a journal prefix but no readable time (`2026-12-03T14:05Z …`): "
+                           f"{raw.strip()[:120]}")
+    return entries
+
+
+def origin_index(entries):
+    """Index of the counting origin: the newest `request:` or `unblocked:` line with the user's words."""
     starts = [i for i, (_, text) in enumerate(entries)
               if text.startswith("request:")
               or (text.startswith("unblocked:") and not RESUME.match(text[len("unblocked:"):].strip()))]
     if not starts:
         raise BadInput("the journal has no `request:` line")
-    first = starts[-1]
-    origin, origin_text = entries[first]
-    out = [f"counted from {origin.strftime('%Y-%m-%dT%H:%M:%SZ')}: {origin_text[:100]}"]
+    return starts[-1]
 
-    steps, flaky = 0, set()
-    for stamp, text in entries[first + 1:]:
+
+def unblock_steps(entries):
+    """(time, text, rung, class or None, counted) for every unblock[T2|T3|T4] line. Also used by retro.py."""
+    found = []
+    for stamp, text in entries:
         m = STEP.match(text)
         if not m or m.group(1) not in ("2", "3", "4"):
             continue
-        head = text[m.end() - 1:]
-        c, d = CLASS.match(head), DIGEST.search(head)
+        c = CLASS.match(text[m.end() - 1:])
         cls = c.group(1).lower().replace("-", "_") if c and not c.group(1).startswith("digest") else None
-        digest = d.group(1).strip() if d else None
-        if cls in ("infra", "quota"):
+        found.append((stamp, text, int(m.group(1)), cls, cls not in ("infra", "quota")))
+    return found
+
+
+def compute(lines, subtasks, now, runs):
+    entries = parse(lines)
+    first = origin_index(entries)
+    origin, origin_text = entries[first]
+    out = [f"counted from {fmt(origin)}: {origin_text[:100]}"]
+
+    steps = 0
+    for stamp, text, _, cls, counted in unblock_steps(entries[first + 1:]):
+        if not counted:
             out.append(f"step not counted ({cls}): {text[:100]}")
             continue
-        if cls == "flaky_test" and digest:
-            if digest in flaky:
-                out.append(f"step not counted (flaky_test digest counted once): {text[:100]}")
-                continue
-            flaky.add(digest)
         steps += 1
         out.append(f"step {steps}: {text[:100]}")
 
@@ -133,30 +350,57 @@ def compute(lines, subtasks, now):
     if open_at is not None:
         sessions.append((open_at, max(now, open_at)))
 
-    waits = []
+    line_waits, run_waits, call_dirs = [], [], set()
     for stamp, text in entries:
-        if text.startswith("call:"):
-            s, e = re.search(r"\bstart=(\S+)", text), re.search(r"\belapsed=(\d+(?:\.\d+)?)\b", text)
-            if s and e:
-                begin = when(s.group(1))
-                waits.append((begin, begin + timedelta(seconds=float(e.group(1)))))
-    waits = union(waits)
-
-    seconds = 0.0
-    for a, b in sessions:
-        a = max(a, origin)
-        if b <= a:
+        if not text.startswith("call:"):
             continue
-        span = (b - a).total_seconds()
-        waited = overlap(waits, a, b)
-        seconds += span - waited
-        out.append(f"session {a.strftime('%Y-%m-%dT%H:%M:%SZ')} → {b.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
-                   f"{span / 60:.1f} min, of which {waited / 60:.1f} min waiting on calls")
-    minutes = math.ceil(max(0.0, seconds) / 60 - 1e-9)
+        s, e = re.search(r"\bstart=(\S+)", text), re.search(r"\belapsed=(\d+(?:\.\d+)?)\b", text)
+        span = None
+        if s and e:
+            begin = when(s.group(1))
+            span = (begin, begin + timedelta(seconds=float(e.group(1))))
+            line_waits.append(span)
+        r = RUN_DIR.search(text)
+        if not r:
+            continue
+        work = key(r.group(1))
+        call_dirs.add(work)
+        run = runs.get(work)
+        if run is None:
+            out.append(f"call run not in the register, no wait taken off: {r.group(1)}")
+            continue
+        registered, started, ended, gone = run
+        if not gone and ended is not None:
+            run_waits.append((started, ended))
+        elif gone and span and abs((span[0] - registered).total_seconds()) <= 5 \
+                and (span[1] - span[0]).total_seconds() <= CALL_CAP:
+            run_waits.append(span)
+        else:
+            out.append(f"call wait not verifiable, none taken off: {r.group(1)}")
+
+    for a, b in sessions:
+        a2 = max(a, origin)
+        if b > a2:
+            out.append(f"session {fmt(a2)} → {fmt(b)}: {(b - a2).total_seconds() / 60:.1f} min, of which "
+                       f"{overlap(union(line_waits), a2, b) / 60:.1f} min waiting on calls (call: lines)")
+    own_runs = []
+    for work, (registered, started, ended, gone) in sorted(runs.items()):
+        if work in call_dirs:
+            continue
+        end = ended if ended is not None else started
+        own_runs.append((started, end))
+        if end > origin and not any(a <= started and end <= b for a, b in sessions):
+            out.append(f"run outside every session: {work} {fmt(started)} → {fmt(end)}")
+
+    by_journal = clipped_seconds(sessions, origin, union(line_waits))
+    by_runs = clipped_seconds(sessions + own_runs, origin, union(run_waits))
+    m_journal, m_runs = (math.ceil(s / 60 - 1e-9) for s in (by_journal, by_runs))
+    minutes = max(m_journal, m_runs)
+    out.append(f"active: journal {m_journal} min, runs {m_runs} min → {minutes} min counted")
     n = max(1, subtasks)
     limit = int(MINUTES * (1 + min(n - 1, 3) / 2))
     out.append(f"budget: steps {steps}/{STEPS_LIMIT}, active {minutes}/{limit} min")
-    return out, steps < STEPS_LIMIT and minutes < limit
+    return out, steps < STEPS_LIMIT and minutes < limit, origin
 
 
 def main(argv):
@@ -164,22 +408,41 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 2
     path, rest, subtasks, now = argv[0], argv[1:], 0, datetime.now(timezone.utc)
+    gate = log = None
     while rest:
         flag = rest.pop(0)
         if flag == "--subtasks" and rest and rest[0].isdigit():
             subtasks = int(rest.pop(0))
         elif flag == "--now" and rest:
             now = when(rest.pop(0))
+        elif flag == "--gate-dir" and rest and gate is None and log is None:
+            gate = rest.pop(0)
+        elif flag == "--log" and rest and gate is None and log is None:
+            log = rest.pop(0)
         else:
             raise BadInput(f"unexpected argument {flag}")
+    if not path.endswith(".md"):
+        raise BadInput(f"{path}: the journal is `<slug>.md`, beside its register `<slug>.runs`")
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
     except OSError as err:
         raise BadInput(f"cannot read the journal {path}: {err.strerror}")
-    out, fits = compute(lines, subtasks, now)
+    runs = read_register(path[:-3] + ".runs", now)
+    out, fits, origin = compute(lines, subtasks, now, runs)
+    repeated = False
+    if gate is not None:
+        digest = gate_digest(gate)
+        if digest is None:
+            raise BadInput(f"{gate}: the gate is CLEAR, there is no failure to digest")
+        count = same_in_a_row(gate, digest, origin)
+        out[-1:-1] = [f"digest: {digest}", f"same failure: {count} in a row"]
+        repeated = count >= 3
+    elif log is not None:
+        digest = hashlib.sha256("\n".join(normalise(l.rstrip()) for l in tail(log)).encode()).hexdigest()[:12]
+        out.insert(-1, f"digest: {digest}")
     print("\n".join(out))
-    return 0 if fits else 1
+    return 1 if not fits else 3 if repeated else 0
 
 
 if __name__ == "__main__":

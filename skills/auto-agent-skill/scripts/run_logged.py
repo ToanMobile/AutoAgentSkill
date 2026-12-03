@@ -7,7 +7,10 @@ way to run such a command without losing its exit code.
 
   run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE] [ENV] -- <cmd...>
       Foreground, in its own process group. When the limit is passed the whole
-      group is killed. Exit: the command's exit code;
+      group is killed. --out FILE takes stdout only and --err FILE stderr
+      only; a stream without its option stays on this script's stdout or
+      stderr. To keep both streams in one file give both options the same
+      path (many test runners report on stderr). Exit: the command's exit code;
             124 killed: ran longer than --timeout;
             125 killed: printed nothing for --idle seconds (only with --idle).
 
@@ -16,7 +19,9 @@ way to run such a command without losing its exit code.
       The command line is saved as <dir>/cmdline, one argument per line (a
       backslash is written `\\`, a line break inside an argument `\n`);
       <dir>/env holds the environment line below; with --stdin, <dir>/stdin
-      holds `<sha256> <absolute path>` of that file as it was at the start.
+      holds `<sha256> <absolute path>` of that file as it was at the start;
+      <dir>/load holds the machine's 1-minute load average when the command
+      started (`unknown` where the system does not report one).
       With --err, stderr goes to that file instead of into out.log (for a
       command whose stdout is an answer to be parsed). With --register, one
       line `<iso time> <dir> <pid>` is appended to that file, so a later
@@ -24,7 +29,8 @@ way to run such a command without losing its exit code.
       A run directory is used once. A <dir> that already holds a run
       (finished, still running, or gone without an exit code) is refused:
       nothing is started and nothing in it is overwritten. A retry or a redo
-      takes a new directory (`<dir>-retry`, `<dir>-r2`).
+      takes a new directory. For a gate command it must be `<dir>-r2`, then
+      `<dir>-r3`: the only rerun names gate_receipt.py reads.
       Exit: 0 started; 127 the command does not exist (nothing was started);
             64 <dir> already holds a run (nothing was started).
 
@@ -51,14 +57,17 @@ ENV, for `run` and `start`:
                      ANDROID_SDK_ROOT, ANDROID_NDK_HOME, NVM_DIR, PNPM_HOME,
                      PYENV_ROOT, VIRTUAL_ENV, npm_config_cache, DEVELOPER_DIR,
                      SDKROOT, DOTNET_ROOT, FLUTTER_ROOT, PUB_CACHE, GEM_HOME,
-                     GEM_PATH, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME).
+                     GEM_PATH, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME)
+                     and MAESTRO_DRIVER_STARTUP_TIMEOUT. It always sets
+                     MAESTRO_CLI_NO_ANALYTICS=1, whatever was set or passed.
   --pass-env NAME    also pass NAME (repeatable; only with --clean-env). A name
                      that looks like a credential or a shared target (it holds
                      KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, AUTH,
                      PRIVATE, COOKIE, KUBECONFIG, AWS_, GOOGLE_, GCP_, AZURE_,
-                     GITHUB_, GH_, DATABASE_URL, _DSN, _URL, _URI or
-                     CONNECTION, in any case) is refused with 64 unless
-  --allow-credential-env is also given.
+                     GITHUB_, GH_, DATABASE_URL, _DSN, _URL, _URI,
+                     CONNECTION or MAESTRO_CLOUD, in any case) is refused
+                     with 64 unless --allow-credential-env is also given.
+  --allow-credential-env  see --pass-env.
   The command's environment is announced on stderr before it starts:
       run_logged: env=clean passed=<names|none>     or     run_logged: env=inherited
   and `wait` prints that line again, from <dir>/env, before the timing line.
@@ -91,6 +100,7 @@ import sys
 import threading
 import time
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import clean_env  # noqa: E402
 
@@ -205,6 +215,10 @@ def seconds(found, name, default):
     return value
 
 
+def same_file(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
 def open_file(path, mode, what):
     try:
         return open(path, mode)
@@ -285,7 +299,10 @@ def cmd_run(argv):
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
     files = [found[name] for name in ("--out", "--err") if name in found]
     out = open_file(found["--out"], "wb", "--out file") if "--out" in found else None
-    err = open_file(found["--err"], "wb", "--err file") if "--err" in found else None
+    if out is not None and "--err" in found and same_file(found["--out"], found["--err"]):
+        err = out                       # one handle: two would overwrite each other's lines
+    else:
+        err = open_file(found["--err"], "wb", "--err file") if "--err" in found else None
     # With an idle limit, output that is not going to a file is piped through us so it can be watched.
     watch_out = idle is not None and out is None
     watch_err = idle is not None and err is None
@@ -361,6 +378,14 @@ def cmd_run(argv):
     return final
 
 
+def load_average():
+    """The 1-minute load average as text, or `unknown`."""
+    try:
+        return f"{os.getloadavg()[0]:.2f}"
+    except (OSError, AttributeError):
+        return "unknown"
+
+
 def cmd_start(argv):
     opts, cmd = split(argv)
     values, found = parse(opts, {"--stdin", "--err", "--register", "--pass-env"}, 1, ENV_FLAGS)
@@ -374,13 +399,19 @@ def cmd_start(argv):
         state = (f"finished, exit {code}" if code is not None else
                  f"still running, pid {pid}" if pid is not None and alive(pid) else "left without an exit code")
         raise Usage(f"{work} already holds a run ({state}): `start` never reuses a run directory. Nothing was started "
-                    "and nothing was overwritten; use a new directory (the same name with -retry or -r2 added)")
-    os.makedirs(work, exist_ok=True)
+                    "and nothing was overwritten; use a new directory (the same name with -r2, then -r3, added)")
+    try:
+        os.makedirs(work, exist_ok=True)
+    except OSError as err:
+        raise Usage(f"cannot create the run directory {work}: {err.strerror or err}")
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
+    if "--err" in found and same_file(found["--err"], os.path.join(work, "out.log")):
+        raise Usage("--err names <dir>/out.log, where stderr goes anyway without --err")
     err = open_file(found["--err"], "wb", "--err file") if "--err" in found else subprocess.STDOUT
     register = open_file(found["--register"], "a", "--register file") if "--register" in found else None
     write_atomic(os.path.join(work, "cmdline"), "".join(escape(arg) + "\n" for arg in cmd))
     write_atomic(os.path.join(work, "env"), env_line + "\n")
+    write_atomic(os.path.join(work, "load"), load_average() + "\n")
     if "--stdin" in found:
         digest = hashlib.sha256(open(found["--stdin"], "rb").read()).hexdigest()
         write_atomic(os.path.join(work, "stdin"), f"{digest} {os.path.abspath(found['--stdin'])}\n")
@@ -410,7 +441,7 @@ def cmd_start(argv):
     return 0
 
 
-RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "env", "stdin")
+RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "env", "stdin", "load")
 
 
 def escape(arg):

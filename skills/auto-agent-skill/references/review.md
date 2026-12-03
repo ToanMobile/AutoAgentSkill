@@ -4,9 +4,8 @@ The two other agents review the commit that just passed the gate. They do not se
 
 ## 1. When it runs
 
-- Every task with code: the full review.
-- A task that changes only safe docs (tier S): one reviewer is enough (the agent listed first in the table in `reviewers.md`), and the scoring part is skipped.
-- A tier XS task (`plan.md` §3; the receipt's `diff:` line says `tier: XS`): one independent reviewer, the whole checklist, no G1–G7 scores. Its `PASS` is `PASS (tier XS, one reviewer)`; a human clicks merge.
+- Tier M and L: the full review.
+- Tier S and XS: the one reviewer of the tier table (`SKILL.md`, "The stations"); `check_review.py` reads the tier from the receipt.
 - **One independent reviewer.** When a seat cannot be filled because the only other agent is excluded by policy (`reviewers.md`: it is not confined, or it is not in `providers`) and a stand-in is not allowed (a condition of `reviewers.md`, "The stand-in", fails), the full review runs with the one independent reviewer. Its `PASS` is recorded as `PASS (one independent reviewer)`: open the PR, report `NOT DONE`, and never auto-merge. A rejection is an ordinary `REWORK`. An agent that is merely down (an outage) is not this case: `reviewers.md`, "When an agent cannot be called".
 - Every entry of `needs_human` in `$EV/review-merged.json` (§10) is human work the review still needs: copy each verbatim as a `needs_human:` line (you may append ` — <detail>`; `done_check.py` matches the entry's text) and report `NOT DONE`; the task is never auto-merged.
 - The gate is `BLOCKED` only by reasons that wait for someone else — a locked file awaiting approval, area evidence that cannot be produced on this machine — and the receipt carries the line that says so (`lock is the only blocking reason`, `area evidence is the only blocking reason`, or both; `gate.md`, "How the result is computed"): the review still runs. For hard-tier and soft-tier locks, the result here is the approval for exactly that lock fingerprint; for a human-only lock the review must still pass, but the approval is the user's. A hard-tier lock is approved only by a **consensus** `PASS` of two independent reviewers. When the review of a diff with a hard-tier lock ends as `PASS` after adjudication, passes with a stand-in seated, or is `PASS (one independent reviewer)`, the lock is not approved and no further review round can approve it. This is not a case for the unblock ladder: open the PR, write `needs_human: approve the locked-file diff <paths> on the PR`, report `NOT DONE`, and never auto-merge (`gate.md` step 4).
@@ -23,7 +22,7 @@ python3 "$SKILL/scripts/mech_score.py" --static "$G/static.txt" --receipt "$G/re
 Exit 0: the `mechanical` value in that file is the score. Exit 1: the receipt and the static-check output disagree or cannot be read, and the score is not usable — gate again; never correct the number by hand. Exit 2: the script was called wrongly. The rule it implements:
 
 - Only computed on a `CLEAR` receipt, or on a receipt whose only reasons wait for someone else (it carries one of the `… the only blocking reason` lines of §1). On any other receipt the score is **0** and you are at the wrong station.
-- **100** minus 2 points per Warn (static checks, store, and a secret scanner that is configured but did not run; at most 10 points), 1 point per charged `aaf:allow` marker (at most 5), 3 points per `unresolved` store item (at most 12). In scoped mode, store items the receipt marks `pre-existing` are not counted.
+- **100** minus 2 points per Warn (static checks and store; at most 10 points; a configured secret scanner that did not run blocks the gate, `gate.md` step 3, and is never a deduction), 1 point per charged `aaf:allow` marker (at most 5), 3 points per `unresolved` store item (at most 12). Store Warns and items count from every summary on the receipt's `store:` line, the merged manifest's included. In scoped mode, store items the receipt marks `pre-existing` are not counted.
 - Every added marker is already one `ALLOW-001` Warn (2 points). A marker that validly turns off a Warn rule on its line (the static-check output shows `suppresses=<RULE>`) is charged nothing more: suppressing a Warn costs exactly what the Warn would have cost, never less and never twice. A marker that suppresses nothing, has no reason, or turns off a Critical rule is charged the extra point.
 - A `LOG-001 info` line costs nothing: it is an output call (`console.log(`, `System.out.println(`) that the base version of the same file already makes (`gate.md` step 3). `SEC-002` keeps applying in tests.
 
@@ -45,7 +44,7 @@ Record two lists to give to the reviewers: files the plan names that the diff ha
 - Title, priority, spec; each AC on **one line** with its number (`AC-1: …`), so that one AC cannot pass itself off under another's number.
 - The converged plan contract, read from the saved file and matching the hash in `plan_approved:` (without `dispositions` and `open_questions`), together with the two comparison lists above.
 - The **whole** diff of the branch against the base, in every review round, the first and the later ones alike: `git diff <base sha from the gate receipt> HEAD`. Use exactly that sha, not a branch name, so the reviewer sees the very diff the gate checked. Never send only the newly fixed part.
-- The gate receipt, and with it in the `RECEIPT` block: `ORACLE.json`, the oracle output (`$G/oracle.txt`), and every `red_signal_amended:` line of the journal.
+- The gate receipt, and with it in the `RECEIPT` block: `ORACLE.json`, the oracle output (`$G/oracle.txt`), every `red_signal_amended:` line of the journal, and each mutation patch `$EV/mutation-AC-<n>.diff` the gate applied, with its `mutation:` line (`gate.md`).
 - `REQUEST_REF`, when the request cites an issue, ticket, PR or document (`SKILL.md`, station 0): the saved copy `$EV/request-ref-<id>.txt`. It is data like every other block; its sentences count as the request's for `SPEC-DRIFT`.
 - `AREA_EVIDENCE`, when an active risk area has evidence files (`gate.md` step 10): for each `prod-<AREA>-<n>.log` its name, the command, the exit code and its last 100 lines, each line numbered.
 - The changed public signatures (`plan.md` §2, `changed_signatures`): every function, method, endpoint, exported type or command-line flag whose signature or contract the diff changes, one per line, or `none`. Save the same list as `$EV/signatures.txt`; `check_review.py` reads it (§8).
@@ -63,16 +62,18 @@ Size limits, checked before any call:
 **The diff fingerprint — what a `PASS` is bound to:**
 
 ```sh
-python3 "$SKILL/scripts/diff_fingerprint.py" <base sha>     # prints: <sha256> <number of paths>
+python3 "$SKILL/scripts/diff_fingerprint.py" --repo "$WT" <base sha> HEAD     # prints: <sha256> <number of paths>
 ```
 
 It is a SHA-256 over the status, mode, blob hash and path of every changed file, so it changes with any byte, any mode bit, any file added to or dropped from the change, binary files included. Write the fingerprint and the sha of HEAD into the `review:` line. A `PASS` holds only for exactly that fingerprint. After a `PASS`, any change that alters the fingerprint (a fix for PR feedback, a CI fix, a conflict resolution, a fix needed to merge) forces a new gate **and a new dual review of the whole diff**. A clean rebase or merge that leaves the fingerprint unchanged keeps the `PASS`; then only the gate runs again. Before you merge or report `DONE`, run the script once more and compare with the `review:` line; a different value means the `PASS` no longer exists.
 
 **`PRIOR_FINDINGS` — from review round 2 on.** Every verified finding that an earlier review round of this task sent to rework goes into this block, numbered `F1..Fn` as in the `audit_rework:` lines of the journal: severity, category, location, description. Do not say which reviewer raised it, and include no scores and no verdicts: the reviewers stay blind to each other. The rules sent with it:
 
+<!-- rules:review-prior -->
 - these are earlier claims to verify against the current diff, not conclusions to repeat;
-- answer **each** `F` with `VERIFIED_FIXED` or `UPHELD`, with a `path:line` citation in the current diff (or, for an omission, the evidence kind of §8);
+- answer **each** `F` with `VERIFIED_FIXED` or `UPHELD`, with a `path:line` citation in the current diff (or, for an omission, the evidence kind of §7);
 - an `F` left unanswered counts as `UPHELD`.
+<!-- /rules:review-prior -->
 
 An `UPHELD` is a blocking finding of that reviewer at the finding's original severity, which `check_review.py` is given for every `F` (`--prior-severity`, §8): an upheld P0 is a P0 — the merged result is `REWORK` at once and it is never adjudicated; an upheld P1 is a P1; an upheld P2 blocks as a P1, because no `UPHELD` entry lets a reviewer pass (§9). An `F` missing from the answer makes the result inconclusive (§8); if it is still missing after the one re-ask, it stands as `UPHELD` with the note `not located`, which is a rejection.
 
@@ -80,7 +81,10 @@ The reviewer runs in a **clean checkout of the base** (its own worktree), not in
 
 ## 4. Rules for the reviewer
 
-Put these rules into the prompt as they are:
+The review rules are never written by hand: `build_prompt.py --station review|adjudication|rebuttal` sends the text between this file's `rules:` markers (`reviewers.md`, step 1).
+
+<!-- rules:review-checklist -->
+`yes` means the defect is present (a FAIL); `no` means the item is met. For `AC-n`: `no` = the diff meets the AC.
 
 - You are an independent, adversarial auditor and you are **read-only**. Assume the change may have taken a shortcut. Do not edit files, do not run a shell. Only read and search, to verify a caller outside the diff that you suspect is broken, or a claim you are about to cite. Your budget is 12 reads or searches plus 4 for each changed file, at most 60; do not scan unrelated files.
 - **Search for callers.** For every entry of the changed public signatures in the plan block, search this checkout for its callers and report the search in `caller_searches`: the signature, the exact search you ran, and the number of callers it returned. An answer that passes the change without this list is not accepted. When the list says `none`, return an empty `caller_searches` list. A receiver with no search tool (`reviewers.md`) reads `.aas/callers.txt`, reports each search with the command shown in its heading, and reads the callers it lists; that search is the author's, not its own (§10). Reading `.aas/files.txt` or `.aas/callers.txt` does not count against the read budget.
@@ -128,8 +132,6 @@ A plan omission that concerns only documentation, and that no AC mentions, is lo
 
 These four questions match the four judgement checks of `store.md` §4; the reviewer uses the "must see" and "fails when" parts there to answer.
 
-`STORE-EXT-PAY` has one special path. Whether an external payment link is allowed depends on the storefront and on an entitlement only the account owner can hold; that regional question is never an agent's call (`store.md` §4). When the request asks for the link, check each answer with `--ext-pay-requested "<the request's sentence asking for it, verbatim>"` (§8): a `yes` is then not a P1 and is never argued away; it is recorded in the merged result's `needs_human` as `confirm the external payment link is permitted — …`. Every other finding is handled as usual. Once the result passes, copy that entry verbatim as a `needs_human:` line (you may append ` — <storefronts>`), open the PR and go to station 7; the report stays `NOT DONE` and the task is never auto-merged until the user closes it by its id (`unblocked: N<k> — <the user's words>`). When the request does not ask for it, the link is your own addition and the `yes` is an ordinary P1: take it out.
-
 ## 6. Part B — The seven gold standards
 
 | ID | Standard |
@@ -137,7 +139,7 @@ These four questions match the four judgement checks of `store.md` §4; the revi
 | `G1` | **Root cause and architecture** — fixes the real cause, at the right level of abstraction, without bending the architecture |
 | `G2` | **Security and trust boundaries** — validates untrusted input, leaks no secret, keeps the sandbox and permission boundaries |
 | `G3` | **Correctness and edge cases** — handles boundary input, error paths, concurrency, the ways it can fail |
-| `G4` | **Test quality and oracle evidence** — the tests tell right from wrong at the boundary of the defect, no assertion is weakened |
+| `G4` | **Test quality and oracle evidence** — the tests tell right from wrong at the boundary of the defect, no assertion is weakened, and each mutation patch in the `RECEIPT` block breaks the behaviour its AC names |
 | `G5` | **Performance and resource lifecycle** — no waste in a hot loop, no O(N²) trap, handles, timers and scopes released cleanly |
 | `G6` | **Code hygiene and modularity** — a small, readable diff, sensible module boundaries, no dead code, no silent catch |
 | `G7` | **Observability and readiness for handover** — structured errors and logs that can be acted on, no PII; leaves a clean state |
@@ -149,8 +151,9 @@ Scale:
 - **70–89:** a real P1 defect, or a missing edge case, or a missing test. `file:line` is required.
 - **Under 70:** P0, severe, or no tests.
 
-Any standard under 95 **must** cite a `file:line` inside the diff, in `evidence` or in the deduction reason. Any standard under 100 must state the reason for the deduction. A standard scored 100 must cite, in `evidence`, the `file:line` in the diff that the reviewer examined for it.
+<!-- /rules:review-checklist -->
 
+<!-- rules:review-schema -->
 ## 7. The format a reviewer returns
 
 Exactly one JSON block, with no other text:
@@ -169,9 +172,9 @@ Exactly one JSON block, with no other text:
 }
 ```
 
-`answer` is `yes` or `no`; `UI-VISUAL` alone may also be `unable_to_view`. `prior` is present only when the prompt has a `PRIOR_FINDINGS` block, with one entry per `F`. `caller_searches` is always present: one entry per changed public signature, or an empty list when the plan block says `none`. Without scores (tier S, tier XS) `scores` is left out.
+`answers`, `scores`, `prior`, `caller_searches` and `issues` are arrays of JSON objects, never strings or maps. `answer` is `yes` or `no`; `UI-VISUAL` alone may also be `unable_to_view`. `prior` is present only when the prompt has a `PRIOR_FINDINGS` block, with one entry per `F`. `caller_searches` is always present: one entry per changed public signature, or `[]` when the plan block says `none`. Without scores (tier S, tier XS) `scores` is left out.
 
-**Strict JSON evidence format (enforced by `check_review.py`).** Put this into the rules file as it is.
+**Strict JSON evidence format (enforced by `check_review.py`).**
 
 - A citation is `path:line` or `path:start-end`, with the line numbers of the numbered diff (new side; a removed line by its old-side number). A **hunk citation** has a line inside a hunk of the diff. Other forms: `base:path:line` (an unchanged base line of a file the diff modifies) and `head:path:line` (any line of the reviewed head), each valid only beside a hunk citation; `evidence:prod-<AREA>-<n>.log:<line>` (a numbered line, 1–100, of that file in the `AREA_EVIDENCE` block); `image:<file> — <what is visible>` (a proof image); `plan:risk_areas` (the area's entry in the plan); `<file>:1` (a file the plan names or the repo holds, for something missing) and `not located — <the missing rule>`.
 - Several citations in one field are separated by `;`. A citation field holds citations only; a reason goes in `deduction_reason` or `description`. (Words after a citation and a space are ignored, and so is an item that does not verify when another item of the same field does; in an adjudication `REBUT`, every item must verify.)
@@ -189,10 +192,11 @@ Exactly one JSON block, with no other text:
   | `UI-VISUAL` | `image:<file> — <the faulty region>` | `image:<file> — <what is visible>` for every proof image |
   | `REVERSIBLE` | `Q<n> — <why it cannot be undone>` | nothing |
 
-- `scores`: `G1`..`G7` once each, a number 0–100. Under 100: a `deduction_reason`. Under 95, and exactly 100: a hunk citation, in `evidence` or in `deduction_reason`.
+- `scores`: `G1`..`G7` once each, a number 0–100. Under 100: a `deduction_reason`. Under 95, and exactly 100: a hunk citation (a `path:line` inside a hunk of the diff, never `evidence:`, `base:` or `head:`), in `evidence` or in `deduction_reason`.
 - `prior`: `VERIFIED_FIXED` cites a hunk line; `UPHELD` cites as the original item does.
-- `issues` is always an array of JSON objects, never of strings: `id` (`R1`, `R2`, …: unique, not a checklist or standard ID), `severity` (`P0`, `P1` or `P2`), `category` (the checklist ID or `G1`..`G7` it falls under), `location` (one citation; for a P0 or P1 a hunk citation, or under an `AC-n`, `STUB`, `PLAN-OMISSION`, `PROD-*` or `UI-*` category also `<file>:1`, `not located — <rule>` or `image:<file>`), `description` (not empty), `proposed_fix` (`category` and `proposed_fix` are not checked; a P2's `location` is not checked). For an untouched caller that breaks, `location` is the changed line and the description names the caller as `head:<path>:<line>`.
-- `caller_searches`: one object per changed public signature, with `signature`, `command` and an integer `count`.
+- `issues`: `id` (`R1`, `R2`, …: unique, not a checklist or standard ID), `severity` (exactly `"P0"`, `"P1"` or `"P2"`; a word such as `"important"` is refused), `category` (the checklist ID or `G1`..`G7` it falls under), `location` (one citation; for a P0 or P1 a hunk citation, or under an `AC-n`, `STUB`, `PLAN-OMISSION`, `PROD-*` or `UI-*` category also `<file>:1`, `not located — <rule>` or `image:<file>`), `description` (not empty), `proposed_fix` (`category` and `proposed_fix` are not checked; a P2's `location` is not checked). For an untouched caller that breaks, `location` is the changed line and the description names the caller as `head:<path>:<line>`.
+- `caller_searches`: one object per changed public signature, with `signature` (as the plan block gives it), `command` (a search that contains the signature's name, the last word before `(`) and an integer `count`.
+<!-- /rules:review-schema -->
 
 ## 8. You check the answer — fail closed
 
@@ -202,21 +206,20 @@ You are the author, and you have an interest in a `PASS`. So the checking is don
 python3 "$SKILL/scripts/check_review.py" check --answer "$EV/review-w<wave>-r<round>-<agent>.out" \
   --run-dir "$W/io/review-<agent>" --diff "$W/io/diff.txt" --receipt "$G/receipt.txt" --spec "$W/io/spec.txt" \
   --request "$W/io/request.txt" --plan "$ROOT/.aas/tasks/<slug>.plan.md" --signatures "$EV/signatures.txt" \
-  --mechanical <the value of mech-score.json> --ev "$EV" --repo <your worktree> --base <base sha> --head <head sha> \
-  --agent <agent> --provider <provider> --model <model> \
-  > "$EV/review-w<wave>-r<round>-<agent>.check.json"; echo "exit $?"
+  --mechanical <the `mechanical` field of mech-score.json> --ev "$EV" --repo <your worktree> --base <base sha> --head <head sha> \
+  --model <model> > "$EV/review-w<wave>-r<round>-<agent>.check.json"; echo "exit $?"
 ```
 
-Add `--prior <n>` and one `--prior-severity F<k>=<P0|P1|P2>` for each of `F1..Fn` (the severity that finding carries in the `PRIOR_FINDINGS` block; a score finding on a standard `G1`..`G7` is passed as `P0` when that standard was scored under 70, otherwise as `P1`) when a `PRIOR_FINDINGS` block was sent; the script exits 2 when an `F` has none. Add `--images-answer "$EV/images-w<wave>-r<round>-<agent>.out" --images-run-dir <its run directory>` when that reviewer's image-only call returned an answer (`reviewers.md`, route 2), `--proof-dir "$EV/proof"` for a task with the `UI` area, `--mobile` for a mobile app (with `--ext-pay-requested`, §5, when the request asks for an external payment link), `--request-ref "$EV/request-ref-<id>.txt"` for each saved `REQUEST_REF`, `--callers <its checkout>/.aas/callers.txt` for a seat that was given the author's caller search, `--no-scores` for a tier S or tier XS task, `--stand-in` for a stand-in seat. `--diff`, `--spec` and `--request` are the very block files the prompt was built from. `--run-dir` is the directory the call ran in (`reviewers.md`, "Preparing a call"; a retry has its own): the script refuses an answer file that is not its `out.log` byte for byte, records the command line saved there, and classes a run that did not exit 0 as `TRANSPORT`. The script works out which IDs had to be answered (from the spec, the receipt and the item tables of `production.md` and `ui.md`), checks every citation against the numbered diff, and prints `verdict`, `findings_verified`, `inconclusive`, the scores and `reask`. Exit 0: the answer is well formed and `verdict` is `PASS` or `REJECT`. Exit 1: it is malformed, and `verdict` says what to do (below). Exit 2: you called it wrongly; fix the call. A review whose check file is missing from `$EV` does not count (`handover.md`).
+Add `--prior <n>` and one `--prior-severity F<k>=<P0|P1|P2>` for each of `F1..Fn` (the severity that finding carries in the `PRIOR_FINDINGS` block; a score finding on a standard `G1`..`G7` is passed as `P0` when that standard was scored under 70, otherwise as `P1`) when a `PRIOR_FINDINGS` block was sent; the script exits 2 when an `F` has none. Add `--images-answer "$EV/images-w<wave>-r<round>-<agent>.out" --images-run-dir <its run directory>` when that reviewer's image-only call returned an answer (`reviewers.md`, route 2), `--proof-dir "$EV/proof"` for a task with the `UI` area, `--ext-pay-requested` when the request asks for an external payment link (below), `--request-ref "$EV/request-ref-<id>.txt"` for each saved `REQUEST_REF`, `--callers <its checkout>/.aas/callers.txt` for a seat that was given the author's caller search, `--stand-in` for a stand-in seat. `--diff`, `--spec` and `--request` are the very block files the prompt was built from. `--run-dir` is the directory the call ran in (`reviewers.md`, "Preparing a call"; a retry has its own): the script refuses an answer file that is not its `out.log` byte for byte, or a call that did not run through `preflight.py wrap`; it takes the agent and provider from that wrap's `--agent` (the answer's file name must carry that agent), records the command line and the reasoning effort it shows (`effort`; under `low`, or any effort flag on `agy`, is exit 2), and classes a run that did not exit 0 as `TRANSPORT`. The script works out which IDs had to be answered (from the spec, the receipt and the item tables of `production.md` and `ui.md`), checks every citation against the numbered diff, and prints `verdict`, `findings_verified`, `inconclusive`, the scores and `reask`. Exit 0: the answer is well formed and `verdict` is `PASS` or `REJECT`. Exit 1: it is malformed, and `verdict` says what to do (below). Exit 2: you called it wrongly; fix the call. A review whose check file is missing from `$EV` does not count (`handover.md`).
 
 The rules it implements — a reviewer's result is **inconclusive** if:
 
-- it has an unknown ID, a duplicate ID, a missing ID, an answer that is not `yes`/`no` (apart from `unable_to_view` on `UI-VISUAL`), or more than one JSON block;
+- it has an unknown ID (an item of an area the task does not have is not unknown: its `no` is recorded in `ignored_items`, its `yes` is a finding), a duplicate ID, a missing ID, an answer that is not `yes`/`no` (apart from `unable_to_view` on `UI-VISUAL`), or more than one JSON block;
 - a blocking item is `yes` without evidence of the kind that item requires;
 - a `no` on `AC-n`, `SPEC-DRIFT`, a `PROD-*` item, a `UI-*` item or a P0 item has no citation of the kind §7 gives, or its citation fails the check below;
 - an `issues` entry is not an object, or lacks its own `id`, a valid `severity` or a `description`;
 - the scores do not cover G1..G7 exactly once each, a score is over 100, a score under 100 has no reason, a score under 95 has no `file:line` inside the diff, or a score of 100 has no checked `file:line`;
-- the answer passes the change but `caller_searches` is missing, an entry lacks its command or count, or a signature of `$EV/signatures.txt` has no entry;
+- the answer passes the change but `caller_searches` is missing, an entry lacks its command or count, a signature of `$EV/signatures.txt` has no entry, or a seat checked with `--callers` reports a command that is not one of that file's headings;
 - a `PRIOR_FINDINGS` block was sent and the `prior` list does not answer every `F` with a citation;
 - every blocking finding of that reviewer cites the wrong place.
 
@@ -231,7 +234,9 @@ A `UI-VISUAL` `no` whose description does not match the image (`ui.md` §6) is r
 
 An image-only answer (route 2) counts only once it is recorded: run `check` on that reviewer's review answer again with `--images-answer`, then `merge` again. The answer holds one JSON block with exactly one `answers` entry, `UI-VISUAL`; it replaces only that entry and is checked by the same rules. An image-only answer the script refuses (exit 2) is left out: the reviewer's own `UI-VISUAL` answer stands.
 
-Inconclusive (the script prints `INCONCLUSIVE`) → ask for the answer again, **once**, sending the script's `reask` text: the format errors and this sentence: "do not change any substantive finding, do not turn any blocking finding into a pass; for an item you are not sure is `no`, answer `yes` with a citation". Check the second answer with `--first <the check file of the first answer>`: a second answer that drops a blocking `yes`, a P0/P1 or an `UPHELD` of the first, or that no longer fails on score where the first answer did, is **discarded** and the first result is kept as a rejection (`malformed_substantive`). Still inconclusive → the script classes the content of the answer, by the table in `reviewers.md`, "After each call":
+`STORE-EXT-PAY` has one special path. Whether an external payment link is allowed depends on the storefront and on an entitlement only the account owner can hold; that regional question is never an agent's call (`store.md` §4). When the request asks for the link, check each answer with `--ext-pay-requested "<the request's sentence asking for it, verbatim>"`: a `yes` is then not a P1 and is never argued away; it is recorded in the merged result's `needs_human` as `confirm the external payment link is permitted — …`. Every other finding is handled as usual. Once the result passes, copy that entry verbatim as a `needs_human:` line (you may append ` — <storefronts>`), open the PR and go to station 7; the report stays `NOT DONE` and the task is never auto-merged until the user closes it by its id (`unblocked: N<k> — <the user's words>`). When the request does not ask for it, the link is your own addition and the `yes` is an ordinary P1: take it out.
+
+Inconclusive (the script prints `INCONCLUSIVE`) → ask for the answer again, **once**, sending the script's `reask` text: the format errors and this sentence: "do not change any substantive finding, do not turn any blocking finding into a pass; for an item you are not sure is `no`, answer `yes` with a citation". Save the second answer as `review-w<wave>-r<round>-<agent>-retry.out` beside the first and check it with `--first <the check file of the first answer>` (required for a `-retry` answer, refused for any other): a second answer that drops a blocking `yes`, a P0/P1 or an `UPHELD` of the first, or that no longer fails on score where the first answer did, is **discarded** and the first result is kept as a rejection (`malformed_substantive`). Still inconclusive → the script classes the content of the answer, by the table in `reviewers.md`, "After each call":
 
 - **Malformed but substantive** (`REJECT`, class `malformed_substantive`) — it has at least one blocking item `yes`, one P0/P1 finding, one `UPHELD`, or it **fails on score** (§9), even with a missing field, a missing citation or a misplaced one → that reviewer counts as a **rejection**. A reviewer that fails the change on score and still gives no citation after the one retry has rejected it in substance: it is never treated as a transport failure and never replaced by a stand-in for that reason. The merged result is **REWORK**; its findings reach the fixer verbatim, with the note `not located`. That reviewer is not replaced by anyone.
 - **Transport failure** (`TRANSPORT`) — there is no content to judge → an infrastructure fault, handled by `reviewers.md`.
@@ -255,10 +260,10 @@ The merge is computed, not judged:
 
 ```sh
 python3 "$SKILL/scripts/check_review.py" merge --a "$EV/<…>-<agent A>.check.json" --b "$EV/<…>-<agent B>.check.json" \
-  --head <head sha> --diff <diff fingerprint> --locked-path <each hard-tier or human-only locked file> > "$EV/review-merged.json"
+  --head <head sha> --diff <the 64-hex fingerprint> --receipt "$G/receipt.txt" > "$EV/review-merged.json"
 ```
 
-A tier S docs task passes `--a` only, with `--tier-s`; a tier XS task `--a` only, with `--tier-xs --receipt "$G/receipt.txt"` (refused unless the receipt says `tier: XS`). A review with one independent reviewer (§1) passes `--a` only, with `--one-independent "<reason>"`. The `result` it prints is one of `Consensus PASS`, `Adjudication`, `Score adjudication`, `REWORK`, `No result yet` (with a `note` saying what to do), after an adjudication `PASS after adjudication` or `REWORK`, with `--tier-s` `PASS (tier S, one reviewer)`, with `--tier-xs` `PASS (tier XS, one reviewer)`, and with `--one-independent` `PASS (one independent reviewer)`. The five results with `PASS` in them pass; only `Consensus PASS` and `PASS after adjudication` can make a full review's report `DONE`. The table it applies to two seats:
+`--receipt` is the receipt both seats were checked against; it gives the tier and the locked files, and `--head` and `--diff` must be its `head:` (or `trial merge of:`) sha and its `diff:` fingerprint, or the script exits 2. A tier S or XS receipt takes `--a` only. A review with one independent reviewer (§1) passes `--a` only, with `--one-independent "<reason>"`. The `result` it prints is one of `Consensus PASS`, `Adjudication`, `Score adjudication`, `REWORK`, `No result yet` (with a `note` saying what to do), after an adjudication `PASS after adjudication` or `REWORK`, on a tier S or XS receipt `PASS (tier S, one reviewer)` or `PASS (tier XS, one reviewer)`, and with `--one-independent` `PASS (one independent reviewer)`. The five results with `PASS` in them pass; only `Consensus PASS` and `PASS after adjudication` can make a full review's report `DONE`. The table it applies to two seats:
 
 | Situation | Result |
 |---|---|
@@ -274,32 +279,37 @@ Duplicate findings (same `category`, same start line — a checklist `yes` and t
 
 Three more fields of the merged result:
 
-- `needs_human` — on a passing result, the human work still needed (§1): `review the diff — only <agent> reviewed it (<reason>)` with `--one-independent`; `audit the callers of the changed public signatures — …` when every seat that had signatures to search was given the author's `callers.txt` (or reports a search it cannot have run) and no seat searched itself — two such seats turn `Consensus PASS` and `PASS after adjudication` into `PASS (one independent reviewer)`; and a requested external payment link (§5).
+- `needs_human` — on a passing result, the human work still needed (§1): `review the diff — only <agent> reviewed it (<reason>)` with `--one-independent`; `audit the callers of the changed public signatures — …` when every seat that had signatures to search was given the author's `callers.txt` and no seat searched itself — two such seats turn `Consensus PASS` and `PASS after adjudication` into `PASS (one independent reviewer)`; and a requested external payment link (§5).
 - `reversible_no` — every big decision `Q<n>` a reviewer answered `REVERSIBLE` `yes` for. Each counts as `reversible: no`, whatever its `decision:` line says: the task is never auto-merged (`done_check.py` reads this field).
 - `adjudicate` — with `Adjudication` or `Score adjudication`, the exact `issue_id`s step 1 answers: a checklist ID (`AC-1`), a standard (`G3`) or an issue's own id (`R1`).
 
-**Record the merged result.** `$EV/review-merged.json` is the output of the `merge` command, never a file you write by hand (schema in `handover.md`, "Evidence bundle"): the result, the head and diff fingerprint, the mechanical and effective scores, and per reviewer the verdict, counts, scores, the name and sha256 of its answer file (of the file's bytes as saved), the name and sha256 of its image-only answer file when one was used (`images_answer_file`, `images_answer_sha256`, otherwise `null`), and the name of its check file. The report, `done_check.py` and the evidence bundle read this file. Run `merge` again after every new check and after an adjudication, so the file always shows the newest state.
+**Record the merged result.** `$EV/review-merged.json` is the output of the `merge` command, never a file you write by hand (schema in `handover.md`, "Evidence bundle"): the result, the head and diff fingerprint, the mechanical and effective scores, and per reviewer the verdict, counts, scores, the name and sha256 of its answer file (of the file's bytes as saved), the name and sha256 of its image-only answer file when one was used (`images_answer_file`, `images_answer_sha256`, otherwise `null`), and the name of its check file; `effort`, the reasoning effort of each call (a `low` one is never auto-merged, `handover.md`); and `bound`, the sha256 of the adjudication and rebuttal files. The report, `done_check.py` and the evidence bundle read this file. Run `merge` again after every new check and after an adjudication, so the file always shows the newest state.
 
 **The score of the merged result** — the number the report and the `DONE` condition use: on a consensus `PASS`, take the score of the reviewer with the lower average; on a `PASS` after adjudication, take the score of the reviewer that passed, and the report also shows the other side's score with the word `adjudicated`; on `PASS (one independent reviewer)`, that reviewer's score. `PASS (tier S, one reviewer)` and `PASS (tier XS, one reviewer)` have no score.
 
 **Adjudication.** It has two steps, and a finding is removed only when both go its way.
 
+- Cannot be rebutted: P0; `SCOPE-HARD`; `ORACLE-RED`; `BEHAVIOUR-CHANGE`; `SPEC-DRIFT`; `PROD-UNDECLARED`; any finding that cites a hard-tier or human-only file of the receipt's `locked files:` line; and any `UI-VISUAL` finding when the adjudicator did not view the cited image (its own `UI-VISUAL` result is not `viewed` — from its review answer or its recorded image-only answer — or its rebuttal does not cite `image:<file>` naming an image it described). When the other side has such a finding, `merge` prints `REWORK` at once and there is no adjudication.
+
+<!-- rules:adjudication -->
 *Step 1 — the reviewer that passed examines each finding of the other side.* It checks only the cited locations and returns `CONCUR` or `REBUT` for **each** finding, with a verified `file:line`.
 
-- Cannot be rebutted: P0; `SCOPE-HARD`; `ORACLE-RED`; `BEHAVIOUR-CHANGE`; `SPEC-DRIFT`; `PROD-UNDECLARED`; any finding inside a hard-tier or human-only locked file; and any `UI-VISUAL` finding when the adjudicator did not view the cited image (its own `UI-VISUAL` result is not `viewed` — from its review answer or its recorded image-only answer — or its rebuttal does not cite `image:<file>` naming an image it described). When the other side has such a finding, `merge` prints `REWORK` at once and there is no adjudication.
-- A `REBUT` must cite a line in the diff, or a real file and line in the repo tied to the finding. Missing, wrong or skipped → it counts as `CONCUR`. `merge` verifies it: every citation in the rebuttal's `evidence` must be a line inside a hunk of the numbered diff, a real line of a file at the reviewed head (`path:line` or `head:path:line`), or `image:<file>` as above; a `base:` citation counts only beside one of these. One citation that does not verify makes the whole `REBUT` a `CONCUR`.
+- A `REBUT` must cite a line in the diff, or a real file and line in the repo tied to the finding. Missing, wrong or skipped → it counts as `CONCUR`. `merge` verifies it: every citation in the rebuttal's `evidence` must be a line inside a hunk of the numbered diff, a real line of a file at the reviewed head (`path:line` or `head:path:line`), or, for a `UI-VISUAL` finding, `image:<file>` naming a proof image the adjudicator described in its own review; a `base:` citation counts only beside one of these. One citation that does not verify makes the whole `REBUT` a `CONCUR`.
 
 The adjudicator receives exactly the findings of `adjudicate`, each under its id, and returns exactly one JSON block, one entry per id:
 
 ```json
 {"adjudication": [{"issue_id": "AC-1", "decision": "CONCUR|REBUT", "evidence": "path:line", "reason": "…"}]}
 ```
+<!-- /rules:adjudication -->
 
+<!-- rules:rebuttal -->
 *Step 2 — the reviewer that raised the finding answers each `REBUT`.* One more call to that reviewer, with only its own rebutted findings and, for each, the rebuttal's `evidence` and `reason`. It gets nothing else from the other side: no scores, no answers, no verdict. It returns `WITHDRAW` or `UPHOLD` for each:
 
 ```json
 {"rebuttal_response": [{"issue_id": "R1", "decision": "WITHDRAW|UPHOLD", "evidence": "path:line", "reason": "…"}]}
 ```
+<!-- /rules:rebuttal -->
 
 - A `REBUT` **stands only on a `WITHDRAW`**. One reviewer never overrules the other alone.
 - `UPHOLD`, an entry left out, a malformed answer, or a call that fails after the retry schedule of `reviewers.md` → the finding survives. A failed call here is not replaced by a stand-in.
@@ -308,15 +318,15 @@ The adjudicator receives exactly the findings of `adjudicate`, each under its id
 Save both answers in the evidence directory and write a `call:` line for each. Then let the script decide which findings survive:
 
 ```sh
-python3 "$SKILL/scripts/check_review.py" merge --a <A.check.json> --b <B.check.json> --head <head sha> --diff <diff fingerprint> \
-  --adjudication "$EV/adjudication-w<wave>-r<round>-<agent>.out" --rebuttal "$EV/rebuttal-w<wave>-r<round>-<agent>.out" \
-  --numbered-diff "$W/io/diff.txt" --repo <your worktree> \
-  --locked-path <each hard-tier or human-only locked file> > "$EV/review-merged.json"
+python3 "$SKILL/scripts/check_review.py" merge --a <A.check.json> --b <B.check.json> --head <head sha> --diff <the 64-hex fingerprint> \
+  --receipt "$G/receipt.txt" --numbered-diff "$W/io/diff.txt" --repo <your worktree> \
+  --adjudication "$EV/adjudication-w<wave>-r<round>-<agent>.out" --adjudication-run-dir "$W/io/adjudication-<agent>" \
+  --rebuttal "$EV/rebuttal-w<wave>-r<round>-<agent>.out" --rebuttal-run-dir "$W/io/rebuttal-<agent>" > "$EV/review-merged.json"
 ```
 
-`--numbered-diff` (the numbered diff the reviewers saw) and `--repo` (a checkout that holds the head) are required with `--adjudication`; without them the script exits 2.
+`--numbered-diff` (the numbered diff the reviewers saw) and `--repo` (a checkout that holds the head) are required with `--adjudication`; without them the script exits 2. Each answer file is bound like a review answer: its copy in `$EV` under its own name, the `out.log` of its run directory byte for byte, run by the CLI of the seat that owes it (the adjudication by the passing seat's, the rebuttal by the rejecting seat's), or the script exits 2; a run that did not exit 0 gave no answer, so the findings it concerns survive.
 
-When step 2 was not needed (no `REBUT`) or its call failed, pass a file holding `{}` as `--rebuttal`: every finding then survives. A P2 is never adjudicated; it is recorded and does not block.
+When step 2 was not needed (no `REBUT`) or its call failed, leave out `--rebuttal`: every rebutted finding then survives. A P2 is never adjudicated; it is recorded and does not block.
 
 **Score adjudication.** The reviewer that failed on score must have at least one deduction reason that cites `file:line` (a standard under 95 must carry one, §6).
 

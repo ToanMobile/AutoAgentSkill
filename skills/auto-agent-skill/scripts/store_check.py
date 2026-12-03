@@ -2,7 +2,7 @@
 """Gate step 5: the store rules of references/store.md §2 and §3, on the tracked files of a checkout.
 
 Usage: store_check.py [--repo <checkout>] [--scoped-base <sha>] [--merged-manifest <file>]…
-                      [--set-aside "<path>:<line>=<reason>"]…
+                      [--set-aside "<path>:<line>=N<k>"… --journal <task journal>]
 
 Reads only the files git tracks in <repo> (default: the current directory),
 never build output, plus each --merged-manifest given (the merged
@@ -14,12 +14,20 @@ then the summary line that the gate receipt copies:
 
     store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>
 
-or `store: not applicable` for a repo with no Android or iOS project.
+or `store: not applicable` for a repo with no mobile app. A repo is a mobile app
+when mobile_kind() says so (gate_receipt.py imports it to decide whether
+store.txt is required): `flutter` (a pubspec.yaml on the Flutter SDK), `expo`
+(an app.json with an "expo" key, or an app.json / app.config.* beside or under
+a package.json that depends on expo), `kmp` (an iosMain or appleMain source
+set), `android` (an AndroidManifest.xml), `ios` (an Info.plist or .xcodeproj).
+A Heroku or web app.json alone is none of them.
 
 Critical: AND-001 android:debuggable="true" outside src/debug/; AND-002 a
 component with an <intent-filter> and no android:exported; AND-003 a targetSdk
 below the floor; IOS-001 a usage-description string that is empty or a
-placeholder; IOS-002 a required-reason API in iOS code with no tracked
+placeholder (in an Info.plist, a .strings file, Expo's app.json, or an
+INFOPLIST_KEY_NS…UsageDescription build setting in a .pbxproj or .xcconfig);
+IOS-002 a required-reason API in iOS code with no tracked
 PrivacyInfo.xcprivacy. Warn: AND-101 cleartext traffic with no
 networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
 IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
@@ -35,8 +43,11 @@ does not add is lowered to warn and marked [pre-existing]. A --merged-manifest
 finding is never lowered, unless it is the same code and text as a tracked
 finding lowered in the same run.
 --set-aside: an IOS-002 candidate that is not the API of the table (your own
-`creationDate` property); printed as `IOS-002 set-aside <path>:<line> — <reason>`
-and not counted. Only IOS-002 candidates can be set aside.
+`creationDate` property), as a human confirmed it: N<k> is the k-th
+`needs_human:` line of --journal, `set aside IOS-002 at <path>:<line> — <why>`,
+closed by an `unblocked: N<k> — …` line. Printed as
+`IOS-002 set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002
+candidates can be set aside.
 
 Exit: 0 no critical finding; 2 a critical finding, or bad input (then no
 summary line is printed, so the receipt says the store checks did not run).
@@ -69,7 +80,7 @@ CATEGORIES = [
 IOS_CODE = re.compile(r"\.(swift|m|mm|h|c|cpp)$|/(ios|apple|macos|darwin)\w*Main/.*\.kt$", re.I)
 
 
-class Bad(Exception):
+class Bad(ValueError):
     pass
 
 
@@ -78,6 +89,72 @@ def git(repo, *args):
     if p.returncode != 0:
         raise Bad("git %s: %s" % (" ".join(args), p.stderr.decode("utf-8", "replace").strip()))
     return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def tracked(repo):
+    return [f for f in git(repo, "ls-files", "-z").split("\0") if f]
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def mobile_kind(repo, files=None):
+    """"flutter" | "expo" | "kmp" | "android" | "ios" for a checkout holding a mobile app, else None.
+
+    Reads only tracked files (git ls-files of <repo>); raises Bad (a ValueError) when <repo> is not a checkout."""
+    files = tracked(repo) if files is None else files
+    base = os.path.basename
+
+    def text(p):
+        with open(os.path.join(repo, p), encoding="utf-8", errors="replace") as f:
+            return f.read()
+
+    if any(base(f) == "pubspec.yaml" and re.search(r"(?m)^\s*(sdk:\s*flutter|flutter:)", text(f)) for f in files):
+        return "flutter"
+    packages = {os.path.dirname(f): read_json(os.path.join(repo, f)) or {} for f in files if base(f) == "package.json"}
+
+    def on_expo(d):
+        while True:
+            pkg = packages.get(d, {})
+            if any(isinstance(pkg.get(k), dict) and "expo" in pkg[k] for k in ("dependencies", "devDependencies")):
+                return True
+            if not d:
+                return False
+            d = os.path.dirname(d)
+
+    for f in files:
+        if base(f) == "app.json" and "expo" in (read_json(os.path.join(repo, f)) or {}) \
+                or re.fullmatch(r"app\.(json|config\.(js|ts|mjs|cjs|json))", base(f)) and on_expo(os.path.dirname(f)):
+            return "expo"
+    if any(re.search(r"(^|/)src/(ios|apple)\w*Main/", f) for f in files):
+        return "kmp"
+    if any(base(f) == "AndroidManifest.xml" for f in files):
+        return "android"
+    if any(base(f) == "Info.plist" or ".xcodeproj/" in f for f in files):
+        return "ios"
+    return None
+
+
+def closed_asks(journal):
+    """The journal's needs_human lines in order, as [text, closed by an `unblocked: N<k> — …` line]."""
+    asked = []
+    with open(journal, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"^(?:\S+\s+)?(needs_human|unblocked):\s*(.*?)\s*$", line)
+            if m and m.group(1) == "needs_human":
+                asked.append([m.group(2), False])
+            elif m:
+                ids = re.match(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S", m.group(2))
+                for k in re.findall(r"N(\d+)", ids.group(1)) if ids else []:
+                    if 1 <= int(k) <= len(asked):
+                        asked[int(k) - 1][1] = True
+    return asked
 
 
 def line_of(text, pos):
@@ -153,6 +230,7 @@ def main():
     ap.add_argument("--scoped-base")
     ap.add_argument("--merged-manifest", action="append", default=[])
     ap.add_argument("--set-aside", action="append", default=[])
+    ap.add_argument("--journal")
     try:
         a = ap.parse_args()
     except SystemExit as e:
@@ -170,19 +248,27 @@ def run(a):
     if os.path.realpath(top) != repo:
         raise Bad("--repo must be the top of a checkout: " + top)
     aside = {}
+    if a.set_aside and not a.journal:
+        raise Bad("--set-aside needs --journal (the human's closed needs_human line)")
+    asked = closed_asks(a.journal) if a.set_aside else []
     for s in a.set_aside:
-        m = re.fullmatch(r"(.+):(\d+)=(.+)", s)
-        if not m or not m.group(3).strip():
-            raise Bad("--set-aside wants <path>:<line>=<reason>: " + s)
-        aside[(m.group(1), int(m.group(2)))] = m.group(3).strip()
-    files = [f for f in git(repo, "ls-files", "-z").split("\0") if f]
+        m = re.fullmatch(r"(.+):(\d+)=N(\d+)", s)
+        if not m:
+            raise Bad("--set-aside wants <path>:<line>=N<k>: " + s)
+        k = int(m.group(3))
+        ask = asked[k - 1] if 1 <= k <= len(asked) else None
+        if not ask or not ask[1] or not re.match(r"set aside IOS-002 at %s:%s\b" % (re.escape(m.group(1)), m.group(2)),
+                                                ask[0], re.I):
+            raise Bad("--set-aside %s: N%d is not a closed `needs_human: set aside IOS-002 at %s:%s — …` line"
+                      % (s, k, m.group(1), m.group(2)))
+        aside[(m.group(1), int(m.group(2)))] = "N%d" % k
+    files = tracked(repo)
     base = os.path.basename
     android = [f for f in files if base(f) == "AndroidManifest.xml"]
     plists = [f for f in files if base(f) == "Info.plist"]
-    expo = [f for f in files if base(f) in ("app.json", "app.config.json")]
     ios_project = bool(plists) or any(".xcodeproj/" in f for f in files) or any(re.search(r"/(ios|apple)\w*Main/", f)
                                                                                 for f in files)
-    if not (android or ios_project or expo or a.merged_manifest):
+    if not (mobile_kind(repo, files) or a.merged_manifest):
         print("store: not applicable")
         return 0
     floor, source = floor_of(repo)
@@ -219,6 +305,21 @@ def run(a):
                              text, re.S):
             purpose(p, line_of(text, m.start()), m.group(1), m.group(2) or "", add)
     for p in files:
+        # Xcode's generated Info.plist (GENERATE_INFOPLIST_FILE): the build setting INFOPLIST_KEY_<key> holds the
+        # string, in project.pbxproj (`= "…";` or a bare word up to `;`) or in an .xcconfig (to the end of the line)
+        if p.endswith(".pbxproj"):
+            rx = r'INFOPLIST_KEY_(NS\w+UsageDescription)\s*=\s*("(?:[^"\\]|\\.)*"|[^;\n]*);'
+        elif p.endswith(".xcconfig"):
+            rx = r'(?m)^\s*INFOPLIST_KEY_(NS\w+UsageDescription)(?:\[[^\]]*\])*\s*=[ \t]*(.*?)[ \t]*(?://.*)?$'
+        else:
+            continue
+        text = read(p)
+        for m in re.finditer(rx, text):
+            v = m.group(2).strip()
+            if len(v) >= 2 and v[0] == v[-1] == '"':
+                v = v[1:-1]
+            purpose(p, line_of(text, m.start()), m.group(1), v, add)
+    for p in files:
         if p.endswith(".strings") or base(p) in ("app.json", "app.config.json"):
             text = read(p)
             for m in re.finditer(r'"?(NS\w+UsageDescription)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"', text):
@@ -234,7 +335,7 @@ def run(a):
                 for m in re.finditer(rx, text):
                     ln = line_of(text, m.start())
                     if (p, ln) in aside:
-                        print("IOS-002 set-aside %s:%d — %s" % (p, ln, aside.pop((p, ln))))
+                        print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))))
                         continue
                     if not manifests:
                         add("IOS-002", "critical", p, ln, "%s (%s)" % (m.group(0).strip(), cat))

@@ -18,13 +18,15 @@ Check in order and take the **first** row that matches.
 | 6 | The gate failed only at the test command and a rerun is green, with no Critical, lock, store, proof, lint or build failure — **and** the failing test is not one this task added or changed | `flaky_test` |
 | 7 | The gate returned `UNVERIFIED: tree changed during gate` | `gate_failed` — clean the working tree and gate again **once**; if it repeats, continue like any `gate_failed` |
 | 8 | The gate returned `UNVERIFIED: no test command…` | A direct exit (list below): `needs_human: the repo needs a test command`, state `blocked`, reason `needs_human` |
-| 9 | The gate is `BLOCKED`, or `UNVERIFIED` for another reason (oracle inconclusive…), and the case is neither a direct exit (the list below: a disputed `SEC-001` hit, proof that needs a device this machine lacks, …) nor one of the three under "Gate results that are not ladder cases" below | `gate_failed` (copy the gate's reason, ≤ 200 characters) |
+| 9 | The gate is `BLOCKED`, or `UNVERIFIED` for another reason (oracle inconclusive…), and the case is neither a direct exit (the list below: a disputed `SEC-001` or `SEC-002` hit, proof that needs a device this machine lacks, …) nor one of the three under "Gate results that are not ladder cases" below | `gate_failed` (copy the gate's reason, ≤ 200 characters) |
 | 10 | The rework loop of `review.md` §11 is exhausted or stopped early | `audit_rejected` |
 | 11 | The work run timed out | `stuck: agent run timed out` |
 | 12 | The diff is too large to review, by exactly the limits of `review.md` §3: the whole diff over 400 KB; or, leaving out dependency lock files, over 200 KB or over 3,000 changed lines (added plus removed) | `stuck: diff_too_large` |
 | 13 | The work run ended cleanly without changing anything | `stuck: no_change` |
-| 14 | The same failure digest 3 times in a row | `stuck: same failure 3 times in a row` |
+| 14 | `budget.py … --gate-dir` exits 3: the same failure digest 3 times in a row | `stuck: same failure 3 times in a row` |
 | 15 | Anything else | `stuck: unclassified failure` |
+
+**A failure from timing under machine load** is a flaky test, never a reason to rework code: a gate retry of the command overrides it only for tests the user's `timing_sensitive_tests` names (`SKILL.md`, configuration); otherwise rows 6 and 9 apply as usual.
 
 **A flaky test of your own is not `flaky_test`.** When the test that passes on rerun is one this task added or changed (including the gate result `BLOCKED: oracle: changed test is flaky …`, the only flaky result the gate itself returns), the class is `gate_failed` with the detail "make the test deterministic": fix the seed, the clock, the ordering or the shared state. Rerunning it until green is not a fix.
 
@@ -33,13 +35,14 @@ Check in order and take the **first** row that matches.
 - row 8: the repo has no test command (`needs_human`);
 - `dependency`: the task waits for another task;
 - work only a human can do that blocks the **whole** task (`SKILL.md`, "Work only a human can do"; for example `gate.md` step 6 when required proof needs a device nobody has attached). When it blocks only some ACs, do the rest and report `NOT DONE` instead;
+- `preflight.py` exits 2 because no sandbox can confine reviewer calls here (`SKILL.md`, station 0): `needs_human: install a sandbox for reviewers (<reason>)`;
 - `preflight.py` finds no seat that can be filled (`none`, `SKILL.md` station 0), both other agents cannot be called after the wait schedule of `reviewers.md`, or an outage leaves a seat that no stand-in may fill (`infra`): the author never decides or approves alone. A seat left empty by **policy** is not this exit while the other agent can be called: the agent is not in `providers`, or its file access is not confined (`preflight:`). The review then runs with one independent reviewer (`reviewers.md`): the PR is opened, `needs_human: review the diff — only <agent> reviewed it (<reason>)`, the report is `NOT DONE`, and the task is never auto-merged. No `needs_human: restore <agent>` line is written for a policy exclusion;
-- a tie that the conservative-option rule cannot break, or two voters who disagree on both the option and the conservative option (`SKILL.md`, decision rules): `needs_human` with the question and the options;
+- an undecided vote (`SKILL.md`, "How to vote", steps 3 and 4): `needs_human: decide Q<n> — <the options>`;
 - a plan debate that did not converge in its second wave, or that cannot be narrowed because the plan has fewer than 2 ACs (`plan.md` §7);
 - a bug that cannot be reproduced after two honest attempts (`SKILL.md`, station 0): `needs_human: reproduction steps for <symptom>`;
-- a T3 hand-off when the host has no subagents (T3 below): `needs_human: T3 needs a fresh session …`;
+- a T3 hand-off when neither a subagent nor a confined call of your own CLI is available (T3 below): `needs_human: T3 needs a fresh session …`;
 - `worktree_files.py` exit 2 (`SKILL.md`, station 2): `needs_human: worktree_copy_files lists <path>, which is tracked or not ignored`;
-- **a disputed `SEC-001` hit** (`gate.md` step 3): you believe the finding is a false positive. No agent may clear it and it cannot be suppressed. The gate stays `BLOCKED`; write `needs_human: confirm SEC-001 false positive at <path>:<line>`; state `blocked`, reason `needs_human`; report `NOT DONE`. **No PR is opened and the branch is not pushed**: a real secret must not leave the machine. A hit you agree with is not this case: remove the secret and gate again.
+- **a disputed `SEC-001` or `SEC-002` hit** (`gate.md` step 3): you believe the finding is a false positive. No agent may clear it and it cannot be suppressed. The gate stays `BLOCKED`; write `needs_human: confirm <SEC-001|SEC-002> false positive at <path>:<line>`; state `blocked`, reason `needs_human`; report `NOT DONE`. **No PR is opened and the branch is not pushed**: a real secret must not leave the machine. A hit you agree with is not this case: remove the secret and gate again.
 
 **Gate results that are not ladder cases.** In three cases the gate cannot become `CLEAR` by anything the author does, yet the work is finished and reviewable. None of them climbs the ladder or burns a step. The gate computes a provisional result without the missing piece (`gate.md`, "How the result is computed"); if the rest is `CLEAR`, stations 5 and 6 run, the PR is opened, the report is `NOT DONE`, and the task is **never auto-merged**:
 
@@ -47,13 +50,13 @@ Check in order and take the **first** row that matches.
 |---|---|
 | A human-only locked file the request names, awaiting a human's approval (`gate.md` step 4) | `needs_human: approve the diff of <file> on the PR` |
 | A hard-tier locked file whose review reached `PASS` only after adjudication, with a stand-in seated or with one independent reviewer, not by consensus of two independent reviewers (`gate.md` step 4) | `needs_human: approve the locked-file diff <paths> on the PR` |
-| Evidence of a risk area that cannot be produced on this machine — no dependency audit tool, a planner that needs real credentials, no benchmark environment (`production.md` §2): the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log` | `needs_human: run <what> for <AREA>` (for `DEP`: `needs_human: run a dependency audit for <manifest>`) |
+| Evidence that cannot be produced on this machine, its failed attempt saved: a risk area's run — no dependency audit tool, a planner that needs real credentials, no benchmark environment (`production.md` §2; `$EV/prod-<AREA>-unavailable.log`); a secret scanner the base configures that is not installed here (`gate.md` step 3; `$EV/scan-<tool>-unavailable.log`); the UI measures, with no emulator, simulator or headless renderer for the stack (`ui.md` §5; `$EV/ui-measure-unavailable.log`) | `needs_human: run <what> for <AREA>` (for `DEP`: `needs_human: run a dependency audit for <manifest>`); `needs_human: run <tool> on the branch`; `needs_human: UI measures for <screen> — <reason>` |
 
-Evidence that **could** be produced here and was not is different: the gate is `BLOCKED`, reason `prod: evidence missing for <AREA>`, class `gate_failed` — produce it.
+Evidence that **could** be produced here and was not is different: the gate is `BLOCKED` (`prod: evidence missing for <AREA>`, `secret scan: <tool> configured but not run`), class `gate_failed` — produce it.
 
 `quota` is not `blocked`: the session stops and a later session resumes the task in the state it was in. Every other failure climbs the ladder.
 
-**Failure digest:** reduce the failure to a comparable form: the gate's reason, the last 20 lines of the failing command, the finding codes; drop directory names, line numbers, hex strings and UUIDs. Write it on the `unblock[T#]` line as one token: the first 12 hex digits of the sha256 of that reduced form. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
+**Failure digest:** computed, never written by hand. `budget.py` (section "Budget of a root task") with `--gate-dir "$G"` for a red gate, or `--log <the failing command's output file>` for any other failure, prints `digest: <12 hex>`: the sha256 of the receipt's reasons and the failing commands' last 20 lines, with paths, hex strings and digits normalised. Copy it onto the `unblock[T#]` line. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
 
 ## T2 to T5 — the next step by class
 
@@ -73,7 +76,7 @@ unblock[T3] <class> digest=<digest>: <what was done, ≤ 300 characters>
 | `dependency` | State `blocked`, reason `dependency`, naming the task being waited for. No climbing |
 | `infra` | **T2:** retry after 15 seconds, then 60, then 120. At most 3 times per digest. This schedule covers your own CLI and machine; a call to another agent that fails follows the waits of `reviewers.md`. Still broken → T5, reason `infra`. Not counted as an attempt. A later session that finds the fault gone resumes with `unblocked: infra — resumed by <agent>`; it closes only the `needs_human: restore <agent>` line of that stop (`reviewers.md`), no other `needs_human:` line, and like the quota form resets neither the ladder nor the budget |
 | `merge_conflict` | **T2:** `git fetch`, then `git rebase origin/<base>` if the branch is not pushed, `git merge origin/<base>` if it is (no force-push); gate again; once per digest. **T3:** resolve the conflict per "Resolving conflicts" below, then gate **and review again** (the diff changed). Still conflicting → T5 |
-| `flaky_test` | **T2:** rerun the failing command at most 2 times, stopping at the first green; add a separate item "Fix flaky test: <name>" to the report's "Open gaps" section; gate again. Each digest counts once against the budget. **Both reruns red**, or the **same flaky digest a second time** after its T2 → it is no longer treated as flaky: reclassify as `gate_failed` and follow that path |
+| `flaky_test` | **T2:** rerun the failing command at most 2 times, stopping at the first green; add a separate item "Fix flaky test: <name>" to the report's "Open gaps" section; gate again. **Both reruns red**, or the **same flaky digest a second time** after its T2 → it is no longer treated as flaky: reclassify as `gate_failed` and follow that path |
 | `gate_failed`, `stuck` | **T2:** keep fixing in the current context, at most **2 times per new digest**. Then **T3**, **T4**, **T5** (details below) |
 | `audit_rejected` | Straight to **T5** |
 | `budget_exceeded` | Straight to **T5** |
@@ -92,11 +95,18 @@ gate_diagnostic: <at most 3000 characters of the failing command's output — th
 Then redo the work with a context that is **actually** clean. In order of preference:
 
 1. **A fresh subagent** of your own CLI, when the host has subagents.
-2. **Otherwise** → stop and hand over to a human. Starting a new session yourself is not an option: one that runs headless needs its permission prompts switched off, and there is no sandbox here (`reviewers.md`, "Changing the author"). Write the prompt to `$EV/t3-<n>-prompt.md`, commit what is verified, write `state: <current> → blocked — T3 hand-off` (reason `needs_human`) and `needs_human: T3 needs a fresh session — open <agent> and type "/auto-agent-skill continue task <slug>"; the prompt is at <path>`, write `session: end` and release the lock. The session a human opens resumes from the journal at T3 and writes `unblocked: t3 — resumed by <agent>`: that form closes only this hand-off line and resets neither the ladder nor the budget.
+2. **Otherwise a fresh, read-only call of your own CLI**, when `preflight.json` shows it callable and confined. It is prepared and run like a stand-in call (`reviewers.md`: one checkout with the head copy, `preflight.py wrap`, `run_logged.py start` and `wait`), with the prompt built by `build_prompt.py --station t3 --agent <agent>` (the T3 rules below) and the blocks `SPEC`, `PLAN` and `FAILURE` (the `unblock[T3]` and `gate_diagnostic:` lines). Save the answer as `$EV/t3-w<wave>-r<n>-<agent>.out` and write its `call:` line. Apply its diff in your worktree with `git apply`, exactly as given, commit it, and gate: what you would change in it is the failed approach coming back. An answer with no diff, or one that does not apply, is a run that changed nothing (`no_change:`).
+3. **Neither** → stop and hand over to a human. A writing session you start yourself is not an option: headless write mode needs its permission prompts switched off (`reviewers.md`, "Changing the author"). Write the prompt to `$EV/t3-<n>-prompt.md`, commit what is verified, write `state: <current> → blocked — T3 hand-off` (reason `needs_human`) and `needs_human: T3 needs a fresh session — open <agent> and type "/auto-agent-skill continue task <slug>"; the prompt is at <path>`, write `session: end` and release the lock. The session a human opens resumes from the journal at T3 and writes `unblocked: t3 — resumed by <agent>`: that form closes only this hand-off line and resets neither the ladder nor the budget.
+
+The T3 rules of route 2:
+
+<!-- rules:t3 -->
+The earlier runs of this task failed as the `FAILURE` block describes. Do not repeat the same approach. Read the code in the head copy (`.aas/head`). Answer with exactly one fenced `diff` block: a unified diff against that head, paths relative to the repository root, that meets the `SPEC` within the `PLAN`'s scope and files and adds or changes only the tests the `PLAN` lists. After the block, at most 10 lines: why the earlier approach failed and what this one does differently.
+<!-- /rules:t3 -->
 
 Never carry on in the current context and call it fresh: the point of T3 is to lose the assumptions that produced the failure, and a context that still holds them has not lost them.
 
-The new run receives the spec, the approved plan and the failure notes, with the sentence: **"The earlier runs failed as described below. Do not repeat the same approach."**
+A subagent receives the spec, the approved plan and the failure notes, with the sentence: **"The earlier runs failed as described below. Do not repeat the same approach."**
 
 - A **second** T3 for the same digest is allowed only if the number of errors **dropped** since the previous one.
 - `diff_too_large` skips T3 and goes to T4.
@@ -170,12 +180,12 @@ Two identical `no_change` lines in a row → do not run a third time on that run
 ## Budget of a root task
 
 - **10 unblock steps.** Each T2, T3 or T4 step counts 1; `quota`, `infra` and T5 do not count.
-- **3 hours of active session time**: the time between each `session: start` and its `session: end`, minus the waits for other agents measured on the `call:` lines (`start=<iso> elapsed=<s>`, written by `run_logged.py`; parallel calls count once). Time between sessions is not counted.
+- **3 hours of active session time**: the time between each `session: start` and its `session: end`, minus the waits for other agents (parallel calls count once). Time between sessions is not counted. Because the journal is your own writing, `budget.py` also computes it from the run register: every run of yours extends the active time, and a call's wait is read from the run directory its `call:` line names (`run=`); the larger of the two counts.
 - Both count from the `request:` line, or from the latest `unblocked:` line that carries the user's words.
 - **1 level** of subtasks.
 - A task with n subtasks: the session time is multiplied by `1 + min(n−1, 3)/2`, that is from 1 to 2.5 times. The number of unblock steps is not multiplied.
 
-You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md"` (with `--subtasks <n>` for a split task). Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min)` with the numbers of its last line, and go to T5.
+You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`; `--subtasks <n>` for a split task). It prints the failure's `digest:`. Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min)` with the numbers of its last line, and go to T5. Exit 3 → T1 row 14.
 
 ## Freezing the whole repo
 
@@ -196,7 +206,7 @@ The full gate fails on the base before any change of yours → that is a separat
 - Lowering a score threshold, dropping a gate step, swapping a reviewer.
 - Mis-declaring the change `kind` to dodge the oracle.
 - Saving `prod-<AREA>-unavailable.log` for a run that is possible on this machine, or explaining missing evidence in the report instead of producing it.
-- Calling a `SEC-001` hit a false positive in order to move on: only a human clears it.
+- Calling a `SEC-001` or `SEC-002` hit a false positive in order to move on: only a human clears it.
 - `--no-verify`, force-push, `reset --hard` onto a shared branch.
 - Rerunning your own flaky test until it is green instead of making it deterministic.
 - Continuing in the same context and recording it as a fresh-context run.

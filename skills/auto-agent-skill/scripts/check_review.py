@@ -6,30 +6,44 @@ Usage:
                         --mechanical N [--request-ref FILE]... [--plan FILE] [--signatures FILE] [--callers FILE]
                         [--prior N --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
                         [--images-answer FILE --images-run-dir DIR] [--visual-mismatch REASON]
-                        [--ev DIR] [--repo DIR --base SHA [--head SHA]] [--mobile [--ext-pay-requested SENTENCE]]
-                        [--no-scores] [--final | --first FILE] [--agent NAME] [--provider NAME] [--model NAME] [--stand-in]
-  check_review.py merge --a A.json [--b B.json] --head SHA --diff FINGERPRINT
-                        [--tier-s | --tier-xs --receipt FILE | --one-independent REASON]
-                        [--adjudication FILE --rebuttal FILE --numbered-diff FILE --repo DIR] [--locked-path PATH]...
+                        [--ev DIR] [--repo DIR --base SHA [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
+                        [--first FILE] [--agent NAME] [--provider NAME] [--model NAME] [--stand-in]
+  check_review.py merge --a A.json [--b B.json] --head SHA --diff FINGERPRINT --receipt FILE [--one-independent REASON]
+                        [--adjudication FILE --adjudication-run-dir DIR --numbered-diff FILE --repo DIR
+                         [--rebuttal FILE --rebuttal-run-dir DIR]]
 
 `check` applies review.md section 8 to one answer file, fail closed, and prints
 one JSON object. It decides nothing by taste: it only checks what the text
 defines.
   - The answer is the untouched output of its call: --run-dir is the
     directory `run_logged.py start` wrote; its out.log must equal --answer
-    byte for byte, and its `cmdline` is copied into the output. A run that
-    did not exit 0 is TRANSPORT.
+    byte for byte, and its `cmdline` is copied into the output. That call
+    ran through `preflight.py wrap --agent <agent> … -- <CLI>`, the CLI
+    that agent's (claude, grok, agy), else exit 2: `agent` and `provider`
+    (anthropic, xai, google) are taken from it; --agent and --provider,
+    if given, must agree. --answer is that run's copy in $EV, named
+    `review-w<wave>-r<round>-<agent>[-retry].out`. A run that did not
+    exit 0 is TRANSPORT (`run_exit`). `effort` is the reasoning effort that
+    command line shows (`--reasoning-effort`/`--effort`; `default` without
+    one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
+    The output also carries `receipt_sha256`, which merge compares.
   - Which IDs must be answered: the fixed items (REVERSIBLE included); one
-    `AC-n` per `AC-n:` line of the SPEC file; `ORACLE-RED` when the receipt
+    `AC-n` per `AC-n:` of the SPEC file, one per line or the one-line
+    `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
+    unless the receipt says `tier: S`); `ORACLE-RED` when the receipt
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
     kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` when --plan
     is given; `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
     receipt's `risk areas:` line (`PROD-<AREA>[-<suffix>]`, and
     PROD-SECRET-EXPOSED on every task); every `UI-*` item when
     that line names UI; the four `STORE-*` items when the receipt's `store:`
-    line is not `not applicable` (or with --mobile). The PROD and UI item
+    line is not `not applicable` (or with --mobile; no `store:` line is
+    exit 2). The PROD and UI item
     lists and the PROD severities (P0 only when the cell is exactly `P0`) are
     read from the tables of references/production.md and references/ui.md.
+    An answer for a PROD, UI or STORE item of those tables that was not
+    asked (an area the task does not have) is not an unknown ID: a `no` is
+    listed in `ignored_items`; a `yes` is a finding at the item's severity.
   - Citations: `path:line` or `path:start-end` must fall inside a hunk of the
     numbered diff. `base:path:line` (an unchanged line of a file the diff
     modifies, on the base) and `head:path:line` (a real line of a file at
@@ -38,7 +52,8 @@ defines.
     `not located — <rule>`, a sentence quoted word for word from the request
     (--request and every --request-ref), `image:<file>`,
     `evidence:<file>:<line>` (a file on the receipt and in --ev, the line
-    within its 100-line excerpt), `plan:risk_areas` (PROD-ROLLOUT and
+    within its 100-line excerpt; without --ev, such a citation or a receipt
+    that lists a prod-*.log is exit 2), `plan:risk_areas` (PROD-ROLLOUT and
     PROD-PRIV only: the area's entry in the plan's JSON `risk_areas`).
   - A `no` needs a citation on: the P0 fixed items and `AC-n` (a hunk line);
     `SPEC-DRIFT` (`AC-1: "<sentence>"; AC-2: …`, one verbatim sentence per
@@ -53,16 +68,20 @@ defines.
     images do not show; the seat counts as `unable_to_view`.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
-    --no-scores (tier S or XS receipts only) skips them.
+    A receipt of tier S or XS skips them (`no_scores`).
   - `issues`: objects, each with its own id (not a checklist or standard id),
     a severity P0|P1|P2, a description; a P0/P1 located inside a hunk. An
     issue and a checklist `yes` of the same category at the same start line
     are one finding (heaviest severity, the issue's description kept).
   - `caller_searches`: a passing answer must list one entry (signature,
     command, count) for every line of the --signatures file. A line that is
-    the word `none` is the empty list. `caller_coverage` is `own`, `none`, or
-    `author_search` when the seat was given the author's callers.txt
-    (--callers) or reports a `git grep` or callers.txt search.
+    the word `none` is the empty list. `caller_coverage` is `none` (no
+    signature), `author_search` with --callers (the seat was given the
+    author's callers.txt; each command it reports must be the command of a
+    `## <signature> — <command>` heading of that file) and, fail closed,
+    when the list is missing, else `own`. An entry covers a line when the
+    last identifier before `(` of both is the same (`Cart.add_item(x)` and
+    `add_item`) and its command contains it.
   - With --prior N the `prior` list must answer F1..FN, and every one of
     them needs its original severity: --prior-severity F<n>=P0|P1|P2, once
     per finding. An `UPHELD` (or unanswered) finding blocks at that
@@ -74,11 +93,11 @@ defines.
     --images-run-dir. It holds one JSON block with one `answers` entry,
     `UI-VISUAL`, and nothing else; that entry replaces the `UI-VISUAL` entry
     of --answer and is checked by the same rules. It must come from the same
-    reviewer and round: --answer is named
-    `review-w<wave>-r<round>-<agent>[-retry].out`, the image-only answer
-    `images-w<wave>-r<round>-<agent>[-retry].out`, and <agent> is --agent.
-    An image-only answer that cannot be used is exit 2: run `check` without
-    it, and the reviewer's own `UI-VISUAL` answer stands.
+    reviewer and round: a run of the same agent that exited 0, named
+    `images-w<wave>-r<round>-<agent>[-retry].out`. Its effort is
+    `images_effort`; `effort` is `low` when either run was. An image-only
+    answer that cannot be used is exit 2: run `check` without it, and the
+    reviewer's own `UI-VISUAL` answer stands.
 
 The output carries `answer_file` and `answer_sha256`, the sha256 of the
 answer file's bytes as they are on disk (and `images_answer_file`,
@@ -86,34 +105,50 @@ answer file's bytes as they are on disk (and `images_answer_file`,
 
 Verdicts: PASS, REJECT, INCONCLUSIVE (ask once more, sending `reask`),
 NO_RESULT (an unsubstantiated pass: handle as a transport failure) and
-TRANSPORT (no JSON block, or the run did not exit 0). --final says this
-answer is already the re-asked one: a malformed answer with blocking content
-becomes REJECT, its findings marked `not located`. --first FILE (the check
-output of the first answer) implies --final and discards a second answer
-that dropped a blocking finding of the first, or that no longer fails on
-score where the first did: the first result is kept, as a REJECT. The
-`irreversible` and `needs_human` entries of the first answer are kept.
+TRANSPORT (no JSON block, or the run did not exit 0). The re-asked answer
+is named `…-retry.out` and is checked with --first FILE, the check output
+of the first answer: required for a `-retry` answer and refused for any
+other; that first check must be of the same agent, wave and round, against
+the same receipt, with verdict INCONCLUSIVE, and its answer file must sit
+beside this one with the hash it recorded (else exit 2). On a re-asked
+answer a malformed answer with blocking content becomes REJECT, its
+findings marked `not located`; a second answer that dropped a blocking
+finding of the first, or that no longer fails on score where the first did,
+is discarded: the first result is kept, as a REJECT. The `irreversible` and
+`needs_human` entries of the first answer are kept.
 
 `merge` applies the table of review.md section 10 to two check outputs and
-prints the content of review-merged.json. A blocking finding that cannot be
-rebutted (a P0, ORACLE-RED, BEHAVIOUR-CHANGE, SPEC-DRIFT, PROD-UNDECLARED,
-SCOPE-HARD, one in a --locked-path, a UI-VISUAL finding when the passing
-seat did not view the images) makes the result REWORK at once; otherwise
-`adjudicate` lists the exact `issue_id`s the adjudicator answers. With
---adjudication and --rebuttal (the two answer files of the adjudication) it
-computes which findings survive: a finding is removed only by a REBUT with a
-verified citation followed by a WITHDRAW. The citation is verified against
---numbered-diff (the numbered diff the reviewers saw) and --repo (a checkout
-that holds --head); both are required with --adjudication. Every citation of
-the REBUT must be a line inside a hunk of the diff, a real line of a file at
---head (`path:line` or `head:path:line`), or `image:<file>` naming an image
-the adjudicating reviewer itself viewed (a `base:` citation counts only
-beside one of these); anything else, or no citation, counts as CONCUR.
---tier-s and --tier-xs take one seat checked against a receipt of that tier
-(--tier-xs also reads --receipt, which must say `tier: XS`, and refuses a
-stand-in); a PASS is `PASS (tier S, one reviewer)` or
-`PASS (tier XS, one reviewer)`, with no score. A full merge refuses a seat
-checked with --no-scores.
+prints the content of review-merged.json. --receipt is the receipt every seat
+was checked against (its sha256 must match; recorded as `receipt_sha256`):
+its tier and its `locked files:` line; --head must be its `head:` (or
+`trial merge of:`) sha and --diff its `diff:` fingerprint, 64 hex. Each seat's
+agent and provider are re-derived from its recorded command line (a check
+file that names others is exit 2); "two providers" compares those. Each
+`reviewers` entry carries `check_file`, `check_sha256`, `effort` and
+`ignored_items`. A blocking finding that cannot be rebutted (a P0, ORACLE-RED,
+BEHAVIOUR-CHANGE, SPEC-DRIFT, PROD-UNDECLARED, SCOPE-HARD, one citing a
+hard-tier or human-only file of that line, a UI-VISUAL finding when the
+passing seat did not view the images) makes the result REWORK at once;
+otherwise `adjudicate` lists the exact `issue_id`s the adjudicator answers.
+With --adjudication (and --rebuttal, the answers to its REBUTs; left out,
+none is withdrawn) it computes which findings survive: a finding is removed
+only by a REBUT with a verified citation followed by a WITHDRAW. Each file is
+bound like a check answer: the out.log of its run directory byte for byte,
+run by the CLI of the seat that must answer it (the adjudication by the
+passing seat's, the rebuttal by the rejecting seat's), its copy in the
+directory of --a ($EV) named `<adjudication|rebuttal>-w<wave>-r<round>-<agent>.out`,
+else exit 2; a run that did not exit 0 gave no answer, so every finding survives. `bound`
+records each file's sha256 and `effort` each run's effort. The citation is
+verified against --numbered-diff (the numbered diff the reviewers saw) and
+--repo (a checkout that holds --head); both are required with
+--adjudication. Every citation of the REBUT must be a line inside a hunk of
+the diff, a real line of a file at --head (`path:line` or `head:path:line`),
+or `image:<file>` naming an image the adjudicating reviewer itself viewed (a
+`base:` citation counts only beside one of these); anything else, or no
+citation, counts as CONCUR.
+A tier S or XS receipt takes one seat (tier XS: not a stand-in); a PASS is
+`PASS (tier S, one reviewer)` or `PASS (tier XS, one reviewer)`, with no
+score.
 --one-independent REASON (with --a only) is the review of reviewers.md,
 "One independent reviewer": the other agent is excluded by policy and no
 stand-in is allowed. A PASS becomes `PASS (one independent reviewer)`, which
@@ -127,7 +162,8 @@ seat's `needs_human` entry. `reversible_no` lists every `Q<n>` a seat
 answered REVERSIBLE `yes` for.
 
 Exit codes, check: 0 the answer is well formed (PASS or REJECT); 1 it is
-malformed or the run failed (the verdict says what to do); 2 bad input.
+malformed or the run failed (the verdict says what to do); 2 bad input
+(also any input file that cannot be read or parsed: never a traceback).
 Exit codes, merge: 0 a result was computed; 2 bad input.
 """
 import argparse
@@ -161,10 +197,87 @@ ORDER = {"P0": 0, "P1": 1, "P2": 2}
 PASSING = ("Consensus PASS", "PASS after adjudication", "PASS (tier S, one reviewer)", "PASS (tier XS, one reviewer)",
            "PASS (one independent reviewer)")
 EXCERPT = 100                                              # AREA_EVIDENCE shows a file's last 100 lines, numbered from 1
+EFFORTS = ("low", "medium", "high", "xhigh", "max")        # any other value is under low or unknown: refused
+LOCK_ENTRY = re.compile(r"^(.+?) (\S+) ([0-9a-f]{4,}|-) — (hard tier|human-only tier|soft tier)\b")   # `-`: deleted
 
 
 def item_areas(name):
     return ITEM_AREAS.get(name) or {name.split("-")[1]}
+
+
+AGENT_CLI = {"claude": ("claude", "anthropic"), "grok": ("grok", "xai"), "antigravity": ("agy", "google")}
+
+
+def call_of(cmdline):
+    """(agent, the CLI's own arguments) of a recorded command line. Every reviewer call runs through
+    `preflight.py wrap --agent <agent> … -- <CLI> …` (confinement and a clean environment); a command line that does
+    not, or whose CLI is not that agent's, is exit 2."""
+    for i, arg in enumerate(cmdline[:-1]):
+        if os.path.basename(arg) == "preflight.py" and cmdline[i + 1] == "wrap":
+            rest = cmdline[i + 2:]
+            if "--" not in rest:
+                raise BadInput("the recorded command line runs preflight.py wrap with no `--` before the CLI")
+            own, cli = rest[:rest.index("--")], rest[rest.index("--") + 1:]
+            agent = next((v.split("=", 1)[1] if v.startswith("--agent=") else own[k + 1] for k, v in enumerate(own)
+                          if v.startswith("--agent=") or (v == "--agent" and k + 1 < len(own))), None)
+            if agent not in AGENT_CLI or not cli or os.path.basename(cli[0]) != AGENT_CLI[agent][0]:
+                raise BadInput(f"the recorded call runs {cli[0] if cli else 'nothing'} under preflight.py wrap --agent "
+                               f"{agent}: the agent must be one of {', '.join(AGENT_CLI)} and the CLI its own")
+            return agent, cli
+    raise BadInput("the recorded call did not run through `preflight.py wrap` (reviewers.md, step 5): an unconfined "
+                   "call is not a review")
+
+
+def cli_args(cmdline):
+    return call_of(cmdline)[1]
+
+
+def cli_name(cmdline):
+    return os.path.basename(cli_args(cmdline)[0])
+
+
+def effort_of(cmdline):
+    """The reasoning effort a call ran at, from its recorded command line (`default` without an effort flag).
+    Fail closed: a value under `low` or unknown, or any effort flag on Antigravity (never lowered), is exit 2."""
+    args, found = cli_args(cmdline), None
+    for i, arg in enumerate(args):
+        for flag in ("--reasoning-effort", "--effort"):
+            if arg == flag and i + 1 < len(args):
+                found = args[i + 1]
+            elif arg.startswith(flag + "="):
+                found = arg.split("=", 1)[1]
+    if found is None:
+        return "default"
+    if cli_name(cmdline) == "agy":
+        raise BadInput(f"the Antigravity call ran with effort {found!r}: its effort is never lowered (reviewers.md)")
+    if found.strip().lower() not in EFFORTS:
+        raise BadInput(f"the call ran with effort {found!r}: a reviewer call runs at medium and its one retry at low, "
+                       "never lower (reviewers.md)")
+    return found.strip().lower()
+
+
+def locked_paths(receipt):
+    """Hard-tier and human-only paths of the receipt's `locked files:` line. Fail closed: no line, or an entry that
+    does not parse, is exit 2."""
+    line = next((l.strip() for l in receipt.splitlines() if l.strip().startswith("locked files:")), None)
+    if line is None:
+        raise BadInput("the receipt has no `locked files:` line")
+    value, paths = line[len("locked files:"):].strip(), set()
+    if value == "none":
+        return paths
+    for entry in value.split(" · "):
+        match = LOCK_ENTRY.match(entry.strip())
+        if not match:
+            raise BadInput(f"cannot read the locked-files entry {entry.strip()[:120]!r} of the receipt")
+        if match.group(4) != "soft tier":
+            paths.add(match.group(1))
+    return paths
+
+
+def cited_paths(location):
+    """Every file path a citation field names (`base:`/`head:` prefixes dropped)."""
+    return {path[2:] if path.startswith("./") else path
+            for path in re.findall(r"(?:^|[\s;,`])(?:base:|head:)?([^\s;:,`]+):\d+", str(location))}
 
 
 def start_of(location):
@@ -265,11 +378,16 @@ class Context:
         if not self.files:
             raise BadInput(f"{args.diff} holds no diff (is it the numbered diff of the branch?)")
         self.receipt = read(args.receipt, "receipt") if args.receipt else ""      # `merge` has neither
+        tier = re.search(r"\btier:\s*([A-Z]+)", self.receipt)
+        self.tier = tier.group(1) if tier else None
         self.plan = read(args.plan, "plan") if args.plan else ""
         self.request = "\0".join(normal(read(path, "request")) for path in [args.request] + args.request_ref) if args.request else ""
         self.ev = args.ev
+        self.need_ev = bool(args.receipt)        # `check`: an `evidence:` citation without --ev is exit 2
+        if self.ev and not os.path.isdir(self.ev):
+            raise BadInput(f"--ev {self.ev} is not a directory")
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
-        self.images = []
+        self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
                 raise BadInput(f"--proof-dir {args.proof_dir} is not a directory")
@@ -298,17 +416,20 @@ class Context:
             if not match:
                 return "bad", "evidence: needs a file name"
             name = os.path.basename(match.group(1))
+            if not self.ev:
+                if self.need_ev:
+                    raise BadInput(f"the answer cites evidence:{name}: pass --ev, the evidence directory")
+                return "bad", "an evidence: citation cannot be checked here"
             if name not in self.receipt:
                 return "bad", f"evidence file {name} is not on the receipt"
-            if self.ev and not os.path.isfile(os.path.join(self.ev, name)):
+            if not os.path.isfile(os.path.join(self.ev, name)):
                 return "bad", f"evidence file {name} is not in the evidence directory"
             if not match.group(2):
                 return "bad", f"evidence:{name} needs a line number"
-            if self.ev:
-                with open(os.path.join(self.ev, name), "rb") as handle:
-                    lines = len(handle.read().splitlines())
-                if not 1 <= int(match.group(2)) <= min(lines, EXCERPT):
-                    return "bad", f"evidence:{name}:{match.group(2)} is not a numbered line of its excerpt (1-{min(lines, EXCERPT)})"
+            with open(os.path.join(self.ev, name), "rb") as handle:
+                lines = len(handle.read().splitlines())
+            if not 1 <= int(match.group(2)) <= min(lines, EXCERPT):
+                return "bad", f"evidence:{name}:{match.group(2)} is not a numbered line of its excerpt (1-{min(lines, EXCERPT)})"
             return "evidence", name
         match = CITE.match(token)
         if not match:
@@ -429,9 +550,10 @@ def json_blocks(text):
 
 def expected_ids(args, ctx, prod, ui):
     ids = dict(FIXED)
-    acs = sorted({int(n) for n in re.findall(r"^\s*AC-(\d+)\s*:", read(args.spec, "spec"), re.M)})
-    if not acs:
-        raise BadInput(f"{args.spec} has no `AC-n:` line")
+    # one `AC-n:` per line, or the one-line `spec:` form (`AC-1: … ; AC-2: …`), as check_plan.py reads them
+    acs = sorted({int(n) for n in re.findall(r"(?:^|(?<=[\s|;]))AC-(\d+)\s*:", read(args.spec, "spec"))})
+    if not acs and ctx.tier != "S":
+        raise BadInput(f"{args.spec} has no `AC-n:` line (only a docs-only tier S task may have none)")
     ids.update({f"AC-{n}": "P1" for n in acs})
     ctx.acs = acs
     receipt = ctx.receipt
@@ -453,9 +575,16 @@ def expected_ids(args, ctx, prod, ui):
             ids[name] = severity
     if "UI" in areas:
         ids.update({name: "P1" for name in ui})
-    store_line = next((l for l in receipt.splitlines() if l.strip().startswith("store:")), "")
-    if args.mobile or (store_line and "not applicable" not in store_line):
+    store_line = next((l for l in receipt.splitlines() if l.strip().startswith("store:")), None)
+    if store_line is None:
+        raise BadInput("the receipt has no `store:` line")
+    if re.search(r"\bprod-[A-Z]+-(?:\d+|unavailable)\.log\b", receipt) and not args.ev:
+        raise BadInput("the receipt lists area evidence (prod-*.log): pass --ev, the evidence directory")
+    if args.mobile or "not applicable" not in store_line:        # a mobile receipt implies --mobile
         ids.update({name: "P1" for name in STORE})
+    # known items of an area this task does not have: the prompt lists them all; an answer for one is not asked for
+    known = {**prod, **{name: "P1" for name in ui}, **{name: "P1" for name in STORE}}
+    ctx.inactive = {name: severity for name, severity in known.items() if name not in ids}
     return ids
 
 
@@ -464,7 +593,8 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
 
     `visual` is the `UI-VISUAL` entry of the image-only answer, when there is one: it replaces this answer's own.
     `raised` maps F<n> to the severity that prior finding was raised at."""
-    facts = {"yes": [], "findings": [], "upheld": [], "ui_visual": "n/a", "scores": {}, "images": [], "irreversible": [], "human": []}
+    facts = {"yes": [], "findings": [], "upheld": [], "ui_visual": "n/a", "scores": {}, "images": [], "irreversible": [],
+             "human": [], "ignored": []}
     seen = {}
     answers = block.get("answers")
     if not isinstance(answers, list):
@@ -481,6 +611,12 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             problems.append(f"{name}: answered twice")
             continue
         seen[name] = answer
+        inactive = name not in ids and name in ctx.inactive
+        if inactive and answer != "yes":
+            facts["ignored"].append(name)     # an item of an area the task does not have: not asked, recorded
+            continue
+        if inactive:                          # a defect reported under it still counts (fail closed)
+            ids = {**ids, name: ctx.inactive[name]}
         if name not in ids:
             problems.append(f"{name}: unknown ID")
             continue
@@ -499,7 +635,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 facts["irreversible"].append({"decision": decision.group(0) if decision else "not located",
                                               "reason": str(evidence)[:600]})
             continue
-        if name == "UI-VISUAL":
+        if name == "UI-VISUAL" and not inactive:
             named = [detail for kind, detail in cites if kind == "image"]
             facts["images"] = [image for image, _ in named]
             if args.visual_mismatch:
@@ -710,24 +846,39 @@ def prior_severities(args):
     return found
 
 
-ANSWER_NAME = re.compile(r"^(review|images)-w(\d+)-r(\d+)-(.+?)(?:-retry)?\.out$", re.I)
+ANSWER_NAME = re.compile(r"^(review|images)-w(\d+)-r(\d+)-(claude|grok|antigravity)(-retry)?\.out$")
 
 
-def images_entry(args, ids):
-    """The `UI-VISUAL` entry of the image-only answer, its file name and the sha256 of its bytes. Fail closed: exit 2."""
+def answer_name(path, station, agent, run_dir):
+    """(wave, round, retry) of an answer file named `<station>-w<wave>-r<round>-<agent>[-retry].out` (reviewers.md,
+    "After each call", step 2), <agent> the one its run shows. Its copy in $EV, never the run's out.log. Else exit 2."""
+    name = os.path.basename(path)
+    match = ANSWER_NAME.match(name)
+    if not match or match.group(1) != station or match.group(4) != agent:
+        raise BadInput(f"{name}: the answer of this {agent} call is named {station}-w<wave>-r<round>-{agent}[-retry].out "
+                       "(reviewers.md, \"After each call\", step 2)")
+    if os.path.realpath(path) == os.path.realpath(os.path.join(run_dir, "out.log")):
+        raise BadInput(f"{path} is the run's out.log: check the copy in $EV")
+    return int(match.group(2)), int(match.group(3)), bool(match.group(5))
+
+
+def images_entry(args, ids, agent, review):
+    """The `UI-VISUAL` entry of the image-only answer, its file name, the sha256 of its bytes and the effort of its
+    run. Fail closed: exit 2."""
     name = os.path.basename(args.images_answer)
     hint = "run `check` without --images-answer and the reviewer's own UI-VISUAL answer stands"
     if "UI-VISUAL" not in ids:
         raise BadInput("--images-answer is for a task with the UI area: the receipt's `risk areas:` line does not name UI")
-    review, images = ANSWER_NAME.match(os.path.basename(args.answer)), ANSWER_NAME.match(name)
-    if not args.agent or not review or review.group(1).lower() != "review" or not images or images.group(1).lower() != "images":
-        raise BadInput("--images-answer needs --agent, an --answer named review-w<wave>-r<round>-<agent>[-retry].out and an "
-                       "image-only answer named images-w<wave>-r<round>-<agent>[-retry].out")
-    if (images.group(4).lower() != args.agent.lower() or review.group(4).lower() != args.agent.lower()
-            or (int(images.group(2)), int(images.group(3))) != (int(review.group(2)), int(review.group(3)))):
-        raise BadInput(f"{name} is not the image-only answer of {args.agent} for the wave and round of "
-                       f"{os.path.basename(args.answer)}: an image-only answer replaces only its own reviewer's UI-VISUAL entry")
     data = read_bytes(args.images_answer, "image-only answer")
+    cmdline, code = run_record(args.images_run_dir, data, "--images-answer")
+    if call_of(cmdline)[0] != agent:
+        raise BadInput(f"{name} was answered by {call_of(cmdline)[0]}, not by {agent}: an image-only answer replaces only "
+                       "its own reviewer's UI-VISUAL entry")
+    if code != 0:
+        raise BadInput(f"the image-only run {args.images_run_dir} exited {code}: it gave no answer; {hint}")
+    if answer_name(args.images_answer, "images", agent, args.images_run_dir)[:2] != review[:2]:
+        raise BadInput(f"{name} is not the image-only answer of {agent} for the wave and round of "
+                       f"{os.path.basename(args.answer)}")
     blocks = json_blocks(data.decode("utf-8", "replace"))
     if len(blocks) != 1:
         raise BadInput(f"{name} holds {len(blocks) or 'no'} JSON block{'s' if len(blocks) > 1 else ''}, not one: {hint}")
@@ -737,7 +888,7 @@ def images_entry(args, ids):
             and str(answers[0].get("id", "")).strip() == "UI-VISUAL")
     if not only or any(block.get(key) for key in ("scores", "issues", "prior", "caller_searches")):
         raise BadInput(f"{name} must hold exactly one `answers` entry, UI-VISUAL, and nothing else: {hint}")
-    return answers[0], name, hashlib.sha256(data).hexdigest()
+    return answers[0], name, hashlib.sha256(data).hexdigest(), effort_of(cmdline)
 
 
 def bad_reasons(cites):
@@ -749,27 +900,46 @@ def bad_reasons(cites):
 
 def check_signatures(args, block, problems):
     """Check `caller_searches`; return the seat's caller coverage: `none` (no signature changed), `own` (it searched
-    itself) or `author_search` (it was given the author's callers.txt, or reports a `git grep` or callers.txt search)."""
+    itself, whatever command it ran) or `author_search` (--callers: it was given the author's callers.txt; it has no
+    search tool, so every search it reports must be the command of a heading of that file; also, fail closed, when
+    the answer has no `caller_searches` list though signatures changed)."""
     wanted = [line.strip() for line in read(args.signatures, "signatures file").splitlines()
               if line.strip() and line.strip().lower() != "none"] if args.signatures else []      # `none` is the empty list
+    headings = set()
     if args.callers:
-        read(args.callers, "callers file")
+        for heading in re.findall(r"^##[ \t]+(.+?)[ \t]*$", read(args.callers, "callers file"), re.M):
+            headings |= {normal(heading), normal(heading.split(" — ", 1)[-1])}
+        if wanted and not headings:
+            raise BadInput(f"--callers {args.callers} has no `## <signature> — <command>` heading")
     searches = block.get("caller_searches")
     if not isinstance(searches, list):
         problems.append("`caller_searches` is missing: list one search (signature, command, count) per changed public signature, or an empty list when none changed")
         return "none" if not wanted else "author_search"
-    done, copied = [], False
+    done = []
     for entry in searches:
         if isinstance(entry, dict) and str(entry.get("command", "")).strip() and isinstance(entry.get("count"), int) and not isinstance(entry.get("count"), bool):
             command = normal(str(entry["command"]))
-            done.append(str(entry.get("signature", "")))
-            copied = copied or bool(re.search(r"\bgit\b.*\bgrep\b|callers\.txt", command))
+            done.append((str(entry.get("signature", "")), command))
+            if args.callers and command not in headings:
+                problems.append(f"caller_searches: `{command[:120]}` is not the command of a heading of the author's "
+                                "callers file: report each search with the command its heading shows")
         else:
             problems.append("a `caller_searches` entry needs signature, command and an integer count")
     for name in wanted:
-        if not any(name in have or (have and have in name) for have in done):
-            problems.append(f"caller_searches: no search for {name}")
-    return "none" if not wanted else "author_search" if copied or args.callers else "own"
+        key = identifier(name)
+        if not key or not any(identifier(have) == key and key in command for have, command in done):
+            problems.append(f"caller_searches: no search for {name} (an entry whose signature names `{key}` "
+                            "and whose command searches for it)")
+    return "none" if not wanted else "author_search" if args.callers else "own"
+
+
+def identifier(signature):
+    """The name a caller search looks for: the last identifier before `(` (`Cart.add_item(x)` -> `add_item`)."""
+    head = str(signature).split("(", 1)[0]
+    while re.search(r"<[^<>]*>", head):
+        head = re.sub(r"<[^<>]*>", "", head)          # type parameters: `fn parse<T>(` -> parse
+    found = re.findall(r"[A-Za-z_$][\w$]*", head)
+    return found[-1] if found else ""
 
 
 def dedupe(items):
@@ -793,7 +963,7 @@ def run_record(run_dir, data, flag):
     """The answer must be the untouched output of a finished run_logged.py run: its out.log byte for byte.
     Returns (the recorded command line, the run's exit code). Bad input: exit 2."""
     if not run_dir:
-        raise BadInput(f"{flag} needs its run directory (--run-dir / --images-run-dir): the one run_logged.py start wrote")
+        raise BadInput(f"{flag} needs its run directory: the one run_logged.py start wrote")
     paths = {name: os.path.join(run_dir, name) for name in ("out.log", "exit", "cmdline")}
     if read_bytes(paths["out.log"], "run output") != data:
         raise BadInput(f"{flag} is not byte for byte the out.log of {run_dir}: copy the answer untouched")
@@ -807,26 +977,69 @@ def run_record(run_dir, data, flag):
     return cmdline, int(code)
 
 
+def first_check(args, agent, named):
+    """The check output of the first answer, for a re-asked (`-retry`) answer; None for a first answer. A re-ask is
+    only of the same agent, wave and round, after an INCONCLUSIVE first answer, against the same receipt; that first
+    answer stays in $EV beside this one with the hash its check recorded. Anything else is exit 2."""
+    if not named[2]:
+        if args.first:
+            raise BadInput(f"--first is for a re-asked answer, named review-w{named[0]}-r{named[1]}-{agent}-retry.out")
+        return None
+    if not args.first:
+        raise BadInput(f"{os.path.basename(args.answer)} is a re-asked answer: pass --first, the check file of "
+                       f"review-w{named[0]}-r{named[1]}-{agent}.out")
+    try:
+        first = json.loads(read(args.first, "first check output"))
+    except ValueError as err:
+        raise BadInput(f"--first {args.first} is not JSON: {err}")
+    want = f"review-w{named[0]}-r{named[1]}-{agent}.out"
+    if (not isinstance(first, dict) or not all(isinstance(first.get(key), list) for key in
+            ("irreversible", "needs_human", "blocking_yes", "upheld", "findings_verified"))
+            or not all(isinstance(first.get(key), int) and not isinstance(first.get(key), bool) for key in ("P0", "P1"))):
+        raise BadInput(f"--first {args.first} is not the output of `check_review.py check`")
+    if first.get("answer_file") != want or first.get("agent") != agent:
+        raise BadInput(f"--first {args.first} checked {first.get('answer_file')}, not {want}: a re-ask is checked against "
+                       "the first answer of the same agent, wave and round")
+    if first.get("verdict") != "INCONCLUSIVE":
+        raise BadInput(f"the first answer {want} was {first.get('verdict')}, not INCONCLUSIVE: only an inconclusive "
+                       "answer is asked again (a PASS or REJECT stands; a transport failure is called again, not re-asked)")
+    if first.get("receipt_sha256") != hashlib.sha256(read_bytes(args.receipt, "receipt")).hexdigest():
+        raise BadInput(f"--first {args.first} was checked against another receipt")
+    kept = os.path.join(os.path.dirname(os.path.abspath(args.answer)), want)
+    if hashlib.sha256(read_bytes(kept, "first answer")).hexdigest() != first.get("answer_sha256"):
+        raise BadInput(f"{kept} is not the answer --first {args.first} checked (sha256 differs): keep both files")
+    return first
+
+
 def run_check(args):
     prod, ui, source = reference_items()
     ctx = Context(args)
     ids = expected_ids(args, ctx, prod, ui)
     raised = prior_severities(args)
-    tier = re.search(r"\btier:\s*([A-Z]+)", ctx.receipt)
-    tier = tier.group(1) if tier else None
-    if args.no_scores and tier not in ("S", "XS"):
-        raise BadInput(f"--no-scores is for tier S and tier XS; the receipt says tier: {tier or '(none)'}")
+    tier = ctx.tier
+    args.no_scores = tier in ("S", "XS")          # the tier table of SKILL.md: no G1-G7 scores on these tiers
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
         raise BadInput("--visual-mismatch takes what the image shows instead, and is for a task with the UI area")
     if args.ext_pay_requested is not None and ("STORE-EXT-PAY" not in ids or not ctx.quoted(args.ext_pay_requested)):
         raise BadInput("--ext-pay-requested takes the request's sentence asking for the link, word for word, on a mobile task")
-    visual, images_file, images_sha = images_entry(args, ids) if args.images_answer else (None, None, None)
+    if args.images_run_dir and not args.images_answer:
+        raise BadInput("--images-run-dir goes with --images-answer")
     data = read_bytes(args.answer, "answer")
     run, run_code = run_record(args.run_dir, data, "--answer")
+    agent = call_of(run)[0]
+    provider = AGENT_CLI[agent][1]
+    for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
+        if given is not None and given.strip().lower() != derived:
+            raise BadInput(f"{flag} {given} disagrees with the recorded call ({derived}, from `preflight.py wrap --agent`): "
+                           "the agent and provider are read from the run, never from a flag")
+    named = answer_name(args.answer, "review", agent, args.run_dir)
+    first = first_check(args, agent, named)
+    effort = effort_of(run)
+    visual = images_file = images_sha = images_effort = None
     if args.images_answer:
-        run_record(args.images_run_dir, read_bytes(args.images_answer, "image-only answer"), "--images-answer")
+        visual, images_file, images_sha, images_effort = images_entry(args, ids, agent, named)
     raw = data.decode("utf-8", "replace")
-    out = {"verdict": "TRANSPORT", "reject_kind": None, "class": "transport", "agent": args.agent, "provider": args.provider,
+    out = {"verdict": "TRANSPORT", "reject_kind": None, "class": "transport", "agent": agent, "provider": provider,
            "model": args.model, "stand_in": bool(args.stand_in), "answer_file": os.path.basename(args.answer),
            "answer_sha256": hashlib.sha256(data).hexdigest(), "images_answer_file": images_file,
            "images_answer_sha256": images_sha, "ids_asked": sorted(ids),
@@ -834,7 +1047,11 @@ def run_check(args):
            "llm_avg": None, "mechanical": args.mechanical, "effective": None, "score_pass": None, "ui_visual": "n/a",
            "images_cited": [], "findings_verified": [], "inconclusive": [], "reask": "", "errors": [],
            "tier": tier, "no_scores": bool(args.no_scores), "run_dir": os.path.abspath(args.run_dir), "run_cmdline": run,
-           "caller_coverage": None, "irreversible": [], "needs_human": [], "visual_mismatch": args.visual_mismatch}
+           "run_exit": run_code, "images_effort": images_effort,
+           # the seat's effort: `low` when either of its runs was (the one Grok retry), a merge blocker downstream
+           "effort": "low" if "low" in (effort, images_effort) else effort, "receipt_sha256": hashlib.sha256(read_bytes(args.receipt, "receipt")).hexdigest(),
+           "caller_coverage": None, "irreversible": [], "needs_human": [], "ignored_items": [],
+           "visual_mismatch": args.visual_mismatch}
     blocks = json_blocks(raw)
     if run_code != 0 or not blocks:
         out["inconclusive"] = [f"the run exited {run_code}" if run_code != 0 else "no JSON block in the answer"]
@@ -853,6 +1070,7 @@ def run_check(args):
     out["upheld"] = [f["id"] for f in facts["upheld"]]
     out["ui_visual"], out["images_cited"] = facts["ui_visual"], facts["images"]
     out["irreversible"], out["needs_human"] = facts["irreversible"], facts["human"]
+    out["ignored_items"] = facts["ignored"]
 
     score_fail = False
     if not args.no_scores and len(facts["scores"]) == 7:
@@ -870,11 +1088,9 @@ def run_check(args):
     out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems)
     if not substantive:
         problems += signature_problems
-    first = None
-    if args.first:
-        first = json.loads(read(args.first, "first check output"))
+    if first is not None:
         for key in ("irreversible", "needs_human"):          # a second answer never takes these back
-            out[key] += [item for item in first.get(key) or [] if item not in out[key]]
+            out[key] += [item for item in first[key] if item not in out[key]]
         dropped = [name for name in first.get("blocking_yes", []) + first.get("upheld", []) if name not in out["blocking_yes"] + out["upheld"]]
         first_blocking = first.get("P0", 0) + first.get("P1", 0)
         score_turned = first.get("score_pass") is False and not score_fail      # failed on score, now does not
@@ -891,7 +1107,7 @@ def run_check(args):
                     item["location"], item["verified"] = "not located", True
             first["irreversible"], first["needs_human"] = out["irreversible"], out["needs_human"]
             return first, 1
-    final = bool(args.final or args.first)
+    final = first is not None
     out["inconclusive"] = problems
     kind = "P0" if out["P0"] else "P1" if (out["P1"] or out["blocking_yes"] or out["upheld"]) else "SCORE" if score_fail else None
     if not problems:
@@ -933,9 +1149,9 @@ def rebuttable(item, passing, locked):
     this script does not know, nor the items of NOT_REBUTTABLE, SCOPE-HARD, a finding in a locked file, or a UI-VISUAL
     finding when the adjudicator did not view the images."""
     name, category = item["id"], item.get("category") or item["id"]
-    path = str(item.get("location", "")).split(":")[0]
     return not (item["severity"] not in ("P1", "score") or category in NOT_REBUTTABLE or name in NOT_REBUTTABLE
-                or category.startswith("SCOPE-HARD") or name.startswith("SCOPE-HARD") or path in locked
+                or category.startswith("SCOPE-HARD") or name.startswith("SCOPE-HARD")
+                or (cited_paths(item.get("location", "")) | cited_paths(item.get("evidence", ""))) & locked
                 or ("UI-VISUAL" in (name, category) and passing.get("ui_visual") != "viewed"))
 
 
@@ -962,19 +1178,66 @@ def survivors(rejecting, passing, adjudication, rebuttal, locked, ctx):
     return left
 
 
+SEAT_KEYS = {"verdict", "findings_verified", "caller_coverage", "tier", "no_scores", "effort", "receipt_sha256",
+             "run_cmdline", "agent", "provider", "P0", "P1", "P2", "blocking_yes", "upheld", "needs_human", "irreversible"}
+
+
+def load_seat(path):
+    """A check output, its fields of the right types, its agent and provider those of its recorded run. Else exit 2."""
+    seat = json.loads(read(path, "check output"))
+    if (not isinstance(seat, dict) or not SEAT_KEYS <= set(seat) or not isinstance(seat["run_cmdline"], list)
+            or not all(isinstance(seat[key], list) for key in ("findings_verified", "blocking_yes", "upheld",
+                                                                "needs_human", "irreversible"))
+            or not all(isinstance(item, dict) and {"id", "severity", "location"} <= set(item)
+                       for item in seat["findings_verified"])
+            or not all(isinstance(item, dict) and "decision" in item for item in seat["irreversible"])):
+        raise BadInput(f"{path} is not the JSON printed by `check_review.py check` (of this version)")
+    agent = call_of([str(arg) for arg in seat["run_cmdline"]])[0]
+    if (seat["agent"], seat["provider"]) != (agent, AGENT_CLI[agent][1]):
+        raise BadInput(f"{path} names {seat['agent']}/{seat['provider']}, but its recorded call is {agent}'s: "
+                       "the agent and provider are those of the run")
+    return seat
+
+
+def receipt_commit(receipt, head, diff):
+    """`--head` and `--diff` must be the receipt's: `head:` (or `trial merge of:`) and the `diff:` fingerprint."""
+    if not re.fullmatch(r"[0-9a-f]{64}", diff or ""):
+        raise BadInput(f"--diff {diff!r} is not a 64-hex fingerprint: pass only the first field diff_fingerprint.py "
+                       "prints (`| cut -d' ' -f1`)")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head or ""):
+        raise BadInput(f"--head {head!r} is not a full commit sha")
+    heads = set(re.findall(r"^\s*base:\s*\S+\s+head:\s*([0-9a-f]{40,64})\b", receipt, re.M))
+    heads |= set(re.findall(r"^\s*trial merge of:\s*([0-9a-f]{40,64})\b", receipt, re.M))
+    prints = set(re.findall(r"^\s*diff:\s*([0-9a-f]{64})\b", receipt, re.M))
+    if head not in heads:
+        raise BadInput(f"--head {head} is not the head the receipt was written for ({', '.join(sorted(heads)) or 'none'}):"
+                       " review and merge the head the gate passed")
+    if prints != {diff}:
+        raise BadInput(f"--diff {diff} is not the receipt's diff fingerprint ({', '.join(sorted(prints)) or 'none'})")
+
+
 def run_merge(args):
-    a = json.loads(read(args.a, "check output"))
-    b = json.loads(read(args.b, "check output")) if args.b else None
+    a = load_seat(args.a)
+    b = load_seat(args.b) if args.b else None
     seats = [a] + ([b] if b else [])
-    for seat in seats:
-        if not {"verdict", "findings_verified", "caller_coverage", "tier", "no_scores"} <= set(seat):
-            raise BadInput("--a and --b take the JSON printed by `check_review.py check` (of this version)")
-    if not (args.tier_s or args.tier_xs) and any(seat["no_scores"] for seat in seats):
-        raise BadInput("a seat was checked with --no-scores: that is tier S or tier XS (--tier-s, --tier-xs)")
-    ctx = None
-    if args.adjudication or args.rebuttal:
-        if not (args.adjudication and args.rebuttal):
-            raise BadInput("--adjudication and --rebuttal go together (a missing rebuttal answer: pass an empty JSON object file)")
+    receipt = read_bytes(args.receipt, "receipt")
+    receipt_sha = hashlib.sha256(receipt).hexdigest()
+    if any(seat["receipt_sha256"] != receipt_sha for seat in seats):
+        raise BadInput(f"a seat was checked against another receipt than --receipt {args.receipt}")
+    receipt = receipt.decode("utf-8", "replace")
+    receipt_commit(receipt, args.head, args.diff)
+    if b is not None and os.path.realpath(args.a) == os.path.realpath(args.b):
+        raise BadInput("--a and --b are the same check file")
+    tier = re.search(r"\btier:\s*([A-Z]+)", receipt)
+    tier = tier.group(1) if tier else None
+    locked = locked_paths(receipt)
+    ctx, bound, extra_effort = None, {}, {}
+    for flag in ("adjudication", "rebuttal"):
+        if getattr(args, f"{flag}_run_dir") and not getattr(args, flag):
+            raise BadInput(f"--{flag}-run-dir goes with --{flag}")
+    if args.rebuttal and not args.adjudication:
+        raise BadInput("--rebuttal answers an adjudication: it needs --adjudication")
+    if args.adjudication:
         if not (args.numbered_diff and args.repo):
             raise BadInput("--adjudication needs --numbered-diff FILE (the numbered diff the reviewers saw) and --repo DIR "
                            "(a checkout that holds --head): a rebuttal's citation is verified against them")
@@ -983,6 +1246,23 @@ def run_merge(args):
         ctx = Context(argparse.Namespace(diff=args.numbered_diff, receipt=None, plan=None, request=None, ev=None,
                                          repo=args.repo, base=None, proof_dir=None))
         ctx.rev = args.head
+        answers, ev = {}, os.path.dirname(os.path.realpath(args.a))
+        for flag in ("adjudication", "rebuttal"):
+            path = getattr(args, flag)
+            if path:
+                data = read_bytes(path, f"{flag} answer")
+                run_dir = getattr(args, f"{flag}_run_dir")
+                cmdline, code = run_record(run_dir, data, f"--{flag}")
+                name = os.path.basename(path)
+                # done_check rechecks each bound file by its name in $EV, the directory of the check files
+                if (os.path.dirname(os.path.realpath(path)) != ev or name in bound
+                        or not re.fullmatch(rf"{flag}-w\d+-r\d+-{call_of(cmdline)[0]}(-retry)?\.out", name)):
+                    raise BadInput(f"--{flag} {path}: pass its copy in $EV ({ev}), the directory of --a, named "
+                                   f"{flag}-w<wave>-r<round>-{call_of(cmdline)[0]}.out, never a run's out.log")
+                extra_effort[flag] = effort_of(cmdline)
+                bound[name] = hashlib.sha256(data).hexdigest()
+                # a run that did not exit 0 gave no answer: every finding it would have removed survives
+                answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {}) if code == 0 else {})
     stand_in = any(seat.get("stand_in") for seat in seats)
     result, note, rework, score_of, adjudicate = None, "", [], None, []
     by = {seat.get("agent") or f"seat {i + 1}": seat for i, seat in enumerate(seats)}
@@ -993,18 +1273,11 @@ def run_merge(args):
     def no_answer(seat):
         return seat["verdict"] in ("TRANSPORT", "NO_RESULT")
 
-    if args.tier_s or args.tier_xs:
-        tier = "S" if args.tier_s else "XS"
-        if b is not None:
-            raise BadInput(f"--tier-{tier.lower()} takes one reviewer (--a only)")
-        if a["tier"] != tier:
-            raise BadInput(f"--tier-{tier.lower()}: the seat was checked against a receipt of tier {a['tier']}")
-        if args.tier_xs:
-            receipt = re.search(r"\btier:\s*([A-Z]+)", read(args.receipt, "receipt") if args.receipt else "")
-            if not receipt or receipt.group(1) != "XS":
-                raise BadInput("--tier-xs needs --receipt, a receipt that says tier: XS")
-            if a.get("stand_in"):
-                raise BadInput("--tier-xs takes an independent reviewer, not a stand-in")
+    if tier in ("S", "XS"):
+        if b is not None or args.one_independent is not None:
+            raise BadInput(f"a tier {tier} receipt takes one reviewer (--a only, without --one-independent)")
+        if tier == "XS" and a.get("stand_in"):
+            raise BadInput("tier XS takes an independent reviewer, not a stand-in")
         result = f"PASS (tier {tier}, one reviewer)" if a["verdict"] == "PASS" else "No result yet" if a["verdict"] != "REJECT" else "REWORK"
         note = "" if result != "No result yet" else f"{a['verdict']}: handle by reviewers.md"
     elif args.one_independent is not None:
@@ -1024,8 +1297,8 @@ def run_merge(args):
         else:
             result, note = "No result yet", f"{a['verdict']}: handle by reviewers.md"
     elif b is None:
-        raise BadInput("a full review needs two seats: pass --b (or --tier-s for a docs-only task, "
-                       "or --one-independent REASON when policy leaves one reviewer)")
+        raise BadInput("a full review needs two seats: pass --b (or --one-independent REASON when policy leaves one "
+                       "reviewer); only a tier S or XS receipt takes one seat")
     elif any(seat["verdict"] == "INCONCLUSIVE" for seat in seats):
         result, note = "No result yet", "ask the inconclusive reviewer once more (its `reask` text), then check with --first"
     elif any(rejected(seat) and seat.get("class") == "malformed_substantive" for seat in seats):
@@ -1036,7 +1309,7 @@ def run_merge(args):
             result, note = "REWORK", "one reviewer gave no result, the other has a P0/P1"
         else:
             result, note = "No result yet", "a reviewer gave no result: handle it by reviewers.md"
-    elif not a.get("provider") or not b.get("provider") or a["provider"].lower() == b["provider"].lower():
+    elif a["provider"] == b["provider"]:                  # derived from each run (load_seat), never from a flag
         result, note = "No result yet", "the two seats are not from two different providers"
     elif all(seat["verdict"] == "PASS" for seat in seats):
         result = "Consensus PASS"
@@ -1049,7 +1322,7 @@ def run_merge(args):
         rejecting = a if rejected(a) else b
         passing = b if rejecting is a else a
         blocking = [f for f in rejecting["findings_verified"] if f["severity"] != "P2"]
-        adjudicate = [f["id"] for f in blocking if rebuttable(f, passing, set(args.locked_path))]
+        adjudicate = [f["id"] for f in blocking if rebuttable(f, passing, locked)]
         if len(adjudicate) < len(blocking):
             result, note = "REWORK", "a finding that cannot be rebutted: " + ", ".join(
                 f["id"] for f in blocking if f["id"] not in adjudicate)
@@ -1063,9 +1336,14 @@ def run_merge(args):
         else:
             result, note = "REWORK", "a score failure that cannot be adjudicated (mechanical under 95, a standard under 70, or no cited deduction)"
         if result != "REWORK" and ctx is not None:
-            adjudication = (json_any(read(args.adjudication, "adjudication answer")) or {})
-            rebuttal = (json_any(read(args.rebuttal, "rebuttal answer")) or {})
-            rework = survivors(rejecting, passing, adjudication, rebuttal, set(args.locked_path), ctx)
+            for flag, seat in (("adjudication", passing), ("rebuttal", rejecting)):
+                if flag in answers and answers[flag][0] != cli_name(seat["run_cmdline"]):
+                    raise BadInput(f"--{flag} was answered by {answers[flag][0] or '(no CLI)'}, not by the CLI of "
+                                   f"{'the passing' if seat is passing else 'the rejecting'} seat "
+                                   f"({cli_name(seat['run_cmdline'])})")
+            adjudication = answers["adjudication"][1]
+            rebuttal = answers.get("rebuttal", ("", {}))[1]      # no rebuttal answer: every REBUT stays unanswered
+            rework = survivors(rejecting, passing, adjudication, rebuttal, locked, ctx)
             if rework:
                 result, note = "REWORK", "findings survived adjudication"
             else:
@@ -1073,7 +1351,8 @@ def run_merge(args):
                 note = f"adjudicated: the other side scored {rejecting.get('llm_avg')}"
         elif result != "REWORK":
             note = (f"call {passing.get('agent') or 'the passing reviewer'} for step 1 with exactly the findings of "
-                    "`adjudicate`, then run merge again with --adjudication, --rebuttal, --numbered-diff and --repo")
+                    "`adjudicate`, then run merge again with --adjudication and --rebuttal (each with its run directory), "
+                    "--numbered-diff and --repo")
     if result == "REWORK" and not rework:
         rework = dedupe([item for seat in seats for item in seat["findings_verified"]])
     needs, one_independent = [], args.one_independent.strip() if args.one_independent else None
@@ -1090,7 +1369,7 @@ def run_merge(args):
     viewers = [name for name, seat in by.items() if seat.get("ui_visual") == "viewed" and not seat.get("stand_in")]
     ui = "not applicable" if all(seat.get("ui_visual") == "n/a" for seat in seats) else (", ".join(viewers) or "none")
     merged = {
-        "result": result, "note": note, "head": args.head, "diff": args.diff,
+        "result": result, "note": note, "head": args.head, "diff": args.diff, "receipt_sha256": receipt_sha,
         "mechanical": a.get("mechanical"),
         "effective": score_of.get("effective") if score_of else None,
         "scores": score_of.get("scores") if score_of else None,
@@ -1100,8 +1379,12 @@ def run_merge(args):
                        "answer_file": seat.get("answer_file"), "answer_sha256": seat.get("answer_sha256"),
                        "images_answer_file": seat.get("images_answer_file"),
                        "images_answer_sha256": seat.get("images_answer_sha256"), "run_cmdline": seat.get("run_cmdline"),
-                       "check_file": os.path.basename(path)} for seat, path in zip(seats, [args.a, args.b])],
-        "adjudication_files": [os.path.basename(p) for p in (args.adjudication, args.rebuttal) if p],
+                       "check_file": os.path.basename(path),
+                       "check_sha256": hashlib.sha256(read_bytes(path, "check output")).hexdigest(),
+                       "effort": seat["effort"], "ignored_items": seat.get("ignored_items", [])}
+                      for seat, path in zip(seats, [args.a, args.b])],
+        "adjudication_files": list(bound), "bound": bound,
+        "effort": {"a": a["effort"], "b": b["effort"] if b else None, **extra_effort},
         "rework_findings": rework if result == "REWORK" else [],
         "adjudicate": adjudicate if result in ("Adjudication", "Score adjudication") else [],
         "ui_images_viewed_by": ui, "stand_in": stand_in, "one_independent": one_independent,
@@ -1146,34 +1429,35 @@ def main(argv):
     check.add_argument("--proof-dir", metavar="DIR", help="this commit's proof images (required for the UI area)")
     check.add_argument("--images-answer", metavar="FILE",
                        help="the answer file of this reviewer's image-only call: it replaces only the UI-VISUAL entry")
-    check.add_argument("--ev", metavar="DIR", help="the evidence directory, to check `evidence:<file>` citations")
+    check.add_argument("--ev", metavar="DIR", help="the evidence directory, to check `evidence:<file>` citations "
+                       "(required when the receipt lists a prod-*.log or the answer cites evidence:)")
     check.add_argument("--repo", metavar="DIR", help="a checkout, to verify `base:` and `head:` citations and `path:1` omissions")
     check.add_argument("--base", metavar="SHA")
     check.add_argument("--head", metavar="SHA", help="the reviewed head, for `head:` citations (default: HEAD of --repo)")
-    check.add_argument("--mobile", action="store_true", help="ask the four STORE items")
-    check.add_argument("--no-scores", action="store_true", help="tier S or tier XS: the scoring part is skipped")
-    check.add_argument("--final", action="store_true", help="this is the re-asked answer: no further re-ask")
-    check.add_argument("--first", metavar="FILE", help="check output of the first answer (implies --final)")
-    check.add_argument("--agent"), check.add_argument("--provider"), check.add_argument("--model")
+    check.add_argument("--mobile", action="store_true",
+                       help="ask the four STORE items (implied when the receipt's `store:` line is not `not applicable`)")
+    check.add_argument("--first", metavar="FILE",
+                       help="the check output of the first answer; required for, and only for, a `-retry` answer")
+    check.add_argument("--agent", help="optional: must equal the agent of the run's `preflight.py wrap --agent`")
+    check.add_argument("--provider", help="optional: must equal that agent's provider (anthropic, xai, google)")
+    check.add_argument("--model")
     check.add_argument("--stand-in", action="store_true")
     merge = sub.add_parser("merge", help="merge two check outputs by the table of review.md section 10")
     merge.add_argument("--a", required=True, metavar="FILE")
     merge.add_argument("--b", metavar="FILE")
     merge.add_argument("--head", required=True, metavar="SHA")
     merge.add_argument("--diff", required=True, metavar="FINGERPRINT")
-    lane = merge.add_mutually_exclusive_group()
-    lane.add_argument("--tier-s", action="store_true")
-    lane.add_argument("--tier-xs", action="store_true", help="tier XS: one independent reviewer; needs --receipt")
-    lane.add_argument("--one-independent", metavar="REASON",
-                      help="one reviewer only: the other agent is excluded by policy and no stand-in is allowed")
-    merge.add_argument("--receipt", metavar="FILE", help="the gate receipt (with --tier-xs)")
-    merge.add_argument("--adjudication", metavar="FILE")
-    merge.add_argument("--rebuttal", metavar="FILE")
+    merge.add_argument("--one-independent", metavar="REASON",
+                       help="one reviewer only: the other agent is excluded by policy and no stand-in is allowed")
+    merge.add_argument("--receipt", required=True, metavar="FILE",
+                       help="the gate receipt the seats were checked against: its tier and its locked files")
+    merge.add_argument("--adjudication", metavar="FILE", help="the adjudicating (passing) reviewer's answer file")
+    merge.add_argument("--adjudication-run-dir", metavar="DIR", help="its run directory: out.log is --adjudication byte for byte")
+    merge.add_argument("--rebuttal", metavar="FILE", help="the rejecting reviewer's rebuttal response (left out: none)")
+    merge.add_argument("--rebuttal-run-dir", metavar="DIR", help="its run directory: out.log is --rebuttal byte for byte")
     merge.add_argument("--numbered-diff", metavar="FILE",
                        help="the numbered diff the reviewers saw; required with --adjudication, to verify a rebuttal's citation")
     merge.add_argument("--repo", metavar="DIR", help="a checkout that holds --head; required with --adjudication")
-    merge.add_argument("--locked-path", action="append", default=[], metavar="PATH",
-                       help="a hard-tier or human-only locked file: a finding inside it cannot be rebutted")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
@@ -1187,8 +1471,9 @@ def main(argv):
         print(json.dumps({"verdict": None, "errors": [str(err)]}))
         print(f"error: {err}", file=sys.stderr)
         return 2
-    except ValueError as err:
-        print(f"error: not JSON: {err}", file=sys.stderr)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as err:     # malformed input, never a crash
+        print(json.dumps({"verdict": None, "errors": [f"{type(err).__name__}: {err}"]}))
+        print(f"error: bad input ({type(err).__name__}: {err})", file=sys.stderr)
         return 2
     print(json.dumps(out, indent=1, ensure_ascii=False))
     return code

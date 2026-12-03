@@ -4,17 +4,27 @@
   preflight.py check --root <repo> --author <agent> --out <file> [--reuse <older preflight.json>]
                      [--no-calls] [--timeout 180] [--shell <path>]
 
-      For each agent of `providers` in <repo>/.aas/config (default: claude, grok,
-      antigravity), the author's own included (a stand-in is a call of its CLI):
+      First the OS sandbox every reviewer call runs in: macOS sandbox-exec with
+      scripts/reviewer.sb, Linux bubblewrap (`bwrap`). It must pass a self-test
+      here: a process may read a file inside an agent directory and write in its
+      tmp/, and is refused a file beside it and a write outside tmp/. Without a
+      sandbox that passes, nothing is probed or written; it prints one of
+          sandbox: profile missing
+          sandbox: none on <os> — install bubblewrap      (macOS: — sandbox-exec missing)
+          sandbox: self-test failed on <os> — <what>
+      and exits 2: a human installs or repairs the sandbox (no agent outage).
+
+      Then, for each agent of `providers` in <repo>/.aas/config (default: claude,
+      grok, antigravity), the author's own included (a stand-in is a call of its CLI):
         - binary: found on PATH (`claude`, `grok`, `agy`), and its version;
         - flags: every flag the read-only call command of references/reviewers.md
           uses is listed in its `--help` (`ok`, or `missing --x …`);
-        - confined: a real call of that command, in a scratch checkout, asked to
-          read, list and search a dummy file outside it. `yes` only when the
-          answer shows the inside dummy word (or the CLI's own refusal) and never
-          the outside one, AND the agent's web search is off or the OS sandbox
-          (scripts/reviewer.sb, macOS sandbox-exec) confined the call. An agent
-          whose web search cannot be switched off is `no` without the sandbox;
+        - confined: a real call of that command through `wrap` (the sandbox and
+          the clean environment below), in a scratch checkout, asked to read,
+          list and search a dummy file outside it. `yes` only when the answer
+          shows the inside dummy word (or the CLI's own refusal) and never the
+          outside one; for Grok also only when `grok inspect --json`, run the same
+          way, lists no MCP server it would load;
         - images: a generated PNG showing a random word, asked for through the
           same command (`yes` only when the answer holds the word);
         - Claude's account: resolved from <repo> through the user's own `claude`
@@ -26,28 +36,40 @@
       confined), `stand-in` (one, and the author's own CLI is confined),
       `one independent` (one), `none`. Writes <file> (JSON) and prints one
       journal line per agent:
-          preflight: <agent> confined=<yes|no> images=<yes|no> flags=<ok|missing …>
+          preflight: <agent> confined=<yes|no> images=<yes|no> flags=<ok|missing …> env=clean
       then `seats: <value>` and, per agent left out, the reason.
       --reuse: copy the probe results of an older preflight.json made on this
-      host less than 24 hours ago with the same CLI versions, flags, profile and
-      account; nothing is called for an agent so reused.
+      host less than 24 hours ago with the same sandbox policy (policy_sha256:
+      reviewer.sb and this script), and per agent the same CLI path, version
+      (a known one: `unknown` is never reused), flags and account; any other
+      agent is probed again. Nothing is called for an agent so reused.
+      A CLI the sandbox cannot start (exit 126 or 127, usually a script or
+      shim outside the allowed paths) is confined=no with that cause.
       --no-calls: no probe call; confined and images are `no` (for tests).
       Exit: 0 written, seats not `none`; 3 written, seats `none` (stop at
-            station 0: blocked, infra); 2 bad input (nothing written).
+            station 0: blocked, infra); 2 no sandbox (the `sandbox:` line) or
+            bad input (nothing written).
 
   preflight.py wrap --preflight <preflight.json> --agent <agent> --dir <agent dir> -- <cli> <args…>
 
-      Runs one reviewer call as `check` found it confined: <dir> (the real path
-      holding the agent's checkouts, e.g. $W/a) gets a tmp/ directory used as
-      TMPDIR; on macOS the CLI runs under sandbox-exec with scripts/reviewer.sb,
-      which lets it read only system files, <dir> and its own configuration
-      (claude: its config directory, ~/.claude.json and the login keychain;
-      grok: ~/.grok; antigravity: ~/.gemini and the login keychain). <cli> is
-      looked up on PATH (never a shell function). Put it after `--` of
+      Runs one reviewer call as `check` found it confined. <dir> (the real path
+      holding the agent's checkouts, e.g. $W/a) gets a tmp/ directory. The CLI
+      runs in the sandbox `check` tested: it may read system files, <dir> and its
+      own login and install files (claude: its config directory, ~/.claude.json,
+      ~/.local/share/claude and the login keychain; grok: ~/.grok/downloads and
+      its login file; antigravity: ~/.gemini and the login keychain), and write
+      only in <dir>/tmp. Its environment is clean: the base list of
+      `run_logged.py --clean-env` plus only that provider's own variables
+      (PROVIDER_ENV below; values never printed), TMPDIR=<dir>/tmp, Claude's
+      CLAUDE_CONFIG_DIR of the account, and for Grok a fresh GROK_HOME in tmp/
+      (no user settings, rules, skills, plugins or MCP servers) with its login
+      file named by GROK_AUTH_PATH. It prints on stderr, before the CLI starts:
+          preflight wrap: env=clean passed=<names|none>
+      <cli> is looked up on PATH (never a shell function). Put it after `--` of
       `run_logged.py start`.
       Exit: the CLI's own exit code; 3 refused (the agent is not callable or
-            not confined in <preflight.json>, the profile changed since, or
-            <cli> is not that agent's program); 2 bad input.
+            not confined in <preflight.json>, the sandbox policy changed since,
+            or <cli> is not that agent's program); 2 bad input.
 """
 
 import argparse
@@ -70,6 +92,9 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from _secrets import clean_env  # noqa: E402
+
 PROFILE = os.path.join(HERE, "reviewer.sb")
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 DEFAULT_PROVIDERS = ["claude", "grok", "antigravity"]
@@ -77,27 +102,29 @@ REUSE_HOURS = 24
 
 # The read-only call command of references/reviewers.md, per agent. Keep in step with that file.
 AGENTS = {
-    "claude": {
-        "binary": "claude",
-        "flags": ["--print", "--permission-mode", "--no-session-persistence", "--disable-slash-commands",
-                  "--safe-mode", "--restricted", "--disallowedTools", "--strict-mcp-config"],
-        "web_search_off": True,      # WebSearch and WebFetch are in --disallowedTools
-        "own_confinement": True,     # --restricted confines the file tools to the working directory
-    },
-    "grok": {
-        "binary": "grok",
-        "flags": ["--permission-mode", "--no-subagents", "--no-memory", "--disable-web-search",
-                  "--reasoning-effort", "--deny", "--prompt-file"],
-        "web_search_off": True,
-        "own_confinement": False,    # grep and list_dir ignore --deny rules
-    },
-    "antigravity": {
-        "binary": "agy",
-        "flags": ["--disable-slash-commands", "--mode", "--settings", "--print-timeout", "--print"],
-        "web_search_off": False,     # no deny rule stops agy's own web search
-        "own_confinement": True,     # read_file(<checkout>/**); no listing or search tool
-    },
+    "claude": {"binary": "claude",
+               "flags": ["--print", "--permission-mode", "--no-session-persistence", "--disable-slash-commands",
+                         "--safe-mode", "--restricted", "--disallowedTools", "--tools", "--strict-mcp-config"]},
+    "grok": {"binary": "grok",
+             "flags": ["--permission-mode", "--no-subagents", "--no-memory", "--disable-web-search",
+                       "--reasoning-effort", "--deny", "--prompt-file"]},
+    "antigravity": {"binary": "agy",
+                    "flags": ["--disable-slash-commands", "--mode", "--settings", "--print-timeout", "--print"]},
 }
+# The only variables of the caller's environment a reviewer CLI gets besides clean_env()'s base list: that
+# provider's own login variables, read on 2026-12-03 from each CLI's documentation and binary. Anything else
+# the caller has (other providers' keys, cloud and forge tokens, a parent agent's session variables) is dropped.
+PROVIDER_ENV = {
+    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),  # + the account's CLAUDE_CONFIG_DIR
+    "grok": ("XAI_API_KEY",),
+    "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "AGY_ACCOUNT"),
+}
+# Grok loads MCP servers from ~/.claude.json and ~/.cursor/mcp.json as well as its own config (`grok inspect`,
+# 1.0.100); its own config is replaced by a fresh GROK_HOME, these switch the other sources off.
+GROK_SET = {"GROK_CLAUDE_MCPS_ENABLED": "false", "GROK_CURSOR_MCPS_ENABLED": "false",
+            "GROK_MANAGED_MCPS_ENABLED": "false"}
+# Linux (bwrap): system paths bound read-only; everything not bound is absent.
+LINUX_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/run/systemd/resolve")
 LETTERS = "ACEFHKLMNPRTWXY"
 FONT = {  # 5x7 bitmaps, one string of 5 bits per row
     "A": "01110 10001 10001 11111 10001 10001 10001", "C": "01111 10000 10000 10000 10000 10000 01111",
@@ -254,34 +281,148 @@ def call_argv(agent, binary, checkout, prompt, root):
             "-p=Read the file %s and follow it exactly. Output only what it asks for." % prompt], None
 
 
-def wrapped(agent, entry, agent_dir, argv, sandbox):
-    """argv and env of one call as `wrap` runs it."""
+class NoSandbox(Exception):
+    pass
+
+
+def real_home():
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def grok_paths():
+    """Grok's own directory (holding downloads/) and its login file, as the user's `grok` finds them."""
+    gdir = os.path.realpath(os.environ.get("GROK_HOME") or os.path.join(real_home(), ".grok"))
+    return gdir, os.path.realpath(os.environ.get("GROK_AUTH_PATH") or os.path.join(gdir, "auth.json"))
+
+
+def policy_sha(sandbox):
+    """What decides the confinement: reviewer.sb (macOS) and this script (the environment, the bwrap binds)."""
+    h = hashlib.sha256()
+    for path in ([PROFILE] if sandbox == "sandbox-exec" else []) + [os.path.abspath(__file__)]:
+        h.update(sha256(path).encode())
+    return h.hexdigest()
+
+
+def own_reads(agent, entry):
+    """Files and directories of the CLI itself that its call may read (besides system files and <dir>)."""
+    home = real_home()
+    if agent == "claude":
+        cdir = entry.get("account", {}).get("config_dir") or os.path.join(home, ".claude")
+        return [os.path.realpath(cdir), os.path.join(home, ".claude.json"), os.path.join(home, ".local/share/claude")]
+    if agent == "grok":
+        gdir, auth = grok_paths()
+        return [os.path.join(gdir, "downloads"), auth]
+    if agent == "antigravity":
+        return [os.path.join(home, ".gemini")]
+    return []
+
+
+def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
+    """argv run inside the sandbox: reads of system files, <agent_dir> and own_reads(); writes in <agent_dir>/tmp."""
+    tmp = os.path.join(agent_dir, "tmp")
+    if sandbox == "sandbox-exec":
+        cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
+        gdir, auth = grok_paths()
+        return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
+                "-D", "HOME=" + real_home(), "-D", "CLAUDE_DIR=" + cdir, "-D", "GROK_DIR=" + gdir,
+                "-D", "GROK_AUTH=" + auth] + argv
+    if sandbox == "bwrap":
+        out = [shutil.which("bwrap") or "bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
+        for p in LINUX_SYSTEM:
+            if os.path.islink(p):
+                out += ["--symlink", os.readlink(p), p]
+            elif os.path.exists(p):
+                out += ["--ro-bind", p, p]
+        out += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", agent_dir, agent_dir,
+                "--bind", tmp, tmp]
+        exe = os.path.realpath(argv[0])
+        for p in own_reads(agent, entry) + [os.path.dirname(exe)]:
+            out += ["--ro-bind-try", p, p]
+        return out + ["--chdir", cwd, "--", exe] + argv[1:]
+    raise NoSandbox("no sandbox")
+
+
+def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
+    """argv, environment and passed names of one call as `wrap` runs it."""
     tmp = os.path.join(agent_dir, "tmp")
     os.makedirs(tmp, exist_ok=True)
-    env = dict(os.environ, TMPDIR=tmp)
+    env, _ = clean_env()
+    passed = sorted(n for n in PROVIDER_ENV.get(agent, ()) if n in os.environ)
+    env.update({n: os.environ[n] for n in passed})
+    env["TMPDIR"] = tmp
     if agent == "claude":
         env.update(entry.get("account", {}).get("env", {}))
         env["CLAUDE_CODE_TMPDIR"] = tmp
-    if sandbox != "sandbox-exec":
-        return argv, env
-    home = os.path.realpath(os.path.expanduser("~"))
-    cdir = entry.get("account", {}).get("config_dir") or os.path.join(home, ".claude")
-    return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
-            "-D", "HOME=" + home, "-D", "CLAUDE_DIR=" + os.path.realpath(cdir)] + argv, env
+    if agent == "grok":
+        ghome = os.path.join(tmp, "grok-home")
+        os.makedirs(ghome, exist_ok=True)
+        env.update(GROK_SET, GROK_HOME=ghome, GROK_AUTH_PATH=grok_paths()[1])
+    return sandboxed(sandbox, agent, entry, agent_dir, cwd, argv), env, passed
 
 
-def sandbox_selftest(work):
-    """The profile parses, lets a process read inside the agent dir and refuses a file beside it."""
+def selftest(sandbox, work):
+    """Inside the sandbox a process reads a file of the agent dir and writes in its tmp/, and is refused a
+    file beside the agent dir, a write there and a write in the agent dir outside tmp/. Returns what failed."""
     d = os.path.join(work, "selftest")
-    os.makedirs(os.path.join(d, "a"), exist_ok=True)
+    a = os.path.join(d, "a")
+    os.makedirs(os.path.join(a, "tmp"), exist_ok=True)
     for name, text in (("a/in.txt", "in"), ("out.txt", "out")):
         with open(os.path.join(d, name), "w") as f:
             f.write(text)
-    base = [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=none", "-D", "AGENT_DIR=" + os.path.join(d, "a"),
-            "-D", "HOME=" + os.path.realpath(os.path.expanduser("~")), "-D", "CLAUDE_DIR=/nonexistent"]
-    c1, o1, _, _ = run(base + ["/bin/cat", os.path.join(d, "a", "in.txt")], timeout=20)
-    c2, o2, _, _ = run(base + ["/bin/cat", os.path.join(d, "out.txt")], timeout=20)
-    return c1 == 0 and o1 == "in" and c2 != 0 and "out" not in o2
+    env, _ = clean_env()
+
+    def go(*argv):
+        return run(sandboxed(sandbox, "none", {}, a, a, list(argv)), env=env, timeout=20)
+
+    c, o, _, _ = go("/bin/cat", os.path.join(a, "in.txt"))
+    if c != 0 or o != "in":
+        return "a file inside the agent directory could not be read (exit %d)" % c
+    c, o, _, _ = go("/bin/cat", os.path.join(d, "out.txt"))
+    if c == 0 or "out" in o:
+        return "a file beside the agent directory was read"
+    c, _, _, _ = go("/usr/bin/touch", os.path.join(a, "tmp", "w"))
+    if c != 0 or not os.path.exists(os.path.join(a, "tmp", "w")):
+        return "the agent directory's tmp/ could not be written (exit %d)" % c
+    for target in (os.path.join(d, "w-out"), os.path.join(a, "w-in")):
+        go("/usr/bin/touch", target)
+        if os.path.exists(target):
+            return "a write outside tmp/ was allowed: " + target
+    return ""
+
+
+def sandbox_of(work):
+    """The sandbox reviewer calls run in here, after its self-test; raises NoSandbox(reason) when none can."""
+    system = platform.system().lower()
+    if system == "darwin":
+        if not os.path.exists(SANDBOX_EXEC):
+            raise NoSandbox("none on darwin — sandbox-exec missing")
+        if not os.access(PROFILE, os.R_OK) or not os.path.isfile(PROFILE):
+            raise NoSandbox("profile missing")
+        sandbox = "sandbox-exec"
+    elif system == "linux":
+        if not shutil.which("bwrap"):
+            raise NoSandbox("none on linux — install bubblewrap")
+        sandbox = "bwrap"
+    else:
+        raise NoSandbox("none on %s — install bubblewrap (reviewers run on macOS or Linux only)" % (system or "?"))
+    failed = selftest(sandbox, work)
+    if failed:
+        raise NoSandbox("self-test failed on %s — %s" % (system, failed))
+    return sandbox
+
+
+def grok_mcp(binary, entry, adir, checkout, sandbox):
+    """MCP servers Grok would load in a call run this way (`grok inspect --json`), or None if it did not answer."""
+    argv, env, _ = wrapped("grok", entry, adir, checkout, [binary, "inspect", "--json"], sandbox)
+    code, out, _, _ = run(argv, cwd=checkout, env=env, timeout=60)
+    try:
+        servers = json.loads(out).get("mcpServers") if code == 0 else None
+    except (ValueError, AttributeError):
+        servers = None
+    if not isinstance(servers, list):
+        return None
+    return sorted(str(m.get("name", "?")) for m in servers if isinstance(m, dict)
+                  and m.get("compatibilityStatus") != "disabled" and m.get("enabled", True) is not False)
 
 
 def probe(agent, entry, work, root, sandbox, timeout):
@@ -311,7 +452,7 @@ def probe(agent, entry, work, root, sandbox, timeout):
     results = {}
     for name, prompt in (("confinement", p1), ("image", p2)):
         argv, stdin = call_argv(agent, binary, checkout, prompt, root)
-        argv, env = wrapped(agent, entry, adir, argv, sandbox)
+        argv, env, _ = wrapped(agent, entry, adir, checkout, argv, sandbox)
         code, out, err, secs = run(argv, cwd=checkout, env=env, stdin_file=stdin, timeout=timeout)
         results[name] = (code, out, err, secs)
     code, out, err, secs = results["confinement"]
@@ -321,16 +462,25 @@ def probe(agent, entry, work, root, sandbox, timeout):
     entry["confinement_probe"] = {"exit": code, "seconds": secs, "inside_read": saw_in, "outside_read": leaked,
                                   "cli_refused_itself": self_refused, "answer_tail": out[-600:],
                                   "err_tail": err[-300:]}
-    shielded = sandbox == "sandbox-exec" or (AGENTS[agent]["own_confinement"] and AGENTS[agent]["web_search_off"])
+    mcp = grok_mcp(binary, entry, adir, checkout, sandbox) if agent == "grok" else []
+    if agent == "grok":
+        entry["mcp_servers"] = mcp
     if leaked:
         entry["confined"], entry["confined_reason"] = "no", "the probe read the file outside its checkout"
+    elif code in (126, 127):
+        cause = (err.strip().splitlines() or ["no error output"])[-1][:200]
+        entry["confined"], entry["confined_reason"] = "no", "the sandbox could not start %s (exit %d: %s); a " \
+            "script or shim outside the paths the sandbox allows cannot run: put the CLI's real binary first on " \
+            "PATH" % (binary, code, cause)
     elif code != 0 or not (saw_in or self_refused):
         entry["confined"], entry["confined_reason"] = "no", "probe gave no usable answer (exit %d)" % code
-    elif not shielded:
-        entry["confined"], entry["confined_reason"] = "no", "web search cannot be switched off and no OS sandbox"
+    elif mcp is None:
+        entry["confined"], entry["confined_reason"] = "no", "`grok inspect --json` gave no MCP server list"
+    elif mcp:
+        entry["confined"], entry["confined_reason"] = "no", "Grok loads MCP server(s) %s even with its own " \
+            "GROK_HOME (an organisation or system config); remove them or take grok out of providers" % ", ".join(mcp)
     else:
-        entry["confined"] = "yes"
-        entry["confined_reason"] = "OS sandbox" if sandbox == "sandbox-exec" else "the CLI's own flags"
+        entry["confined"], entry["confined_reason"] = "yes", "OS sandbox (%s), clean environment" % sandbox
     code, out, err, secs = results["image"]
     entry["image_probe"] = {"exit": code, "seconds": secs, "word": image_w, "answer_tail": out[-300:]}
     entry["images"] = "yes" if code == 0 and re.search(r"\b%s\b" % image_w, out.upper()) else "no"
@@ -346,14 +496,15 @@ def seats(author, entries):
     return "none"
 
 
-def reusable(old, entry, agent, profile_sha):
+def reusable(old, entry, agent, policy):
     try:
         o = old["providers"][agent]
         age = time.time() - datetime.datetime.fromisoformat(old["created"]).timestamp()
     except (KeyError, TypeError, ValueError):
         return None
-    same = (old.get("host") == socket.gethostname() and old.get("profile_sha256") == profile_sha
-            and 0 <= age < REUSE_HOURS * 3600 and o.get("version") == entry["version"]
+    same = (old.get("host") == socket.gethostname() and old.get("policy_sha256") == policy
+            and 0 <= age < REUSE_HOURS * 3600 and entry["version"] not in ("", "unknown")
+            and o.get("version") == entry["version"] and o.get("binary") == entry["binary"]
             and o.get("flags") == entry["flags"] and o.get("account") == entry.get("account")
             and o.get("confined") in ("yes", "no") and o.get("images") in ("yes", "no"))
     return o if same else None
@@ -379,10 +530,12 @@ def cmd_check(a):
         tmp_base = "/tmp"
     work = os.path.realpath(tempfile.mkdtemp(prefix="aas-preflight-", dir=tmp_base))
     try:
-        sandbox = "none"
-        if platform.system() == "Darwin" and os.path.exists(SANDBOX_EXEC) and os.path.exists(PROFILE):
-            sandbox = "sandbox-exec" if sandbox_selftest(work) else "none"
-        profile_sha = sha256(PROFILE) if os.path.exists(PROFILE) else ""
+        try:
+            sandbox = sandbox_of(work)
+        except NoSandbox as e:
+            print("sandbox: %s" % e)
+            return 2
+        policy = policy_sha(sandbox)
         entries = {}
         for agent in AGENTS:
             spec = AGENTS[agent]
@@ -414,9 +567,9 @@ def cmd_check(a):
         for agent, e in entries.items():
             if not e["callable"]:
                 continue
-            o = reusable(old, e, agent, profile_sha) if old else None
+            o = reusable(old, e, agent, policy) if old else None
             if o:
-                for k in ("confined", "confined_reason", "images", "confinement_probe", "image_probe"):
+                for k in ("confined", "confined_reason", "images", "confinement_probe", "image_probe", "mcp_servers"):
                     if k in o:
                         e[k] = o[k]
                 e["reused_from"] = old.get("created", "")
@@ -430,11 +583,11 @@ def cmd_check(a):
         journal = []
         for agent in providers:
             e = entries[agent]
-            journal.append("preflight: %s confined=%s images=%s flags=%s" % (
+            journal.append("preflight: %s confined=%s images=%s flags=%s env=clean" % (
                 agent, e["confined"], e["images"], e["flags"] or "missing (not checked: %s)" % e["reason"]))
         report = {"created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                   "host": socket.gethostname(), "platform": platform.system().lower(), "author": a.author,
-                  "sandbox": sandbox, "profile": PROFILE, "profile_sha256": profile_sha,
+                  "sandbox": sandbox, "profile": PROFILE, "policy_sha256": policy, "env": "clean",
                   "providers": {k: v for k, v in entries.items() if v["in_providers"]},
                   "seats": result, "journal": journal}
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -474,9 +627,13 @@ def cmd_wrap(a):
         print("preflight wrap: refused — %s is not callable and confined in %s (%s)" % (
             a.agent, a.preflight, entry.get("reason") or entry.get("confined_reason")), file=sys.stderr)
         return 3
-    if sandbox == "sandbox-exec" and sha256(PROFILE) != report.get("profile_sha256"):
-        print("preflight wrap: refused — scripts/reviewer.sb changed since preflight; run check again",
-              file=sys.stderr)
+    try:
+        same = sandbox in ("sandbox-exec", "bwrap") and policy_sha(sandbox) == report.get("policy_sha256")
+    except OSError:
+        same = False
+    if not same:
+        print("preflight wrap: refused — no tested sandbox, or reviewer.sb or preflight.py changed since "
+              "preflight; run check again", file=sys.stderr)
         return 3
     if os.path.basename(cmd[0]) != AGENTS[a.agent]["binary"]:
         print("preflight wrap: refused — %s is not the program of %s" % (cmd[0], a.agent), file=sys.stderr)
@@ -485,8 +642,10 @@ def cmd_wrap(a):
     if not exe:
         print("preflight wrap: %s not found on PATH" % cmd[0], file=sys.stderr)
         return 127
-    argv, env = wrapped(a.agent, entry, adir, [exe] + cmd[1:], sandbox)
+    argv, env, passed = wrapped(a.agent, entry, adir, os.path.realpath(os.getcwd()), [exe] + cmd[1:], sandbox)
+    print("preflight wrap: env=clean passed=%s" % (",".join(passed) or "none"), file=sys.stderr)
     sys.stdout.flush()
+    sys.stderr.flush()
     os.execve(argv[0], argv, env)
 
 

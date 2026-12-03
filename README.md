@@ -64,9 +64,12 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | Unblock ladder T1–T5, budgets, repo freeze | `references/unblock.md` |
 | — | How the three agents call each other read-only, votes, stand-in | `references/reviewers.md` |
 | — | Production standards by risk area: data, API, performance, reliability, observability, security, personal data, money, rollout, dependencies, infrastructure | `references/production.md` |
-| — | UI/UX: four screen states, accessibility, hit targets, tokens, capture and measurement after render | `references/ui.md` |
+| — | UI/UX: four screen states, accessibility, hit targets, tokens, capture and measurement after render; Maestro flows on a named device (`maestro --device <serial> test`) as E2E proof | `references/ui.md` |
 | — | Mobile apps: store rules, fixes, four judgement checks | `references/store.md` |
-| — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check | `scripts/` |
+| — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check, the friction retro | `scripts/` |
+| — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images), assembled by `build_prompt.py --station` | `templates/` |
+
+Every friction the agent meets (a refused command, a re-asked reviewer, a wait) is written to the task journal as a `friction:` line; `retro.py` sums them at station 7 and the report links the result.
 
 The agent decides **everything itself** and does not stop to ask. Each choice is recorded and shown in the report under "Questions and decisions": the question, the options, who voted for what, what was chosen and why. Work only a human can do is listed under "Needs a human"; the agent finishes everything else.
 
@@ -145,9 +148,11 @@ providers: claude, grok     # which providers may receive the request, the plan 
 evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR)
 worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files copied (never linked) into each task worktree and the oracle's temporary worktrees
 android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
+ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
+timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
 ```
 
-Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, and a UI change whose images no independent reviewer could view, and a small task of tier XS.
+Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, a UI change whose images no independent reviewer could view, and a tier XS task.
 
 **Keep the machine awake while a task runs** (macOS: `caffeinate -i -s`, plugged in). A sleeping Mac breaks the reviewers' connections; closing the lid on battery sleeps regardless.
 
@@ -170,6 +175,6 @@ A per-change process does not replace what a product at very large scale also ne
 ```
 install.sh                      the installer
 lib/                            the installer's handling of instruction and settings files
-skills/auto-agent-skill/        the skill: SKILL.md, references/ and scripts/
+skills/auto-agent-skill/        the skill: SKILL.md, references/, templates/ and scripts/
 VERSION
 ```

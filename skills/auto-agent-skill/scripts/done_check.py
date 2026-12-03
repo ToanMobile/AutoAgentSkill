@@ -6,8 +6,7 @@ Usage:
   done_check.py --journal FILE --merged FILE --receipt FILE --ev DIR
                 --head SHA --fingerprint SHA256
                 (--ci-file FILE --pr-file FILE [--repo DIR] | --no-forge REASON)
-                [--ignore-review LOGIN=REASON]... [--tier-s | --tier-xs]
-                [--bug] [--add ITEM]...
+                [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
   --merged         $EV/review-merged.json, as `check_review.py merge` printed it
@@ -30,27 +29,36 @@ Usage:
                    DISMISSED review of each author decides; each latest
                    CHANGES_REQUESTED adds an item
   --ignore-review  LOGIN=REASON: an account whose feedback does not count
-                   (review.md section 12). Listed in the output
+                   (review.md section 12). Honoured only when the run
+                   directory $EV/collaborators-<login>/ (`run_logged.py
+                   start` of `gh api repos/<o>/<r>/collaborators/<login>/
+                   permission`, exit 0) answers `user.login` <login> with
+                   `permission` `read` or `none`; otherwise that account's
+                   review still counts. Both are listed in the output
   --repo           a checkout that holds the receipt's base commit. The
                    newest `CI:` journal line counts only in the form
                    `CI: <job> runs <command> (<file>:<line>[-<line>])`, when
+                   <file> is a CI definition of locked_files.py's `CI` list,
                    `git show <receipt base>:<file>` holds <command> on that
-                   line and <job> is a check of --ci-file that ended SUCCESS.
+                   line and names <job> (or the check's `workflow`), and
+                   <job> is a check of --ci-file that ended SUCCESS.
                    Without --repo it never counts
   --no-forge       no forge, no forge CLI, or no PR: CI is `none`. Refused
                    when the evidence directory holds ci-checks.json or
-                   pr-view.json
-  --tier-s         a docs-only task: one reviewer, no scores. Accepted only
-                   when the receipt's `diff:` line says `tier: S`; the same
-                   holds for the merged result `PASS (tier S, one reviewer)`
-  --tier-xs        tier XS: one independent reviewer, no scores. Accepted
-                   only when the receipt says `tier: XS`; the same holds for
-                   `PASS (tier XS, one reviewer)`
+                   pr-view.json. The checkout (--repo, else the one holding
+                   the journal's .aas/) is read: when it has a remote, an
+                   item is added unless a `needs_human: open the pull
+                   request …` line exists
   --bug            the task fixes a bug (also assumed when the journal has
                    a `root_cause:` line)
   --add ITEM       an item only you can see. Items can be added, never removed.
 
 The script reads; it never writes the journal.
+
+Tiers. The receipt's `diff:` line gives the tier. On `tier: S` or `tier: XS`
+the merged result `PASS (tier S, one reviewer)` or `PASS (tier XS, one
+reviewer)` passes with no scores (SKILL.md, tier table); tier XS refuses a
+stand-in in that seat. That result on a receipt of another tier is an item.
 
 needs_human ids. The k-th `needs_human:` line of the journal is `N<k>`. It is
 closed by a later `unblocked: N<k>[, N<k>…] — <the user's words>` naming it.
@@ -66,14 +74,25 @@ line: a human-only locked file (`approve the diff of …`), a hard-tier lock
 below a consensus (`approve the locked-file diff …`), one independent
 reviewer (`review the diff — only …`, or `audit the callers …`), UI images
 nobody could view (`view the proof images …`), a required UI measure that
-could not be taken (`measure <item> …`), and each entry of the merged
-result's `needs_human` list (a requested external payment link among them):
-its `needs_human:` line begins with the entry's text up to its first ` — `. A disputed SEC-001 hit is approved
-on the receipt: each line `SEC-001 confirmed by a human: <path>:<line>
-(N<k>)` needs N<k> to be a closed `confirm SEC-001 false positive at
-<path>:<line>`. Each approval is a merge blocker, and so is a `needs_human:`
+could not be taken (`measure <item> …`, or `UI measures for <screen>` for
+all four), and each entry of the merged result's `needs_human` list (a
+requested external payment link among them): its `needs_human:` line begins
+with the entry's text up to its first ` — `. A disputed SEC-001 or SEC-002
+hit is approved on the receipt: each line `SEC-00<n> confirmed by a human:
+<path>:<line> (N<k>)` needs N<k> to be a closed `confirm SEC-00<n> false
+positive at <path>:<line>`. Each approval is a merge blocker, and so is a `needs_human:`
 line to run an install with package scripts, a legal or design review, or an
 area run.
+
+Post-merge watch. When the receipt's risk areas include OBS or ROLLOUT, the
+journal must hold `needs_human: post-merge watch of <signals> for
+<duration>`. That line is the hand-over of the watch: it need not be closed
+for DONE, and it is always a merge blocker.
+
+Other merge blockers: an area DATA, API or ROLLOUT that the receipt's `tier
+reasons:` line says the plan promoted; a receipt line `PERF: indicative`; a
+seat of the merged result whose `effort` is `low` (the one Grok retry), or a
+merged result that records no `effort`.
 
 The receipt is never rewritten after the review (gate.md step 4). A receipt
 that says `GATE BLOCKED` with the line `lock is the only blocking reason`
@@ -85,20 +104,40 @@ receipt that waits for area evidence never counts as CLEAR.
 
 Risk areas, read from the receipt's `risk areas:` line: an active area that
 production.md section 2 marks `Always` needs a `prod-<AREA>-<n>.log`; `PERF`
-needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs
-`ui-measure-<item>*.log` for contrast, labels, hit-targets and clipping.
+needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs the
+receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok`
+(gate_receipt.py checks the logs; any other value is an item).
 
 Every reviewer's answer file, and its image-only answer file when the merged
 result names one, must be in the evidence directory with exactly the bytes
-whose sha256 the merged result recorded.
+whose sha256 the merged result recorded; so must every file of the merged
+result's `bound` (adjudication and rebuttal answers), and every name of
+`adjudication_files` must be in `bound`.
 
-Votes on a big decision Q<n>: a `vote-Q<n>-…` file (not `-discarded`), or a
-counted vote on Q<n> in a `plan-check-w*-r*-<agent>.json` that check_plan.py
-wrote (not a stand-in, verdict CONVERGED, REVISE or NEEDS_DECISION) whose
-answer file is in the evidence directory with its `answer_sha256`. Such an
-in-round vote counts when the first `call:` line naming the answer file comes
-after the newest `vote_self: Q<n>` line and before the decision; before the
-first `vote_self:` line it is an item.
+Big decisions. A `decision:` line is big when it says `class: big`, or when
+its question or options read as one of SKILL.md's list (an AC dropped,
+deferred, narrowed or changed; the scope widened; a locked path; an open
+question; a T5 step), whatever class word it carries. Its votes:
+  - yours: `vote-Q<n>-w<k>-r<round>-<you>.out`, whose vote equals the newest
+    `vote_self: Q<n> <agent> <option>`;
+  - another agent's: `vote-Q<n>-w<k>-r<round>-<agent>[-retry].out` (not
+    `-discarded`), or a counted vote on Q<n> in a
+    `plan-check-w*-r*-<agent>.json` that check_plan.py wrote (not a stand-in,
+    verdict CONVERGED, REVISE or NEEDS_DECISION) whose answer file is in the
+    evidence directory with its `answer_sha256` and whose first `call:` line
+    comes after the newest `vote_self: Q<n>` and before the decision.
+    Either file must be, byte for byte, the `out.log` of the run directory
+    its newest `call:` line names (`run=<dir>`), with `exit` 0 and a
+    `cmdline` that holds `--agent <agent>`.
+A vote is one JSON object {"question": "Q<n>", "vote": <n>, "most_conservative":
+<n>, …} (`option` is read as `vote`); a vote of 0, or not among the line's
+options, is missing, and its file is the recorded reason. The winner: an option with 2 votes; otherwise the
+`most_conservative` named by 2 voters; otherwise undecided, which needs a
+`needs_human: decide Q<n> …` line. The decision's `chosen: (<n>)` must be the
+winner, and its `votes:` must show each counted voter's option.
+
+`red_signal_amended:` lines count only after the newest `plan_approved:`;
+two for the same test is an item.
 
 Prints one JSON object: `report` (DONE or NOT DONE), `missing`,
 `merge_blockers`, every needs_human line with its id, and what was read.
@@ -116,8 +155,11 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import locked_files  # noqa: E402  (the CI definition list, one place)
+
 LINE = re.compile(r"^(?:\S+\s+)?(state|needs_human|unblocked|narrowed|review|vote_self|decision|repro|root_cause|"
-                  r"red_signal_amended|handover|CI|call|reviewer_down|spec):\s*(.*)$")
+                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec):\s*(.*)$")
 PASSING = ("Consensus PASS", "PASS after adjudication")
 TIER_S = "PASS (tier S, one reviewer)"
 TIER_XS = "PASS (tier XS, one reviewer)"
@@ -135,18 +177,32 @@ BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+(\S.*)$")
 APPROVAL = {"human_only": r"approve the diff of\s", "hard_lock": r"approve the locked-file diff\s",
             "one_reviewer": r"review the diff [—–-]+ only\s", "callers": r"audit the callers\s",
             "ui_images": r"view the proof images\s", "ext_pay": r"confirm the external payment link\s",
-            "ui_measure": r"measure\s", "sec001": r"confirm SEC-001 false positive at\s"}
+            "ui_measure": r"measure\s", "ui_measures": r"UI measures for\s",
+            "sec": r"confirm SEC-00[12] false positive at\s"}
+WATCH = re.compile(r"^post-merge watch of\s+\S.*\bfor\s+\S", re.I)   # the hand-over of the watch (OBS, ROLLOUT)
+WATCH_AREAS = ("OBS", "ROLLOUT")
+PROMOTED = re.compile(r"\barea (DATA|API|ROLLOUT) \(the plan's entry says promoted\)")
 # Other needs_human: lines that keep a change off auto-merge (production.md section 4).
 NEVER_AUTO = {"install": r"run the install with package scripts\s", "legal": r"legal review for collecting\s",
               "design": r"design review of\s", "area_run": r"run (?:a dependency audit|.+ for [A-Z]+\b)"}
-SEC001_OK = re.compile(r"^\W*SEC-001 confirmed by a human:\s*(\S+:\d+)\s*\((N\d+)\)", re.M)
+SEC_OK = re.compile(r"^\W*(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\((N\d+)\)", re.M)
 AREAS = {"DATA", "API", "PERF", "RELY", "OBS", "SEC", "PRIV", "MONEY", "ROLLOUT", "DEP", "INFRA", "UI"}
 ALWAYS_FLOOR = {"SEC", "MONEY", "DEP", "INFRA"}       # production.md section 2 may add to these, never remove
 NO_AUTO_MERGE_AREAS = ("MONEY", "INFRA")              # the unconditional area lines of production.md section 4
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")   # ui.md section 3, required items
 CI_GREEN, CI_NEUTRAL = {"SUCCESS"}, {"SKIPPED", "NEUTRAL"}
 CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"}
-VOTE_FILE = re.compile(r"^vote-(Q\d+)-w\d+-r(\d+)-(.+?)(-retry|-discarded)?\.out$")
+VOTE_FILE = re.compile(r"^vote-(Q\d+)-w\d+-r(\d+)-(.+?)(-retry\d*|-discarded)?\.out$")
+# SKILL.md's big-decision list, read off a decision's question and options (not its votes, why or reversible).
+VERB_AC = r"(?i:drop|defer|narrow|rewrit|remov|chang|relax|replac|weaken|split)\w*"
+VERB_SCOPE = r"(?i:widen|broaden|expand|extend|add|includ|bring|grow|enlarg)\w*"
+BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
+             re.compile(rf"\bAC(?:-\d+|s)?\b.*\b{VERB_AC}|\b{VERB_AC}.*\bAC(?:-\d+|s)?\b")),
+            ("the scope widened", re.compile(rf"(?i:\bscope\b).*\b{VERB_SCOPE}|\b{VERB_SCOPE}.*(?i:\bscope\b)")),
+            ("a locked path", re.compile(r"(?i:\blocked\b|\b(?:hard|soft|human)(?:-only)?[- ]tier\b)")),
+            ("an open question", re.compile(r"(?i:\bopen[ _]questions?\b)")),
+            ("a T5 step", re.compile(r"\bT5\b|(?i:\bnarrow(?:s|ed|ing)?\b)")))
+NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible|class)\s*:", re.I)
 PRODUCTION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "production.md")
 
 
@@ -262,8 +318,11 @@ def ci_line_shown(ci_line, receipt, repo, checks):
     if not runs:
         return "the newest `CI:` journal line is not `CI: <job> runs <command> (<file>:<line>)`" if ci_line else \
             "no `CI: <job> runs <command> (<file>:<line>)` journal line"
-    if not any(c["name"] == runs.group("job") and c["state"].upper() in CI_GREEN for c in checks):
+    green = [c for c in checks if c["name"] == runs.group("job") and c["state"].upper() in CI_GREEN]
+    if not green:
         return f"`{runs.group('job')}` of the `CI:` line is not a check of ci-checks.json that ended SUCCESS"
+    if not locked_files.matches(runs.group("file"), getattr(locked_files, "CI", [])):
+        return f"{runs.group('file')} of the `CI:` line is not a CI definition (locked_files.py, CI list)"
     if not repo:
         return "the `CI:` line is not verified: no --repo"
     base = re.search(r"^base:\s*([0-9a-f]{7,40})\b", receipt, re.M)
@@ -275,9 +334,213 @@ def ci_line_shown(ci_line, receipt, repo, checks):
         return f"{runs.group('file')} is not in the receipt's base {base.group(1)}"
     first = int(runs.group("first"))
     last = int(runs.group("last") or first)
-    cited = " ".join(" ".join(shown.stdout.splitlines()[max(first, 1) - 1:last]).split())
+    lines = shown.stdout.splitlines()
+    cited = " ".join(" ".join(lines[max(first, 1) - 1:last]).split())
     if first < 1 or last < first or " ".join(runs.group("cmd").split()) not in cited:
         return f"{runs.group('file')}:{runs.group('first')} on the base does not hold `{runs.group('cmd')}`"
+    # The job (or its workflow's name) is named on a line of its own, not only inside the cited command.
+    rest = "\n".join(lines[:max(first, 1) - 1] + lines[last:])
+    names = {runs.group("job")} | {str(c.get("workflow") or "").strip() for c in green} - {""}
+    if not any(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", rest) for name in names):
+        return f"{runs.group('file')} on the base names neither the job `{runs.group('job')}` nor its workflow"
+    return None
+
+
+def ignore_honoured(ev, login):
+    """None when the run $EV/collaborators-<login>/ shows `read` or `none` for that login, otherwise why the review
+    still counts. The run is `run_logged.py start` of `gh api repos/<o>/<r>/collaborators/<login>/permission`."""
+    run = os.path.join(ev, f"collaborators-{login}")
+    try:
+        code = read(os.path.join(run, "exit"), "run exit").strip()
+        cmdline = read(os.path.join(run, "cmdline"), "run cmdline").splitlines()
+        answer = json.loads(read(os.path.join(run, "out.log"), "run output"))
+    except (BadInput, ValueError):
+        return f"no finished run collaborators-{login}/ (out.log, exit, cmdline) in the evidence directory"
+    asked = re.compile(r"(?:/|^)repos/[^/\s]+/[^/\s]+/collaborators/" + re.escape(login) + r"/permission$", re.I)
+    if code != "0" or [os.path.basename(a) for a in cmdline[:1]] + cmdline[1:2] != ["gh", "api"] or not any(asked.search(arg) for arg in cmdline[2:]):
+        return f"collaborators-{login}/ is not a run of `gh api repos/<o>/<r>/collaborators/{login}/permission` that exited 0"
+    user = answer.get("user") if isinstance(answer, dict) else None
+    if not isinstance(user, dict) or str(user.get("login") or "").lower() != login.lower():
+        return f"collaborators-{login}/out.log is not the permission of {login} (`user.login`)"
+    if str(answer.get("permission")).lower() in ("read", "none"):
+        return None
+    return f"collaborators-{login}/out.log gives permission `{answer.get('permission')}`"
+
+
+def vote_in(path, question, options):
+    """(vote, most_conservative) of the one JSON vote on `question` in an answer file, or (None, why)."""
+    text = read(path, "vote file")
+    decoder, found = json.JSONDecoder(), []
+    for start in [m.start() for m in re.finditer(r"\{", text)]:
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("question") == question:
+            found.append(obj)
+    if not found:
+        return None, f"no JSON vote on {question}"
+    picked = {json.dumps([obj.get("vote", obj.get("option")), obj.get("most_conservative")]) for obj in found}
+    obj = found[-1]
+    vote, conservative = obj.get("vote", obj.get("option")), obj.get("most_conservative")
+    if len(picked) > 1 or ("vote" in obj and "option" in obj and obj["vote"] != obj["option"]):
+        return None, f"more than one different vote on {question}"
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n in options for n in (vote, conservative)):
+        return None, f"a vote or most_conservative not among the options {sorted(options)} (a 0 counts as missing)"
+    return vote, conservative
+
+
+def bound_to_run(path, agent, journal):
+    """None when the evidence file is the out.log of the run its newest `call:` line names, else why not."""
+    name = os.path.basename(path)
+    calls = [text for prefix, text in journal if prefix == "call" and name in text.split()]
+    run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
+    if not run:
+        return f"no `call:` line names {name} with `run=<run dir>`"
+    try:
+        with open(os.path.join(run.group(1), "out.log"), "rb") as handle:
+            same = handle.read()
+        code = read(os.path.join(run.group(1), "exit"), "run exit").strip()
+        cmdline = read(os.path.join(run.group(1), "cmdline"), "run cmdline").splitlines()
+    except (OSError, BadInput):
+        return f"the run directory {run.group(1)} of {name} is gone or incomplete (out.log, exit, cmdline)"
+    return (f"{name} is not byte for byte the out.log of {run.group(1)}" if same != raw(path) else
+            f"the run of {name} exited {code}, not 0" if code != "0" else
+            f"the run of {name} is not a call of agent {agent} (`--agent {agent}` not in its cmdline)"
+            if not any(a == "--agent" and b.lower() == agent for a, b in zip(cmdline, cmdline[1:])) else None)
+
+
+def raw(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+# What `check_review.py check` prints and merge copies onto each seat of review-merged.json.
+CHECK_KEYS = {"verdict", "class", "agent", "provider", "answer_file", "answer_sha256", "P0", "P1", "P2", "scores",
+              "llm_avg", "effective", "mechanical", "stand_in", "caller_coverage", "effort", "receipt_sha256",
+              "needs_human", "irreversible", "ui_visual", "run_cmdline", "reject_kind"}
+SEAT_COPY = ("agent", "provider", "model", "verdict", "class", "P0", "P1", "P2", "scores", "llm_avg", "answer_file",
+             "answer_sha256", "images_answer_file", "images_answer_sha256", "run_cmdline")
+# The shape of review-merged.json that the checks below read; anything else is not merge's output (exit 2).
+MERGED_TYPES = {"reviewers": list, "needs_human": list, "reversible_no": list, "adjudication_files": list,
+                "bound": dict, "effort": dict, "scores": dict, "effective": int, "mechanical": int}
+
+
+def check_shape(merged, where):
+    """Raise BadInput unless review-merged.json has the types merge writes."""
+    for key, kind in MERGED_TYPES.items():
+        value = merged.get(key)
+        if value is not None and (not isinstance(value, kind) or isinstance(value, bool)):
+            raise BadInput(f"{where}: `{key}` is not a {kind.__name__}: not the output of `check_review.py merge`")
+    if not all(isinstance(seat, dict) for seat in merged["reviewers"] or []):
+        raise BadInput(f"{where}: `reviewers` is not a list of objects")
+    for scores in [merged.get("scores")] + [seat.get("scores") for seat in merged["reviewers"] or []]:
+        if scores and not all(isinstance(n, int) and not isinstance(n, bool) for n in scores.values()):
+            raise BadInput(f"{where}: a score is not a whole number")
+
+
+def derived_pass(checks, merged, tier):
+    """The PASS result merge derives from the seats' check files, and the seat whose score it takes.
+
+    (None, None) when the check files support no PASS. The adjudication itself is not redone here (it needs the
+    diff and a checkout); a PASS after adjudication is supported only when one well-formed P1 or score rejection
+    met a PASS with no P0 on either side, and the adjudication answer is bound."""
+    verdicts = [c["verdict"] for c in checks]
+    stand_in = any(c["stand_in"] for c in checks)
+    if tier in ("S", "XS"):
+        ok = verdicts == ["PASS"] and not (tier == "XS" and stand_in)
+        return (f"PASS (tier {tier}, one reviewer)", None) if ok else (None, None)
+    if len(checks) == 1:
+        ok = verdicts == ["PASS"] and not stand_in and str(merged.get("one_independent") or "").strip()
+        return ("PASS (one independent reviewer)", checks[0]) if ok else (None, None)
+    providers = [str(c["provider"] or "").lower() for c in checks]
+    if "" in providers or providers[0] == providers[1]:
+        return None, None
+    if verdicts == ["PASS", "PASS"]:
+        result, seat = "Consensus PASS", min(checks, key=lambda c: c["llm_avg"] if c["llm_avg"] is not None else 0)
+    elif (sorted(verdicts) == ["PASS", "REJECT"] and not stand_in and not any(c["P0"] for c in checks)
+          and all(c["class"] == "well_formed" and c["reject_kind"] in ("P1", "SCORE")
+                  for c in checks if c["verdict"] == "REJECT") and merged.get("bound")):
+        result, seat = "PASS after adjudication", next(c for c in checks if c["verdict"] == "PASS")
+    else:
+        return None, None
+    coverage = [c["caller_coverage"] for c in checks]
+    if "author_search" in coverage and "own" not in coverage:
+        result = "PASS (one independent reviewer)"
+    return result, seat
+
+
+def merged_unsupported(merged, ev, receipt_sha, tier):
+    """Items where review-merged.json says what the seats' check files in the evidence directory do not support."""
+    items, checks = [], []
+    seats = merged["reviewers"] or []
+    if not 1 <= len(seats) <= 2:
+        return ["review-merged.json names no seat, or more than two"]
+    for i, seat in enumerate(seats):
+        who, name = seat.get("agent") or f"seat {i + 1}", str(seat.get("check_file") or "")
+        path = os.path.join(ev, name)
+        if not name or os.path.basename(name) != name or not os.path.isfile(path):
+            return [f"the check file of {who} is not in the evidence directory: the merged result cannot be re-derived"]
+        if "check_sha256" in seat and sha256(path) != seat["check_sha256"]:
+            items.append(f"the check file {name} of {who} does not match its recorded sha256")
+        try:
+            check = json.loads(read(path, "check file"))
+        except ValueError:
+            check = None
+        if not isinstance(check, dict) or not CHECK_KEYS <= set(check):
+            return [f"{name} is not the output of `check_review.py check`: the merged result cannot be re-derived"]
+        for key in SEAT_COPY:
+            if seat.get(key) != check.get(key):
+                items.append(f"review-merged.json gives {who} {key} {seat.get(key)!r}; its check file {name} says "
+                             f"{check.get(key)!r}")
+        if check["receipt_sha256"] != receipt_sha:
+            items.append(f"{name} was checked against another receipt than --receipt")
+        effort = (merged.get("effort") or {}).get("ab"[i])
+        if effort != check["effort"]:
+            items.append(f"review-merged.json gives {who} effort {effort!r}; its check file says {check['effort']!r}")
+        checks.append(check)
+    if items:
+        return items
+    if bool(merged.get("stand_in")) != any(c["stand_in"] for c in checks):
+        items.append("review-merged.json's `stand_in` differs from the check files")
+    if merged.get("mechanical") != checks[0]["mechanical"]:
+        items.append("review-merged.json's mechanical score differs from the check files")
+    viewers = [str(c["agent"] or f"seat {i + 1}") for i, c in enumerate(checks)
+               if c["ui_visual"] == "viewed" and not c["stand_in"]]
+    ui = "not applicable" if all(c["ui_visual"] == "n/a" for c in checks) else (", ".join(viewers) or "none")
+    if merged.get("ui_images_viewed_by") != ui:
+        items.append(f"review-merged.json says UI images viewed by {merged.get('ui_images_viewed_by')!r}; the check "
+                     f"files say {ui!r}")
+    irreversible = {str(item.get("decision")) for c in checks for item in c["irreversible"] if isinstance(item, dict)}
+    if irreversible - set(map(str, merged.get("reversible_no") or [])):
+        items.append("review-merged.json leaves out a big decision a reviewer called irreversible: "
+                     + ", ".join(sorted(irreversible - set(map(str, merged.get("reversible_no") or [])))))
+    result = merged["result"]
+    if result not in PASSING + (TIER_S, TIER_XS, ONE_INDEPENDENT):
+        return items
+    expected, seat = derived_pass(checks, merged, tier)
+    if expected != result:
+        return items + [f"review-merged.json says {result}; the seats' check files support "
+                        f"{expected or 'no PASS'} ({', '.join(c['verdict'] for c in checks)})"]
+    if seat is not None and (merged.get("scores") != seat["scores"] or merged.get("effective") != seat["effective"]):
+        items.append("the score of review-merged.json is not the score of the seat merge takes it from")
+    asked = [str(item) for item in merged.get("needs_human") or []]
+    wanted = [str(item) for c in checks for item in c["needs_human"]]
+    if result == ONE_INDEPENDENT:
+        wanted.append("audit the callers" if len(checks) == 2 else "review the diff — only")
+    for item in wanted:
+        if not any(entry.startswith(item.split(" — ")[0]) for entry in asked):
+            items.append(f"review-merged.json's `needs_human` leaves out what a check file asks a human: {item}")
+    return items
+
+
+def winner(votes):
+    """The option 2 voters chose, else the most_conservative 2 voters named, else None (undecided)."""
+    for index in (0, 1):
+        picks = [vote[index] for vote in votes]
+        shared = sorted({n for n in picks if picks.count(n) >= 2})
+        if shared:
+            return shared[0]
     return None
 
 
@@ -289,16 +552,21 @@ def build(args):
     merged = load_json(args.merged, "merged review result")
     if not isinstance(merged, dict) or "result" not in merged or "reviewers" not in merged:
         raise BadInput(f"{args.merged} is not the output of `check_review.py merge`")
+    check_shape(merged, args.merged)
     if not os.path.isdir(args.ev):
         raise BadInput(f"--ev {args.ev} is not a directory")
     if not re.fullmatch(r"[0-9a-f]{64}", args.fingerprint):
         raise BadInput("--fingerprint takes the 64-character value diff_fingerprint.py prints")
-    ignore = {}
+    ignore, not_ignored = {}, []
     for entry in args.ignore_review:
         login, _, reason = entry.partition("=")
-        if not login.strip() or not reason.strip():
+        if not login.strip() or not reason.strip() or "/" in login or login.strip().startswith("."):
             raise BadInput(f"--ignore-review takes LOGIN=REASON, not {entry!r}")
-        ignore[login.strip().lower()] = reason.strip()
+        refused = ignore_honoured(args.ev, login.strip())
+        if refused:
+            not_ignored.append({"login": login.strip(), "reason": reason.strip(), "still_counts": refused})
+        else:
+            ignore[login.strip().lower()] = reason.strip()
     if args.no_forge is not None:
         if not args.no_forge.strip():
             raise BadInput("--no-forge takes the reason there is no forge or no PR")
@@ -319,7 +587,9 @@ def build(args):
     # needs_human, and the human approvals among them
     nh, unknown_ids, without_id = needs_human_lines(journal)
     for line in nh:
-        if line["closed_by"] is None:
+        if WATCH.match(line["text"]):
+            blockers.append(f"post-merge watch handed to a human {line['id']}: {line['text']}")
+        elif line["closed_by"] is None:
             missing.append(f"needs_human open: {line['id']}: {line['text']}")
     reviews_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "review"]
     last_review = reviews_at[-1] if reviews_at else len(journal)
@@ -361,13 +631,13 @@ def build(args):
     if not gate:
         raise BadInput(f"{args.receipt} has no `GATE <result> — mode <scoped|full>` line")
     result, mode = gate.groups()
-    one_seat = TIER_S if args.tier_s else TIER_XS if args.tier_xs else None
+    receipt_tier = re.search(r"^diff:.*\btier:\s*([A-Za-z]+)", receipt, re.M)
+    receipt_tier = receipt_tier.group(1) if receipt_tier else None
+    one_seat = {"S": TIER_S, "XS": TIER_XS}.get(receipt_tier)
     passed = merged["result"] in PASSING + (ONE_INDEPENDENT,) or (one_seat is not None and merged["result"] == one_seat)
     # locked_files.py prints the tier word `human`; the receipt template writes `human-only tier`. Both are human-only.
     tiers = {"human-only" if tier.startswith("human") else tier
              for tier in re.findall(r"\b(human(?:-only)?|hard|soft)[- ]tier\b", receipt)}
-    receipt_tier = re.search(r"^diff:.*\btier:\s*([A-Za-z]+)", receipt, re.M)
-    receipt_tier = receipt_tier.group(1) if receipt_tier else None
     hard_below = "hard" in tiers and (merged["result"] != "Consensus PASS" or merged.get("stand_in"))
     human_ok, hard_ok = approved("human_only"), approved("hard_lock")
     waiting = WAITING.search(receipt) if result == "BLOCKED" else None
@@ -388,12 +658,12 @@ def build(args):
                 pass        # the lock items below say it
             elif waiting.group(1) == "lock":
                 counts_as_clear = True
-    for where, nid in SEC001_OK.findall(receipt):
+    for rule, where, nid in SEC_OK.findall(receipt):
         line = next((line for line in nh if line["id"] == nid), None)
         if not line or line["closed_by"] is None or not re.fullmatch(
-                APPROVAL["sec001"] + re.escape(where) + r"\b.*", line["text"], re.I):
-            missing.append(f"the receipt's SEC-001 confirmation of {where} names {nid}, which is not a closed "
-                           f"`needs_human: confirm SEC-001 false positive at {where}` line")
+                f"confirm {rule} false positive at\\s" + re.escape(where) + r"\b.*", line["text"], re.I):
+            missing.append(f"the receipt's {rule} confirmation of {where} names {nid}, which is not a closed "
+                           f"`needs_human: confirm {rule} false positive at {where}` line")
     receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,40})", receipt)
     trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,40})", receipt, re.M)
     if receipt_head and same_commit(receipt_head.group(1), args.head):
@@ -415,6 +685,14 @@ def build(args):
     if args.no_forge is not None:
         ci, why_not_shown = "none", f"no forge ({args.no_forge.strip()})"
         blockers.append(f"no pull request to merge: {args.no_forge.strip()}")
+        journal_dir = os.path.dirname(os.path.dirname(os.path.abspath(args.journal)))       # <root>/.aas/tasks/x.md
+        repo = args.repo or (os.path.dirname(journal_dir) if os.path.basename(journal_dir) == ".aas" else None)
+        remotes = subprocess.run(["git", "-C", repo, "remote"], capture_output=True, text=True) if repo else None
+        if remotes is None or remotes.returncode != 0:
+            raise BadInput("--no-forge: pass --repo, the checkout, so the script can see whether it has a remote")
+        if remotes.stdout.split() and not any(re.match(r"open the pull request\b", line["text"], re.I) for line in nh):
+            missing.append(f"--no-forge, but the repo has a remote ({', '.join(remotes.stdout.split())}): no "
+                           "`needs_human: open the pull request from branch task/<slug>` line")
     else:
         ci, checks = ci_from_file(args.ci_file)
         pr = load_json(args.pr_file, "PR file")
@@ -444,8 +722,9 @@ def build(args):
 
     # review
     seats = merged.get("reviewers") or []
-    for tier, label, flag in (("S", TIER_S, args.tier_s), ("XS", TIER_XS, args.tier_xs)):
-        if (flag or merged["result"] == label) and receipt_tier != tier:
+    missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier)
+    for tier, label in (("S", TIER_S), ("XS", TIER_XS)):
+        if merged["result"] == label and receipt_tier != tier:
             missing.append(f"a tier {tier} review (one reviewer, no scores), but the receipt's `diff:` line "
                            + (f"says `tier: {receipt_tier}`" if receipt_tier else "carries no `tier:`")
                            + ": the full review is needed")
@@ -455,7 +734,7 @@ def build(args):
         blockers.append(f"one reviewer: {one_seat}")
         if merged["result"] != one_seat and merged["result"] not in PASSING:
             missing.append(f"merged review result is {merged['result']}")
-        if args.tier_xs and merged.get("stand_in"):
+        if receipt_tier == "XS" and merged.get("stand_in"):
             missing.append("tier XS needs one independent reviewer, and a stand-in sat")
     else:
         if merged["result"] == ONE_INDEPENDENT:
@@ -486,6 +765,13 @@ def build(args):
             missing.append(f"the merged review asks a human: a `needs_human: {head} …` line, closed by its id")
     if merged.get("stand_in"):
         blockers.append("a stand-in was seated (same_account)")
+    effort = merged.get("effort")
+    if not isinstance(effort, dict):
+        blockers.append("the merged result records no reviewer `effort`")
+    else:
+        for seat, value in sorted(effort.items()):
+            if str(value).lower() == "low":
+                blockers.append(f"reviewer effort low (retry): {seat}")
     reversible_no = merged.get("reversible_no") or []
     for question in (reversible_no if isinstance(reversible_no, list) else [reversible_no]):
         blockers.append(f"big decision {question} is not reversible (a reviewer's REVERSIBLE yes)")
@@ -517,8 +803,15 @@ def build(args):
             need(seat.get("images_answer_file"), f"the image-only answer file of {seat.get('agent')}",
                  seat.get("images_answer_sha256") or "missing")
         need(seat.get("check_file"), f"the check_review.py output for {seat.get('agent')}")
+    bound = merged.get("bound") or {}
+    if not isinstance(bound, dict):
+        raise BadInput(f"{args.merged}: `bound` is not an object")
+    for name, digest in sorted(bound.items()):
+        need(name if os.path.basename(name) == name else None, "a bound adjudication or rebuttal answer",
+             str(digest or "missing"))
     for name in merged.get("adjudication_files") or []:
-        need(name, "an adjudication answer")
+        if name not in bound:
+            missing.append(f"the adjudication or rebuttal answer {name} is not bound to its run (`bound` of the merged result)")
     mech_path = os.path.join(args.ev, "mech-score.json")
     if not os.path.isfile(mech_path):
         missing.append("mech-score.json (the mech_score.py output) is not in the evidence directory")
@@ -554,6 +847,14 @@ def build(args):
                            f"no prod-{area}-<n>.log in the evidence directory")
         if area in NO_AUTO_MERGE_AREAS:
             blockers.append(f"area {area} (production.md §4)")
+    reasons = re.search(r"^tier reasons:(.*)$", receipt, re.M)
+    for area in sorted(set(PROMOTED.findall(reasons.group(1) if reasons else ""))):
+        blockers.append(f"area {area}, promoted by the plan (production.md §4)")
+    if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
+        blockers.append("PERF: indicative (production.md §5)")
+    if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
+        missing.append(f"area {' and '.join(sorted(set(areas) & set(WATCH_AREAS)))}: no `needs_human: post-merge watch "
+                       "of <signals> for <duration>` line hands the watch after the merge to a human")
     for path in sorted(glob.glob(os.path.join(args.ev, "prod-*-unavailable.log"))):
         area = os.path.basename(path)[5:-16]
         if not glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
@@ -564,10 +865,13 @@ def build(args):
             missing.append("area PERF: section 5 of $EV/pr-body.md has no `load test: <what> — <where>` line naming "
                            "the production-like load test still to run")
     if "UI" in areas:
+        measured = re.search(r"^ui measures:(.*)$", receipt, re.M)
+        values = dict(re.findall(r"([a-z-]+)=(\S+)", measured.group(1))) if measured else {}
         for item in UI_MEASURES:
-            if not glob.glob(os.path.join(args.ev, f"ui-measure-{item}*.log")) and not approved("ui_measure", re.escape(item)):
-                missing.append(f"area UI: no ui-measure-{item}*.log for a required measure of ui.md §3, and no closed "
-                               f"`needs_human: measure {item} …`")
+            if values.get(item) != "ok" and not (approved("ui_measure", re.escape(item)) or approved("ui_measures")):
+                missing.append(f"area UI: the receipt's `ui measures:` line gives {item}="
+                               f"{values.get(item, '(absent)')}, not ok (ui.md §3), and no closed "
+                               f"`needs_human: measure {item} …` or `needs_human: UI measures for …`")
     specs = [text for prefix, text in journal if prefix == "spec"]
     deploy = re.search(r"\bcontinuous_deploy=(yes|no)\b", specs[-1]) if specs else None
     if not deploy or deploy.group(1) == "yes":
@@ -579,17 +883,17 @@ def build(args):
     for i, (prefix, text) in enumerate(journal):
         parts = text.split()
         if prefix == "vote_self" and len(parts) >= 3 and re.fullmatch(r"Q\d+", parts[0]):
-            vote_selfs.setdefault(parts[0], []).append((i, parts[1], parts[2].strip("()")))
-    files = {}
-    for path in glob.glob(os.path.join(args.ev, "vote-Q*")):
+            vote_selfs.setdefault(parts[0], []).append((i, parts[1].lower(), parts[2].strip("()")))
+    files = {}      # (Q<n>, round, agent) -> path; a re-asked answer (-retry) replaces the first
+    for path in sorted(glob.glob(os.path.join(args.ev, "vote-Q*"))):
         found = VOTE_FILE.match(os.path.basename(path))
-        if found and found.group(4) != "-discarded":
-            files.setdefault((found.group(1), int(found.group(2))), set()).add(found.group(3).lower())
+        key = (found.group(1), int(found.group(2)), found.group(3).lower()) if found else None
+        if found and found.group(4) != "-discarded" and (key not in files or found.group(4)):
+            files[key] = path
     in_round = {}
     for path in sorted(glob.glob(os.path.join(args.ev, "plan-check-w*-r*-*.json"))):
         try:
-            with open(path, encoding="utf-8") as handle:
-                check = json.load(handle)
+            check = json.loads(read(path, "plan check"))
             answer = os.path.join(args.ev, os.path.basename(str(check.get("answer_file") or "")))
             if (check.get("tool") != "check_plan.py check" or check.get("stand_in") is not False
                     or check.get("verdict") not in ("CONVERGED", "REVISE", "NEEDS_DECISION")
@@ -598,71 +902,115 @@ def build(args):
             for vote in check.get("votes") or []:
                 if isinstance(vote, dict) and vote.get("counts") is True and isinstance(check.get("agent"), str):
                     in_round.setdefault(str(vote.get("question")), []).append(
-                        (check["agent"].lower(), os.path.basename(answer)))
-        except (OSError, ValueError, AttributeError):
+                        (check["agent"].lower(), answer, vote.get("vote"), vote.get("most_conservative")))
+        except (BadInput, ValueError, AttributeError):
             continue
     decided = set()
     for at, (prefix, text) in enumerate(journal):
         if prefix != "decision":
             continue
+        fields = text.split("|")
         if re.search(r"reversible:\s*no\b", text, re.I):
-            blockers.append(f"an irreversible decision: {text.split('|')[0].strip()}")
-        if not re.search(r"class:\s*big", text):
+            blockers.append(f"an irreversible decision: {fields[0].strip()}")
+        reads_big = [what for what, pattern in BIG_TEXT
+                     if pattern.search(" | ".join(f for f in fields if not NOT_QUESTION.match(f)))]
+        if not re.search(r"class:\s*big", text) and not reads_big:
             continue
-        question = re.search(r"\bQ\d+\b", text.split("|")[0])
+        question = re.search(r"\bQ\d+\b", fields[0])
         if not question:
             missing.append("a big decision: line has no question id (Q<n>)")
             continue
         name = question.group(0)
+        who = f"big decision {name}" + ("" if re.search(r"class:\s*big", text) else
+                                         f" (it reads as big: {', '.join(reads_big)})")
         decided.add(name)
         own = vote_selfs.get(name, [])
         if not own:
-            missing.append(f"big decision {name} has no vote_self: line written before the votes")
+            missing.append(f"{who} has no vote_self: line written before the votes")
             continue
         if len(own) > 2:
-            missing.append(f"big decision {name} has {len(own)} vote_self: lines; one re-vote is allowed")
+            missing.append(f"{who} has {len(own)} vote_self: lines; one re-vote is allowed")
         for k, (i, _, _) in enumerate(own, 1):
             calls = [j for j, (p, t) in enumerate(journal) if p == "call" and f"vote-{name}-" in t and f"-r{k}-" in t]
             if calls and calls[0] < i:
-                missing.append(f"big decision {name}: a call of vote round {k} comes before its vote_self: line")
+                missing.append(f"{who}: a call of vote round {k} comes before its vote_self: line")
         if own[-1][0] > at:
-            missing.append(f"big decision {name}: the decision: line comes before the vote_self: line")
-        author, option = own[-1][1], own[-1][2]
-        shown = re.search(r"votes:[^|]*?\b" + re.escape(author) + r"\s*\((\d+)\)", text, re.I)
-        if not shown or shown.group(1) != option:
-            missing.append(f"big decision {name}: the author's option on the decision: line differs from vote_self:")
-        voters = files.get((name, len(own)), set())
-        others = voters - {author.lower()}
-        for agent, answer in in_round.get(name, []):
-            calls = [j for j, (p, t) in enumerate(journal) if p == "call" and answer in t]
+            missing.append(f"{who}: the decision: line comes before the vote_self: line")
+        author, option, rnd = own[-1][1], own[-1][2], len(own)
+        options = {int(n) for f in fields if re.match(r"\s*options\s*:", f, re.I) for n in re.findall(r"\((\d+)\)", f)}
+        votes_field = " ".join(f for f in fields if re.match(r"\s*votes\s*:", f, re.I))
+        counted, failed = {}, set()
+        mine = files.get((name, rnd, author))
+        if not mine:
+            missing.append(f"{who} has no vote file of {author} for vote round {rnd}")
+        else:
+            vote, conservative = vote_in(mine, name, options)
+            if vote is None or str(vote) != option:
+                missing.append(f"{who}: your vote file {os.path.basename(mine)} does not hold the vote "
+                               f"({option}) of your vote_self: line" + (f": {conservative}" if vote is None else ""))
+            else:
+                counted[author] = (vote, conservative)
+        for (q, r, agent), path in sorted(files.items()):
+            if q != name or r != rnd or agent == author:
+                continue
+            why = bound_to_run(path, agent, journal)
+            vote, conservative = (None, None) if why else vote_in(path, name, options)
+            if why:
+                missing.append(f"{who}: the vote of {agent} does not count: {why}")
+            elif vote is None:
+                failed.add(agent)       # a vote that is not a vote is missing, with its reason on file
+            else:
+                counted[agent] = (vote, conservative)
+        for agent, answer, vote, conservative in in_round.get(name, []):
+            calls = [j for j, (p, t) in enumerate(journal) if p == "call" and os.path.basename(answer) in t.split()]
             if calls and calls[0] < own[0][0]:
-                missing.append(f"big decision {name}: the in-round vote of {agent} was called before its vote_self: line")
-            elif calls and own[-1][0] < calls[0] < at and agent != author.lower():
-                others.add(agent)
-        if author.lower() not in voters:
-            missing.append(f"big decision {name} has no vote file of {author} for vote round {len(own)}")
+                missing.append(f"{who}: the in-round vote of {agent} was called before its vote_self: line")
+            elif calls and own[-1][0] < calls[0] < at and agent != author and agent not in counted:
+                why = bound_to_run(answer, agent, journal)
+                if why:
+                    missing.append(f"{who}: the in-round vote of {agent} does not count: {why}")
+                elif vote in options and conservative in options:
+                    counted[agent] = (vote, conservative)
+                else:
+                    failed.add(agent)
+        others = set(counted) - {author}
         if len(others) == 1:
-            down = any(p == "reviewer_down" and j < at and t.split() and t.split()[0].lower() not in others | {author.lower()}
+            down = any(p == "reviewer_down" and j < at and t.split() and t.split()[0].lower() not in others | {author}
                        for j, (p, t) in enumerate(journal))
-            failed = any(p == "call" and j < at and f"vote-{name}-" in t and "transport_failure" in t
-                         for j, (p, t) in enumerate(journal))
-            if not (down or failed):
-                missing.append(f"big decision {name} has one other agent's vote ({', '.join(sorted(others))}) and no "
+            call_failed = any(p == "call" and j < at and f"vote-{name}-" in t and "transport_failure" in t
+                              for j, (p, t) in enumerate(journal))
+            if not (down or call_failed or failed - others - {author}):
+                missing.append(f"{who} has one other agent's vote ({', '.join(sorted(others))}) and no "
                                "recorded reason the third is missing (reviewer_down: line or a failed vote call)")
         elif not others:
-            missing.append(f"big decision {name} has no vote file of another agent")
+            missing.append(f"{who} has no counted vote of another agent")
+        if author not in counted or not others:
+            continue
+        for agent, (vote, _) in sorted(counted.items()):
+            shown = re.search(r"\b" + re.escape(agent) + r"\s*\((\d+)\)", votes_field, re.I)
+            if not shown or int(shown.group(1)) != vote:
+                missing.append(f"{who}: `votes:` on the decision: line does not show {agent} ({vote})")
+        best, chosen = winner(list(counted.values())), re.search(r"chosen:\s*\(?(\d+)\)?", text)
+        if best is None:
+            if not any(re.match(rf"decide {name}\b", line["text"], re.I) for line in nh):
+                missing.append(f"{who} is undecided by the votes: it needs a `needs_human: decide {name} — …` line")
+        elif not chosen or int(chosen.group(1)) != best:
+            missing.append(f"{who}: the votes give ({best}); the decision: line chose "
+                           + (f"({chosen.group(1)})" if chosen else "nothing"))
     for name in vote_selfs:
         if name not in decided:
             missing.append(f"{name} has a vote_self: line but no big decision: line")
 
-    # bug needs an observed failure; a red signal is amended at most once per test
+    # bug needs an observed failure; a red signal is amended at most once per test, counted in the newest plan wave
     if args.bug or any(prefix == "root_cause" for prefix, _ in journal):
         has_file = os.path.isfile(os.path.join(args.ev, "repro.txt")) and os.path.getsize(os.path.join(args.ev, "repro.txt")) > 0
         if not has_file and not any(prefix == "repro" and text.lower().startswith("not run") for prefix, text in journal):
             missing.append("a bug fix without an observed failure: no repro.txt and no `repro: not run — <reason>` line")
-    amended = [text.split("|")[0].strip() for prefix, text in journal if prefix == "red_signal_amended"]
+    wave = max([i for i, (prefix, _) in enumerate(journal) if prefix == "plan_approved"], default=-1)
+    amended = [text.split("|")[0].strip() for i, (prefix, text) in enumerate(journal)
+               if prefix == "red_signal_amended" and i > wave]
     for test in sorted({t for t in amended if amended.count(t) > 1}):
-        missing.append(f"red_signal amended more than once for {test}: the task goes back to the plan")
+        missing.append(f"red_signal amended more than once for {test} in this plan wave: the task goes back to the plan")
 
     if missing:
         blockers.insert(0, "the report is NOT DONE")
@@ -672,6 +1020,7 @@ def build(args):
             "ci": ci, "ci_checks": [{"name": c["name"], "state": c["state"]} for c in checks],
             "pr_state": pr.get("state") if pr else None, "changes_requested_by": changes,
             "reviews_ignored": [{"login": login, "reason": reason} for login, reason in sorted(ignore.items())],
+            "reviews_not_ignored": not_ignored,
             "merged_result": merged["result"], "receipt_declared": declared,
             "needs_human": [{"id": line["id"], "text": line["text"], "closed_by": line["closed_by"]} for line in nh],
             "needs_human_open": [f"{line['id']}: {line['text']}" for line in nh if line["closed_by"] is None],
@@ -692,9 +1041,6 @@ def main(argv):
     parser.add_argument("--no-forge", metavar="REASON")
     parser.add_argument("--repo", metavar="DIR")
     parser.add_argument("--ignore-review", action="append", default=[], metavar="LOGIN=REASON")
-    tier = parser.add_mutually_exclusive_group()
-    tier.add_argument("--tier-s", action="store_true")
-    tier.add_argument("--tier-xs", action="store_true")
     parser.add_argument("--bug", action="store_true")
     parser.add_argument("--add", action="append", default=[], metavar="ITEM")
     try:
@@ -705,6 +1051,9 @@ def main(argv):
         out = build(args)
     except BadInput as err:
         print(f"error: {err}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as err:
+        print(f"error: an input file has an unexpected shape ({type(err).__name__}: {err})", file=sys.stderr)
         return 2
     print(json.dumps(out, indent=1, ensure_ascii=False))
     return 1 if out["missing"] else 0

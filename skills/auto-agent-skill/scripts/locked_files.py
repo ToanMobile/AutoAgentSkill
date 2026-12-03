@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
 """Gate step 4: which changed files are locked, at which tier, with which fingerprint.
 
-Usage: locked_files.py <base-sha> [<head>] [--gate-file <path>]... [--json]
+Usage: locked_files.py <base-sha> [<head>] [--repo DIR] [--gate-file <path>]... [--production-path <path>]... [--json]
        locked_files.py --print-agent-paths
+       locked_files.py --print-checkout-excludes
+
+`--repo DIR` runs the script as if from DIR (default: the current directory),
+so it can run from the main checkout against the task worktree: `<head>`
+(default HEAD) and relative `--gate-file` paths are read there. A base..head
+that changes nothing is refused (exit 1, `empty diff — run it in the task
+worktree or pass --repo`): no task has an empty diff.
 
 `--gate-file` names a file (or directory) the gate commands rely on: a script
 the test command runs, a Makefile. Such a file is human-tier whatever its
-name. The path is taken relative to the current directory, then relative to
-the repository root; it must exist on the base or on the head.
+name. The path is taken relative to the current directory (DIR with `--repo`),
+then relative to the repository root; it must exist on the base or the head.
+
+`--production-path` (repeatable) is an entry of the plan's `production_paths`,
+relative to the repository root: that file is production code even though its
+name looks like a test (`PodSpec.java`, `internal/spec/parser.go`). It only
+overrides the test definition; every other pattern still applies. Each one is
+printed back as a `production path: <path>` line, so the gate can tell which
+list a saved output was produced with.
 
 Prints one line per locked change:
     <tier> <status> <path> <blob-hash> — <reason>
@@ -18,29 +32,47 @@ approval is valid for exactly these lines.
 Every pattern matches at any depth of the tree and, except for the test
 definition, without regard to letter case. Locked for every status, add
 included: sensitive paths, control files, secret-scanner files, runner
-configuration, manifests, agent configuration, a file that carries an
-`aaf:allow(` marker on the base or on the head, a gate file, a symlink or a
-submodule. An existing test or test-data file is locked when it is modified,
-deleted or renamed; adding a new one is free. The reason of such a line says
-whether the change only adds lines (`existing test, additions only`) or also
-changes or removes existing ones (`existing test, lines changed or removed`);
-the tier rules of the plan read that difference.
+configuration, manifests (version catalogs `*.versions.toml` included), agent
+configuration, a file that carries an `aaf:allow(` marker on the base or on
+the head, a gate file, a symlink or a submodule. An existing test or test-data
+file is locked when it is modified, deleted or renamed; adding a new one is
+free. The reason of such a line says what the change does to existing lines:
+`existing test, additions only` (soft; only when every added block starts at
+the top level or with a new declaration), `existing test, lines added inside
+an existing body after base line(s) <n>; counts as lines changed or removed`
+(soft; an indented statement added into an existing function, class or
+fixture, e.g. `want = value` in a helper), `existing test, lines changed or
+removed` (soft), or, when a changed or removed line holds an assertion
+(`assert`, `expect(`, `XCTAssert`, `#expect`, `should`, `require.`, `t.Fatal`,
+`verify(` …) or declares a test (`@Test`, `#[test]`, `def test`, `func Test`,
+`it(` …), `existing test, assertion or test case changed or removed at base
+line(s) <n>, …` (hard; a deleted test counts every such line). The tier rules
+of the plan read that difference.
 
 `--print-agent-paths` prints the agent-instruction patterns as git exclude
-pathspecs, one per line (`:(exclude,glob,icase)**/CLAUDE.md`), for the
-review checkouts of reviewers.md, and exits 0.
+pathspecs, one per line (`:(exclude,glob,icase)**/CLAUDE.md`), and exits 0.
+`--print-checkout-excludes` prints the same lines followed by the sensitive
+paths (`.env*`, `*.pem`, `secrets/**` …) in the same form: the exclusion list
+of the review checkouts of reviewers.md, so neither agent instructions nor a
+tracked secret is ever written into a reviewer's checkout.
 
-Exit codes: 0 no locked change, 3 locked changes present, 1 usage or git error.
+Exit codes: 0 no locked change, 3 locked changes present, 1 usage or git error
+(a `--production-path` that is not a clean repo-relative path, a `--repo` that
+is not inside a git work tree, an empty diff included).
 """
 import argparse
 import fnmatch
 import json
 import os
+import posixpath
+import re
 import subprocess
 import sys
 
 # The one definition of "test file" of the gate. static_check.py carries the same lines.
-TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e"}
+TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro"}
+# The Maestro workspace configuration: runner configuration (RUNNER), not a flow, so not a test.
+MAESTRO_CONFIG = "config.y*ml"
 TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "snapshots"}
 
 SENSITIVE = [
@@ -55,10 +87,13 @@ AGENT_HOOKS = [
     ".grok/settings*", ".grok/sandbox.toml", ".grok/requirements.toml", ".grok/hooks*", ".grok/hooks/**",
     ".grok/plugins/**",
 ]
-HUMAN = [
-    ".autofactory/**", ".aas/**", ".github/workflows/**", ".github/actions/**", "action.yml", "action.yaml",
-    ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml",
-    ".buildkite/**", ".mcp.json", ".npmrc", ".gitattributes", ".gitmodules", ".adb-allowlist", ".adb-denylist",
+# CI definitions: done_check.py verifies the report's `CI:` line against this list.
+CI = [
+    ".github/workflows/**", ".github/actions/**", "action.yml", "action.yaml", ".gitlab-ci.yml", ".circleci/**",
+    "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite/**",
+]
+HUMAN = [".autofactory/**", ".aas/**"] + CI + [
+    ".mcp.json", ".npmrc", ".gitattributes", ".gitmodules", ".adb-allowlist", ".adb-denylist",
     # Who must review, and what the editor, the shell or git runs on its own.
     "CODEOWNERS", ".envrc", ".vscode/tasks.json", ".husky/**", ".githooks/**", ".pre-commit-config.*",
     "lefthook*.y*ml", ".lefthook*.y*ml", ".lintstagedrc*", "lint-staged.config.*", ".overcommit.yml",
@@ -68,9 +103,9 @@ HUMAN = [
 RUNNER = [
     "jest.config.*", "vitest.config.*", "pytest.ini", "conftest.py", "tox.ini", "setup.cfg", "phpunit.xml*",
     "karma.conf.*", "playwright.config.*", "cypress.config.*", "tsconfig*.json", "gradlew", "settings.gradle*",
-    "gradle/wrapper/**", "gradle.properties", "gradle/libs.versions.toml", "buildSrc/**", "Makefile",
+    "gradle/wrapper/**", "gradle.properties", "buildSrc/**", "Makefile",
     "GNUmakefile", "Dockerfile*", "docker-compose*.y*ml", "noxfile.py", "Taskfile.y*ml", "justfile", ".justfile",
-    ".coveragerc",
+    ".coveragerc", ".maestro/config.y*ml",
     # What lint, format and type checks mean.
     "eslint.config.*", ".eslintrc*", ".golangci.*", ".flake8", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini",
     ".pylintrc", "pylintrc", ".rubocop.yml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml",
@@ -83,7 +118,7 @@ RUNNER = [
 MANIFEST = [
     "Cargo.toml", "package.json", "build.rs", "build.gradle*", "pyproject.toml", "requirements*.txt",
     "setup.py", "go.mod", "Podfile", "Package.swift", "pom.xml", "Gemfile", "composer.json", "pubspec.yaml",
-    "*.csproj",
+    "*.csproj", "*.versions.toml",  # version catalogs: gradle/libs.versions.toml and its siblings
 ]
 # The one list of files an agent CLI loads as instructions. Locked here; left out of every review checkout
 # (`--print-agent-paths`, reviewers.md).
@@ -94,6 +129,20 @@ AGENT = [
     ".windsurf/**", ".clinerules/**", ".continue/**", ".github/instructions/**",
 ]
 ALLOW_MARK = b"aaf:allow("
+# A line of an existing test that checks something or declares a test. Changing or removing one is hard tier.
+ASSERTION = re.compile("|".join([
+    r"\bassert", r"\brefute", r"XCTAssert", r"XCTFail", r"#expect\b", r"#require\b", r"\bexpect\w*\s*\(",
+    r"\bshould", r"\bis_expected\b", r"\brequire\.", r"\bt\.(?:Errorf?|Fatalf?|Fail|FailNow)\b", r"\bfail\s*\(",
+    r"\bverify\s*\(", r"\.raises\b", r"@Test\b", r"#\[(?:\w+::)?test\b", r"\bfunc\s+Test", r"\bdef\s+test",
+    r"\b(?:it|test\w*|specify)\s*\(",
+]), re.IGNORECASE)
+# The first significant line of an added block that starts a new member rather than a statement in an existing body.
+DECLARATION = re.compile(
+    r"^\s*(?:@|#\[|(?:export\s+)?(?:async\s+)?(?:def|func|fun|function|class|object|struct|impl|enum|interface|"
+    r"protocol|extension|describe|context|module)\b|(?:public|private|protected|internal|static|override|open|final)\b"
+    r"|(?:it|test\w*|specify|describe|context)\s*\()")
+COMMENT = re.compile(r"^\s*(?://|/\*|\*|--|#(?!\[))")
+SHOWN_LINES = 20  # line numbers named on one locked.txt line; the rest are counted
 
 
 def git(*args, stdin=None):
@@ -104,10 +153,17 @@ def text(raw):
     return raw.decode("utf-8", "surrogateescape")
 
 
-def is_test(path):
-    """A test file or test data: the same definition in static_check.py and locked_files.py."""
+def is_test(path, production=frozenset()):
+    """A test file or test data: the same definition in static_check.py and locked_files.py.
+
+    A path in `production` (the plan's `production_paths`) is never a test.
+    """
+    if path in production:
+        return False
     parts = path.split("/")
     name = parts[-1]
+    if len(parts) > 1 and parts[-2] == ".maestro" and fnmatch.fnmatchcase(name, MAESTRO_CONFIG):
+        return False
     stem = name.rsplit(".", 1)[0]
     return (
         any(p in TEST_DIRS or p in TEST_DATA_DIRS for p in parts[:-1])
@@ -187,11 +243,65 @@ def additions_only_paths(base, head):
     return paths
 
 
-def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only=frozenset()):
+def removed_checks(base, head, status, old_path, new_path):
+    """Base line numbers of the changed or removed lines of an existing test that match ASSERTION."""
+    if status == "D":
+        blob = git("cat-file", "blob", f"{base}:{old_path}")
+        if b"\0" in blob:
+            return []
+        return [n for n, line in enumerate(text(blob).split("\n"), 1) if ASSERTION.search(line)]
+    out = text(git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                   f"{base}:{old_path}", f"{head}:{new_path}"))
+    found, old_line = [], None
+    for line in out.split("\n"):
+        hunk = re.match(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", line)
+        if hunk:
+            old_line = int(hunk.group(1))
+        elif old_line is not None and line.startswith("-"):
+            if ASSERTION.search(line[1:]):
+                found.append(old_line)
+            old_line += 1
+    return found
+
+
+def inserted_inside(base, head, path):
+    """Base line numbers after which an additions-only diff inserts a block into an existing body.
+
+    A pure-insertion hunk is inside an existing body when its first significant line (not blank, not a comment)
+    is indented and does not declare something new (a function, class, test, decorator or annotation).
+    """
+    out = text(git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", f"{base}:{path}", f"{head}:{path}"))
+    found, after, block = [], None, None
+    for line in out.split("\n") + ["@@"]:
+        if line.startswith("@@"):
+            if block:
+                first = next((l for l in block if l.strip() and not COMMENT.match(l)), None)
+                if first is not None and first[:len(first) - len(first.lstrip())].expandtabs(4) \
+                        and not DECLARATION.match(first):
+                    found.append(after)
+            hunk = re.match(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", line)
+            after, block = (int(hunk.group(1)), []) if hunk else (None, None)
+        elif block is not None and line.startswith("+"):
+            block.append(line[1:])
+    return found
+
+
+def checks_reason(lines):
+    shown = ", ".join(str(n) for n in lines[:SHOWN_LINES])
+    more = f" (+{len(lines) - SHOWN_LINES} more)" if len(lines) > SHOWN_LINES else ""
+    return f"existing test, assertion or test case changed or removed at base line(s) {shown}{more}"
+
+
+def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only=frozenset(),
+             production=frozenset(), checks=lambda: [], inserted=lambda: []):
     """Return (tier, reason) or None when the change is not locked.
 
     `marked` is the set of paths (old or new) whose blob carries an allow marker.
     `additions_only` is the set of modified paths where nothing was changed or removed.
+    `production` is the set of `--production-path` values. `checks` returns the base line numbers of the
+    assertion or test-case lines the change touches (`removed_checks`); it is called only for an existing
+    test whose change is not additions only. `inserted` returns the base line numbers after which an
+    additions-only change inserts into an existing body (`inserted_inside`).
     """
     if "120000" in (old_mode, new_mode):
         return "human", "symlink"
@@ -214,9 +324,18 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked,
         return "hard", "carries an allow marker"
     if status == "A":
         return None  # a new test file is free
-    if is_test(old_path):
+    if is_test(old_path, production):
         if status == "M" and old_path in additions_only:
-            return "soft", "existing test, additions only"
+            inside = inserted()
+            if not inside:
+                return "soft", "existing test, additions only"
+            shown = ", ".join(str(n) for n in inside[:SHOWN_LINES]) + \
+                (f" (+{len(inside) - SHOWN_LINES} more)" if len(inside) > SHOWN_LINES else "")
+            return "soft", (f"existing test, lines added inside an existing body after base line(s) {shown}; "
+                            "counts as lines changed or removed")
+        lines = checks()
+        if lines:
+            return "hard", checks_reason(lines)
         return "soft", "existing test, lines changed or removed"
     return None
 
@@ -254,22 +373,39 @@ def resolve_gate_files(values, base, head):
 def main(argv):
     parser = argparse.ArgumentParser(prog="locked_files.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    if argv == ["--print-agent-paths"]:
-        print("\n".join(f":(exclude,glob,icase)**/{pattern}" for pattern in AGENT))
+    if argv in (["--print-agent-paths"], ["--print-checkout-excludes"]):
+        patterns = AGENT + (SENSITIVE if argv[0] == "--print-checkout-excludes" else [])
+        print("\n".join(f":(exclude,glob,icase)**/{pattern}" for pattern in patterns))
         return 0
     parser.add_argument("base", help="the base sha (git merge-base origin/<base> HEAD)")
     parser.add_argument("head", nargs="?", default="HEAD")
+    parser.add_argument("--repo", default=".", metavar="DIR", help="the task worktree (default: the current directory)")
     parser.add_argument("--gate-file", action="append", default=[], metavar="PATH")
+    parser.add_argument("--production-path", action="append", default=[], metavar="PATH")
     parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 1
+    production = set(args.production_path)
+    for path in sorted(production):
+        if (not path or path != posixpath.normpath(path) or path.startswith(("/", "../")) or path in (".", "..")
+                or "\\" in path or "\0" in path):
+            print(f"error: --production-path {path!r}: not a clean path relative to the repository root",
+                  file=sys.stderr)
+            return 1
+    inside = subprocess.run(["git", "-C", args.repo, "rev-parse", "--is-inside-work-tree"], capture_output=True)
+    if not os.path.isdir(args.repo) or inside.stdout.strip() != b"true":
+        print(f"error: --repo {args.repo}: not inside a git work tree", file=sys.stderr)
+        return 1
+    os.chdir(args.repo)
     try:
         for rev in (args.base, args.head):
             git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
         gate_files = resolve_gate_files(args.gate_file, args.base, args.head)
         rows = list(changes(args.base, args.head))
+        if not rows:
+            raise ValueError(f"empty diff {args.base}..{args.head} — run it in the task worktree or pass --repo")
         specs = []
         for old_mode, new_mode, _, status, old_path, new_path in rows:
             if status != "A" and old_mode not in ("120000", "160000"):
@@ -280,7 +416,10 @@ def main(argv):
         locked = []
         additions_only = additions_only_paths(args.base, args.head)
         for old_mode, new_mode, new_blob, status, old_path, new_path in rows:
-            verdict = classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only)
+            checks = (lambda s=status, o=old_path, n=new_path: removed_checks(args.base, args.head, s, o, n))
+            inserted = (lambda o=old_path: inserted_inside(args.base, args.head, o))
+            verdict = classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked, additions_only,
+                               production, checks, inserted)
             if not verdict:
                 continue
             locked.append({"tier": verdict[0], "status": status, "path": new_path, "old_path": old_path,
@@ -295,9 +434,10 @@ def main(argv):
     order = {"human": 0, "hard": 1, "soft": 2}
     locked.sort(key=lambda item: (order[item["tier"]], item["path"]))
     if args.json:
-        lines = [json.dumps({"locked": locked})]
+        lines = [json.dumps({"locked": locked, "production_paths": sorted(production)})]
     else:
         lines = [f"{item['tier']} {item['status']} {item['path']} {item['blob']} — {item['reason']}" for item in locked]
+        lines += [f"production path: {path}" for path in sorted(production)]
         lines.append(f"head lock: {len(locked)} locked file(s) changed")
     sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "surrogateescape"))
     return 3 if locked else 0

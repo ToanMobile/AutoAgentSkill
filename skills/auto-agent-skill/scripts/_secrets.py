@@ -8,9 +8,12 @@ entirely one placeholder (`${...}`, `$NAME`, `{...}`, `{{...}}`, `%s`,
 
 clean_env() builds the allowlisted environment of `run_logged.py --clean-env`
 and of oracle.py: PATH, HOME, the user and locale variables, CI, and the
-toolchain locations below. Nothing else of the caller's environment is passed
-unless named with --pass-env, and a name that looks like a credential is
-refused unless the caller also allows it.
+toolchain locations below, and two Maestro settings. Nothing else of the
+caller's environment is passed unless named with --pass-env, and a name that
+looks like a credential or a shared target (any MAESTRO_CLOUD_* name among
+them) is refused unless the caller also allows it. The clean environment
+always holds MAESTRO_CLI_NO_ANALYTICS=1, whatever the caller set or passed,
+so a Maestro run sends no analytics.
 """
 import os
 import re
@@ -50,11 +53,14 @@ CLEAN_NAMES = (
     "NVM_DIR", "PNPM_HOME", "PYENV_ROOT", "VIRTUAL_ENV", "npm_config_cache",
     "DEVELOPER_DIR", "SDKROOT", "DOTNET_ROOT", "FLUTTER_ROOT", "PUB_CACHE", "GEM_HOME", "GEM_PATH",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "MAESTRO_CLI_NO_ANALYTICS", "MAESTRO_DRIVER_STARTUP_TIMEOUT",
 )
+# Always set in the clean environment, after everything else.
+FORCED = {"MAESTRO_CLI_NO_ANALYTICS": "1"}
 # A --pass-env name that contains one of these (any case) looks like a credential or a shared target.
 CREDENTIAL_NAME = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE|COOKIE|KUBECONFIG|AWS_|GOOGLE_|GCP_|AZURE_"
-    r"|GITHUB_|GH_|DATABASE_URL|_DSN|_URL|_URI|CONNECTION",
+    r"|GITHUB_|GH_|DATABASE_URL|_DSN|_URL|_URI|CONNECTION|MAESTRO_CLOUD",
     re.I,
 )
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -74,4 +80,5 @@ def clean_env(passed=(), allow_credential=False, source=None):
     for name in names:
         if name in source:
             env[name] = source[name]
+    env.update(FORCED)
     return env, names

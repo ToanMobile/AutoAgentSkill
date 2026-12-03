@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repo memory: pick the lines relevant to a task, add a line, reinforce one, age the file.
+"""Repo memory: pick the lines relevant to a task, add a line, merge a shared file, reinforce one, age the file.
 
 Line format (one memory per line):
     - [<kind>:<key> | scope=<glob> | conf=<0-100> | <YYYY-MM-DD>] <text>
@@ -24,6 +24,16 @@ Line format (one memory per line):
       belongs to a task whose change is not on the base yet, and `select`
       never returns it.
 
+  memory.py merge <memory.md> --from FILE [--today YYYY-MM-DD]
+      Add the memory lines of FILE (for example piece 10 of another task's
+      evidence branch) that pass every check of `add`, plus: not `pending`
+      (its change may not have landed), not `convention`, a date not after
+      today, a key not seen earlier in FILE. A line whose key the local file
+      already holds is kept local, never overwritten. Each merged line keeps
+      its own conf and date. A refused line is named by its line number,
+      never its text. Exit 2 when FILE cannot be read or any line was refused
+      (the others are merged).
+
   memory.py promote <memory.md> --slug SLUG [--today YYYY-MM-DD]
       The task's change is on the base: turn each `pending:SLUG:KIND:KEY`
       line into `KIND:KEY` (replacing an older line with that key) and stamp
@@ -43,7 +53,9 @@ Line format (one memory per line):
       not count against the 200. Stored conf is not rewritten, so running
       prune twice changes nothing more.
 
-Exit codes: 0 done, 1 usage error or key not found, 2 the line was refused.
+Exit codes: 0 done, 1 usage error or key not found, 2 the line was refused
+(merge: a line, or FILE), or a file cannot be read or written, or the memory
+file has a line whose date is not a real date (nothing is changed).
 """
 import argparse
 import datetime
@@ -52,6 +64,7 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import has_credential  # noqa: E402
 
@@ -71,12 +84,15 @@ def load(path):
         lines = open(path, encoding="utf-8").read().splitlines()
     except FileNotFoundError:
         return entries, other
-    for line in lines:
+    for number, line in enumerate(lines, 1):
         match = LINE.match(line)
         if match:
             item = match.groupdict()
             item["conf"] = int(item["conf"])
-            item["date"] = datetime.date.fromisoformat(item["date"])
+            try:
+                item["date"] = datetime.date.fromisoformat(item["date"])
+            except ValueError:
+                raise ValueError(f"{path} line {number}: {item['date']} is not a date; fix or delete that line")
             entries.append(item)
         elif line.strip():
             other.append(line)
@@ -148,27 +164,32 @@ def cmd_select(args):
     return 0
 
 
+def add_problem(key, scope, conf, text, pending=None):
+    """Why `add` refuses this line, or None."""
+    if not re.fullmatch(r"[A-Za-z_]+:[^|\]\s]+", key):
+        return "the key must look like kind:key, without spaces, `|` or `]`"
+    if key.split(":", 1)[0] == "convention":
+        return "only the user writes `convention` lines"
+    if key.split(":", 1)[0] == "pending":
+        return "`pending` is not a kind; pass --pending SLUG"
+    if pending is not None and not re.fullmatch(r"[A-Za-z0-9._-]+", pending):
+        return "the slug may hold only letters, digits, `.`, `_` and `-`"
+    if "|" in scope or "]" in scope or not scope.strip():
+        return "the scope must be one glob without `|` or `]`"
+    if not 0 <= conf <= 100:
+        return "conf must be between 0 and 100"
+    if "\n" in text or "\r" in text or not text.strip():
+        return "the text must be one non-empty line"
+    if len(text.encode("utf-8")) > 512:
+        return "the text is over 512 bytes"
+    if has_credential(text) or has_credential(key) or has_credential(scope):
+        return "the line looks like it holds a credential"
+    return None
+
+
 def cmd_add(args):
     key = args.key.strip()
-    problem = None
-    if not re.fullmatch(r"[A-Za-z_]+:[^|\]\s]+", key):
-        problem = "the key must look like kind:key, without spaces, `|` or `]`"
-    elif key.split(":", 1)[0] == "convention":
-        problem = "only the user writes `convention` lines"
-    elif key.split(":", 1)[0] == "pending":
-        problem = "`pending` is not a kind; pass --pending SLUG"
-    elif args.pending is not None and not re.fullmatch(r"[A-Za-z0-9._-]+", args.pending):
-        problem = "the slug may hold only letters, digits, `.`, `_` and `-`"
-    elif "|" in args.scope or "]" in args.scope or not args.scope.strip():
-        problem = "the scope must be one glob without `|` or `]`"
-    elif not 0 <= args.conf <= 100:
-        problem = "conf must be between 0 and 100"
-    elif "\n" in args.text or "\r" in args.text or not args.text.strip():
-        problem = "the text must be one non-empty line"
-    elif len(args.text.encode("utf-8")) > 512:
-        problem = "the text is over 512 bytes"
-    elif has_credential(args.text):
-        problem = "the text looks like it holds a credential"
+    problem = add_problem(key, args.scope, args.conf, args.text, args.pending)
     if problem:
         print(f"memory: refused — {problem}", file=sys.stderr)
         return 2
@@ -181,6 +202,52 @@ def cmd_add(args):
     save(args.memory, other, entries)
     print(f"memory: {'replaced' if replaced else 'added'} {key}")
     return 0
+
+
+def cmd_merge(args):
+    try:
+        with open(args.source, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"memory: refused — cannot read {args.source}: {getattr(err, 'strerror', None) or err}", file=sys.stderr)
+        return 2
+    entries, other = load(args.memory)
+    local = {item["key"].strip() for item in entries}
+    seen, merged, kept, refused = set(), 0, 0, []
+    for number, line in enumerate(lines, 1):
+        match = LINE.match(line)
+        if not match:
+            if line.lstrip().startswith("- ["):
+                refused.append((number, "not in the memory line format"))
+            continue
+        item = match.groupdict()
+        key, item["conf"] = item["key"].strip(), int(item["conf"])
+        try:
+            item["date"] = datetime.date.fromisoformat(item["date"])
+        except ValueError:
+            refused.append((number, "not a date"))
+            continue
+        problem = add_problem(key, item["scope"], item["conf"], item["text"])
+        if problem is None and item["date"] > args.today:
+            problem = "dated after today"
+        if problem is None and key in seen:
+            problem = "a key seen earlier in the file"
+        seen.add(key)
+        if problem:
+            refused.append((number, problem))
+        elif key in local:
+            kept += 1
+        else:
+            entries.append({"key": key, "scope": item["scope"].strip(), "conf": item["conf"], "date": item["date"],
+                            "text": item["text"].strip()})
+            local.add(key)
+            merged += 1
+    if merged:
+        save(args.memory, other, entries)
+    for number, problem in refused:
+        print(f"memory: refused line {number} of {args.source} — {problem}", file=sys.stderr)
+    print(f"memory: merged {merged} · kept local {kept} · refused {len(refused)}")
+    return 2 if refused else 0
 
 
 def cmd_reinforce(args):
@@ -269,6 +336,9 @@ def main(argv):
     p.add_argument("--conf", type=int, required=True)
     p.add_argument("--text", required=True)
     p.add_argument("--pending", metavar="SLUG", help="store the line as pending for this task until its change is on the base")
+    p = common("merge", cmd_merge)
+    p.add_argument("--from", dest="source", required=True, metavar="FILE",
+                   help="a memory file to merge, e.g. piece 10 of another task's evidence branch")
     for name, func in (("promote", cmd_promote), ("drop", cmd_drop)):
         p = common(name, func)
         p.add_argument("--slug", required=True)
@@ -279,7 +349,12 @@ def main(argv):
         args = parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 1
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, ValueError) as err:   # UnicodeDecodeError is a ValueError
+        where = f"{err.filename}: {err.strerror}" if isinstance(err, OSError) and err.filename else str(err)
+        print(f"memory: refused — {where}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

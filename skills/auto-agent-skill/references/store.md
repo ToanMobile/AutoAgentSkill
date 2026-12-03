@@ -1,6 +1,6 @@
 # Mobile app — store compliance
 
-Use this when the repo has an Android or iOS project and the diff touches `AndroidManifest.xml`, SDK levels in Gradle, `Info.plist`, `project.pbxproj`, `PrivacyInfo.xcprivacy`, Expo's `app.json`, permissions, sign-in, purchases or account code. A repo with no mobile app skips this and records `store: not applicable`.
+Use this when the repo has an Android or iOS project and the diff touches `AndroidManifest.xml`, SDK levels in Gradle, `Info.plist`, `project.pbxproj`, an `.xcconfig`, `PrivacyInfo.xcprivacy`, Expo's `app.json`, permissions, sign-in, purchases or account code. A repo with no mobile app skips this and records `store: not applicable`; `store_check.py` decides which repo is one (`mobile_kind`: Flutter, Expo, Kotlin Multiplatform with an iOS source set, Android, iOS), and the gate requires its output for every such repo. An `app.json` is Expo only with an `"expo"` key or an `expo` dependency in `package.json`: a Heroku or web `app.json` is not a mobile app.
 
 There are two layers. The gate (step 5) catches what static reading can establish with certainty. The rest you judge yourself by reading the code and recording evidence. A `CLEAR` gate is necessary, not sufficient.
 
@@ -50,12 +50,12 @@ Kotlin Multiplatform counts too: code under `src/iosMain/` (and `appleMain`, `io
 **Detection: `store_check.py`.** Run it from the root of the task worktree and save command and output to `$G/store.txt`:
 
 ```sh
-python3 "$SKILL/scripts/store_check.py" --repo . [--scoped-base <base sha>] [--set-aside "<path>:<line>=<reason>"]…
+python3 "$SKILL/scripts/store_check.py" --repo . [--scoped-base <base sha>] [--set-aside "<path>:<line>=N<k>"… --journal "$ROOT/.aas/tasks/<slug>.md"]
 ```
 
 It applies every rule of this section and of §3 to the **tracked** files of this commit and nothing else. Build output (`build/`, `.gradle/`, `DerivedData/`), installed packages (`node_modules/`, an untracked `Pods/`) and files left by an earlier build are never read, so a stale merged manifest cannot produce or hide a finding; the gate's tree is clean (the pre-check and step 9), so tracked files are the whole change. It prints one line per finding (`<CODE> critical|warn|unresolved <path>:<line> <text>`), then the line the receipt copies, `store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>`, and exits 2 on any critical finding (or bad input), 0 otherwise. A value behind a variable is `unresolved`. `--scoped-base` lowers a critical finding on a line the diff does not add to warn, marked `[pre-existing]`.
 
-The `IOS-002` hits are **candidates**: `creationDate` on your own model object is not a file timestamp. For each hit, read the line and decide whether it is the API of the table (a file attribute, a URL resource value, a C call); one that is not is passed as `--set-aside "<path>:<line>=<why>"`, which the output prints and the reviewers see. A hit you cannot decide counts as a use. Kotlin is scanned only under the iOS source sets named above. A third-party SDK that ships as a binary is not covered by this scan: its own privacy manifest is the SDK vendor's, and whether it has one is listed under `unresolved`.
+The `IOS-002` hits are **candidates**: `creationDate` on your own model object is not a file timestamp. For each hit, read the line and decide whether it is the API of the table (a file attribute, a URL resource value, a C call). One you judge is not goes to a human: write `needs_human: set aside IOS-002 at <path>:<line> — <why>`; once the user closes that line (`unblocked: N<k> — …`), pass `--set-aside "<path>:<line>=N<k>"` with `--journal`, and the output prints `IOS-002 set-aside <path>:<line> (N<k>)` for the reviewers. The script refuses (exit 2) an id that is not that closed line. Until then, and for a hit you cannot decide, it counts as a use. Kotlin is scanned only under the iOS source sets named above. A third-party SDK that ships as a binary is not covered by this scan: its own privacy manifest is the SDK vendor's, and whether it has one is listed under `unresolved`.
 
 ## 3. Warn rules — not blocking, but each needs a recorded decision
 
@@ -73,6 +73,7 @@ Each Warn you keep gets a `decision:` line in the journal: keep or fix, and why.
 
 The gate cannot decide these. For each: search, read the code path, then record `applies / does not apply`, the evidence (file and line, or the screen you reached), and the conclusion. "Not found" must come with the search command you ran. Store policy changes: when a conclusion rests on an exception or a regional programme, quote the current policy text to the user instead of trusting memory.
 
+<!-- rules:store-items -->
 Both reviewers answer the matching `STORE-*` question at station 5 (`review.md` §5: `STORE-ACCOUNT-DELETE`, `STORE-SIWA`, `STORE-EXT-PAY`, `STORE-PLACEHOLDER`). A confirmed violation there is a blocking P1 finding; a regional-payment question is `needs_human`, never an agent's call.
 
 **Account deletion.** Applies when the app has sign-up, or the first sign-in creates an account.
@@ -89,12 +90,16 @@ Both reviewers answer the matching `STORE-*` question at station 5 (`review.md` 
 
 - Digital goods, subscriptions and features used inside the app are sold through the store's payment system. Physical goods and services used outside the app use other means.
 - You need to see: every purchase entry point and which SDK completes it; every web checkout page, payment-gateway SDK, link or wording that sends the user elsewhere to pay for digital goods; a restore-purchases button; terms and price shown before the purchase.
-- External purchase links and alternative billing exist only inside regional programmes. Do not assume you qualify: report the release countries and what you found, and write `needs_human:`.
+- External purchase links and alternative billing exist only inside regional programmes. Do not assume the app qualifies: a link or wording that sends the user elsewhere to pay for digital goods is a `yes` on `STORE-EXT-PAY`.
 
 **Placeholder and unfinished content.**
 
 - Look for: `lorem ipsum`, `TODO`, `Coming soon`, sample data in release screens and strings; the template's default icon, splash and app name; dead buttons, empty screens; 404 links; a debug menu, test accounts or staging endpoints reachable in the release build.
-- An app that requires sign-in needs a demo account for the store reviewer. Report whether one exists; never commit its password.
+- An app that requires sign-in needs a demo account for the store reviewer.
+
+<!-- /rules:store-items -->
+
+For a regional programme, report the release countries and write `needs_human:`; report whether a demo account exists, never commit its password.
 
 ## 5. In the report
 

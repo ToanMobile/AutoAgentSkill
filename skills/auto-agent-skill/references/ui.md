@@ -64,8 +64,10 @@ A screen that shows data must have all four states. A missing state is missing w
 
 **Tokens, and avoiding the "machine-made" look**
 
+<!-- rules:ui-banned -->
 - Use semantic tokens (`surface`, `onSurface`, `primary`, `danger`…), never raw colours inside a component. Spacing rhythm 4/8/12/16/24/32.
 - Do not use: flat grey `#808080`, the stock purple-to-blue gradient, cards nested in cards, an icon tile on every heading, emoji as interface icons, repeated card borders where type and whitespace do the job.
+<!-- /rules:ui-banned -->
 
 **Interface copy**
 
@@ -88,6 +90,7 @@ A screen that shows data must have all four states. A missing state is missing w
 
 This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measure on the **screen as really rendered**, never by inference from the code.
 
+<!-- rules:ui-images-required -->
 **Minimum image set.** For each screen the diff touches (and, for each such screen that exists on the base, the same set again from a build of the base, each file named with `-before` before `.png`, so reviewers compare pairs):
 
 - the with-data state;
@@ -96,12 +99,13 @@ This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measu
 - dark mode if the app has one; the keyboard open if the screen has an input; 200% text if the diff changes text layout;
 - **one long-string capture** when the diff adds or changes text: the app's pseudo-locale when it has one (Android `en-XA`, an iOS scheme with a double-length or accented pseudo-language, a web pseudo-locale), otherwise the shipped locale with the longest strings, otherwise the same screen with its strings made 40% longer in a test fixture;
 - **one right-to-left capture** when the app supports RTL (it ships an RTL locale, or sets `supportsRtl`): Android `ar-XB` or a shipped RTL locale, iOS a right-to-left pseudo-language or a shipped RTL locale, web `dir="rtl"` with a shipped RTL locale.
+<!-- /rules:ui-images-required -->
 
 A state that cannot be staged in this environment goes into the report's "Open gaps / not verified" section with the reason. No image at all is `BLOCKED: proof required`.
 
 **How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. On Android every `adb` call names its device, `adb -s <serial>`: the one `gate.md` step 6 allows. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png` (the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
 
-**Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row "Semantic labels" below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently.
+**Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row `labels` below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently.
 
 | Platform | Capture command |
 |---|---|
@@ -112,17 +116,23 @@ A state that cannot be staged in this environment goes into the report's "Open g
 
 Put back every device setting you changed (night mode, font scale, appearance) before the station ends.
 
-**What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it.
+**Maestro flows (`.maestro/`).** Two phases, never mixed:
+
+- **Writing a flow:** `maestro --device <id> mcp` or `callstack/agent-device` may drive a device the allowlist allows (`gate.md` step 6) to explore the screens; save what works as `.maestro/<flow>.yaml`.
+- **At the gate and in CI:** only the saved flow runs, with the command of `gate.md` step 7. That run has no LLM in it (no `--analyze`, no `--api-key`, no `cloud`) and no key under `--clean-env`. The flow only brings the app to each state; the images and the measures still come from the commands of these tables.
+
+Robolectric with Roborazzi (Compose on the JVM) is welcome for fast layout and snapshot tests. It does not replace the on-device images: Canvas, PDF and WebView screens above all need a real render on an emulator or through a Maestro flow.
+
+**What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`, Flutter tests…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it. The stacks of the table: web (a headless browser; an Electron or Tauri app through Playwright), Android (an emulator, `adb -s <serial>`), iOS (a simulator, an XCUITest run by `xcodebuild test`), Flutter (`flutter test`, widget or `integration_test`; images from `flutter test --update-goldens` are proof images, not measures) and native desktop (the repo's UI tests over the platform's accessibility tree; macOS: XCUITest as for iOS). On Android and iOS, `maestro --device <id> hierarchy` is another source of nodes (`bounds`, `text`, `accessibilityText`) for `clipping` and `labels`, checked like the `uiautomator dump` nodes. The first four rows are the required measures of §3.
 
 | Item | Measuring command | Passes when |
 |---|---|---|
-| Horizontal overflow | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`. Mobile: node bounds from the interface tree against the screen width | Result is 0; no node beyond the frame |
-| Clipping, covering | Bounds of labels and buttons against the screen edges, the notch, the keyboard and sticky bars: web `getBoundingClientRect()` per interactive element; Android `adb -s <serial> shell uiautomator dump /sdcard/ui.xml && adb -s <serial> pull /sdcard/ui.xml "$EV/"` and read each `bounds` | No interactive element is clipped or covered |
-| Hit targets and spacing | Web: the snippet below this table, which measures **visible** elements only and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb -s <serial> shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `element.frame` of each hittable element in an existing XCUITest | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
-| Contrast | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the ratio with the formula below this table. Mobile: the same formula on the token values the screen resolves to, read from the theme at run time | Thresholds of §3 |
+| `clipping`: horizontal overflow, clipping, covering | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`, and `getBoundingClientRect()` of each interactive element against the viewport, the notch, the keyboard and sticky bars. Android: `adb -s <serial> shell uiautomator dump /sdcard/ui.xml && adb -s <serial> pull /sdcard/ui.xml "$EV/"`, each node's `bounds` against `wm size`, the system bars and the keyboard. iOS: `performAccessibilityAudit(for: .textClipped)` and `element.frame` against the window. Flutter: no overflow exception (`tester.takeException()`) at the narrowest `tester.view.physicalSize`. Desktop: element frames against the window at its smallest supported size | Overflow is 0; no node beyond the frame; no interactive element is clipped or covered |
+| `hit-targets`: size and spacing | Web: the snippet below this table, which measures **visible** elements only and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb -s <serial> shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `performAccessibilityAudit(for: .hitRegion)`, or `element.frame` of each hittable element. Flutter: `meetsGuideline(androidTapTargetGuideline)` and `iOSTapTargetGuideline`. Desktop: element frames from the accessibility tree | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
+| `contrast` | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the ratio with the formula below this table. iOS: `performAccessibilityAudit(for: .contrast)`. Flutter: `meetsGuideline(textContrastGuideline)`. Android and desktop: the same formula on the token values the screen resolves to, read from the theme at run time (Android: or the Accessibility Test Framework's contrast check in an Espresso or Compose test) | Thresholds of §3 |
+| `labels`: semantic labels | Web: the accessibility tree as an ARIA snapshot (Playwright: `await page.locator('body').ariaSnapshot()`; the older `page.accessibility.snapshot()` is gone from current Playwright, so do not call it) or axe rules `label`, `button-name`, `image-alt`, `link-name`. Use the call the repo's installed version offers; do not upgrade the runner to measure. Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: `performAccessibilityAudit(for: .sufficientElementDescription)`, or the `label` of each element. Flutter: `meetsGuideline(labeledTapTargetGuideline)`. Desktop: the names in the accessibility tree | No interactive element without a name |
 | Layout shift (web) | `page.evaluate` a `PerformanceObserver` on `layout-shift` (`buffered: true`), sum `value` of entries without `hadRecentInput`, read 5 s after load | Below 0.1 |
 | Tokens | Computed colour, font and spacing against the design system's token values | No drift from the tokens |
-| Semantic labels | Web: the accessibility tree as an ARIA snapshot (Playwright: `await page.locator('body').ariaSnapshot()`; the older `page.accessibility.snapshot()` is gone from current Playwright, so do not call it) or axe rules `label`, `button-name`, `image-alt`, `link-name`. Use the call the repo's installed version offers; do not upgrade the runner to measure. Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: XCUITest `label` of each element | No interactive element without a name |
 | Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb -s <serial> logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "<app>"'` | No new error |
 
 **The web hit-target and spacing snippet.** It skips elements that are not rendered (zero size, `display: none`, `visibility: hidden`), so a hidden input is not reported as a small target, and it compares every pair of visible targets that do not contain each other:
@@ -150,8 +160,8 @@ Both lists go into the measurement log. A pair you judge harmless (two links in 
 
 **Labels on the numbers — strict.**
 
-- A measurement is `[ran]` only when the measuring command and its log are in the evidence directory (`$EV/ui-measure-<item>.log`, with the exit code in the journal). For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping`, optionally followed by `-<screen>` (`ui-measure-contrast-cart.log`): `done_check.py` looks for these names. The report's "Source" column names that file.
-- A standard you had no command for is written `not measured`, with the reason. A required item of §3 (`contrast`, `labels`, `hit-targets`, `clipping`) that no tool here can measure on a touched screen is written `needs_human: measure <item> on <screen> — <reason>`; the report stays `NOT DONE` until a human closes that line by its id (`done_check.py`).
+- A measurement is `[ran]` only when its command ran during this gate through the run command of `gate.md` step 10, with its output in `$EV/ui-measure-<item>[-<screen>].log`. For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping` (`ui-measure-contrast-cart.log`). `gate_receipt.py` checks each log (run_logged's `exit=0` and `env=clean` lines, written after the gate started) and writes `ui measures: <item>=ok|…` on the receipt; `done_check.py` reads that line. The report's "Source" column names the log.
+- **Nothing here can take a measure** (no browser, emulator, simulator or display on this machine, or the repo has no runner for its stack): save the failed attempt, command and output, as `$EV/ui-measure-unavailable.log` and write `needs_human: UI measures for <screen> — <reason>` (one item only: `needs_human: measure <item> on <screen> — <reason>`). The gate shows `<item>=unavailable`, the review runs, the report stays `NOT DONE` and the task is never auto-merged until a human closes that line by its id (`done_check.py`). A standard of §3 outside the four is written `not measured`, with the reason.
 - A value you read off an image or estimated from the code is `[agent-reported]`, never `[ran]`, and never counts as the evidence this section asks for.
 
 Put the results in the report's "UI measurements" table: device or viewport, failing element, measured value, source, the image's sha256.
@@ -167,19 +177,24 @@ Images are stored in the task's evidence directory. When calling reviewers, copy
 
 ## 6. Questions for reviewers
 
-Ask when the receipt's `risk areas:` line names `UI`. These are **blocking items**, severity P1. The evidence is `file:line` in the diff; for `UI-VISUAL` it is `image:<file name>` with a description of the faulty region.
+Ask when the receipt's `risk areas:` line names `UI`.
+
+<!-- rules:ui-items -->
+These are **blocking items**, severity P1. The evidence is `file:line` in the diff; for `UI-VISUAL` it is `image:<file name>` with a description of the faulty region.
 
 | ID | Question |
 |---|---|
 | `UI-STATES` | Does a data screen in the diff lack a loading, empty or error state; does the error state lack a retry path? |
 | `UI-A11Y` | Does the diff add an interactive element without a semantic label, text colour that fails contrast, meaning carried by colour alone, or a broken focus order? |
 | `UI-ERGO` | Does the diff have a hit target under the threshold, a costly action without repeated-tap protection, or content that slides under the safe area or is covered by the keyboard? |
-| `UI-TOKENS` | Does the diff use raw colours, fonts or spacing instead of the design system's tokens, or fall into the patterns banned in §3? |
+| `UI-TOKENS` | Does the diff use raw colours, fonts or spacing instead of the design system's tokens, or use a pattern from the "Do not use" list above? |
 | `UI-LAYOUT` | Does the diff cause layout jumps, horizontal overflow, clipped text with long strings or narrow frames, or animate a property other than `transform` and `opacity`? |
 | `UI-COPY` | Does the diff leave placeholder text, a vague label, or an error message that does not tell the user what to do? |
 | `UI-L10N` | In a repo that has a localisation mechanism: does the diff add a user-facing string as a literal outside it, or add a key that is missing from a shipped locale with no `needs_human: translate <keys> — <locale>` line for that locale? (A repo with none, which the `l10n: not applicable — <reason>` record in the `PROOF` block shows: answer `no`, citing a diff line that adds the string.) |
 | `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, a state in the image that does not match the diff's change, or a difference from its `-before` image that the diff does not explain? |
-| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by §5, or the `-before` image of a screen that exists on the base, with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
+| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by the minimum image set above, or the `-before` image of a screen that exists on the base, with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
+
+<!-- /rules:ui-items -->
 
 **`UI-VISUAL` has three answers: `yes`, `no`, `unable_to_view`.**
 

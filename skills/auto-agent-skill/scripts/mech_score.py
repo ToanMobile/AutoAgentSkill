@@ -16,8 +16,7 @@ reasons` (gate.md, "How the result is computed"). On any other receipt the
 score is 0.
 
     100
-    - 2 per Warn, at most 10     static-check Warns, store Warns, and a secret
-                                 scanner that is configured but did not run
+    - 2 per Warn, at most 10     static-check Warns and store Warns
     - 1 per charged marker, at most 5
     - 3 per `unresolved` store item, at most 12
 
@@ -28,10 +27,14 @@ have cost. A marker that suppresses nothing, has no reason, or turns off a
 Critical rule (LAZY-001, ERR-001) is charged the extra point. `info` lines
 (LOG-001 on an output call the base file already makes) cost nothing. In
 scoped mode, store Warns the receipt marks `pre-existing` are not counted.
+Every summary on the `store:` line counts: the tracked files' and each
+`merged manifest:` one.
 
-A Critical finding on a CLEAR receipt is an error, except a SEC-001 hit that
-the receipt names on a `SEC-001 confirmed by a human: <path>:<line> (N<k>)`
-line.
+A Critical finding on a CLEAR receipt is an error, except a SEC-001 or
+SEC-002 hit that the receipt names on a `SEC-00<n> confirmed by a human:
+<path>:<line> (N<k>)` line. A secret scanner that did not run is a blocking
+reason of the receipt (gate.md step 3), never a deduction here: a CLEAR
+receipt whose `secret scanner:` line says `not run` is an error.
 
 Prints one JSON object: `mechanical`, `computed`, `state`, `deductions`,
 `counts`, `errors`. Save it as `$EV/mech-score.json`.
@@ -47,11 +50,13 @@ import os
 import re
 import sys
 
-CRITICAL_RULES = {"LAZY-001", "ERR-001", "SEC-001"}
+CRITICAL_RULES = {"LAZY-001", "ERR-001", "SEC-001", "SEC-002"}
 FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
-SEC001_OK = re.compile(r"^SEC-001 confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
-STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)")
+SEC_OK = re.compile(r"^(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
+# One store summary; the receipt's `store:` line holds one for the tracked files and, when step 7 built the app,
+# `· merged manifest: <summary>[; <summary>…]` (gate_receipt.py). Every summary counts.
+STORE = re.compile(r"(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)")
 GATE = re.compile(r"^GATE (CLEAR|BLOCKED|UNVERIFIED) — mode (scoped|full)\b")
 WAITING = re.compile(r"\b(lock|area evidence|lock and area evidence) (is|are) the only blocking reasons?\b")
 
@@ -134,16 +139,21 @@ def main(argv):
     store = {"warn": 0, "pre_existing": 0, "unresolved": 0}
     if store_line is None:
         errors.append("receipt: no `store:` line")
-    elif "not applicable" not in store_line:
-        match = STORE.match(store_line)
-        if not match:
-            errors.append("receipt: cannot read the `store:` line")
-        else:
+    else:
+        head, _, merged = store_line[len("store:"):].partition(" · merged manifest: ")
+        parts = [head.strip()] + ([p.strip() for p in merged.split(";")] if merged else [])
+        for part in parts:
+            match = STORE.fullmatch(part)
+            if part == "not applicable":
+                continue
+            if not match:
+                errors.append(f"receipt: cannot read the `store:` line ({part!r})")
+                continue
             if int(match.group(1)):
                 errors.append("receipt: the store line has a critical finding; the gate cannot be CLEAR")
-            store = {"warn": int(match.group(2)), "pre_existing": int(match.group(3) or 0),
-                     "unresolved": int(match.group(4))}
-    scanner_missing = any(line.startswith("secret scanner:") and "not run" in line for line in lines)
+            store["warn"] += int(match.group(2))
+            store["pre_existing"] += int(match.group(3) or 0)
+            store["unresolved"] += int(match.group(4))
 
     state = "other"
     if gate:
@@ -151,15 +161,17 @@ def main(argv):
             state = "CLEAR"
         elif gate.group(1) == "BLOCKED" and any(WAITING.search(line) for line in lines):
             state = "waiting"
-    # A SEC-001 hit a human confirmed as a false positive (gate.md step 3) is named on the receipt.
-    confirmed = {m.group(1) for m in map(SEC001_OK.match, lines) if m}
-    unconfirmed = [f for f in counts.pop("critical_at", []) if not (f[0] == "SEC-001" and f[1] in confirmed)]
+    # A SEC-001 or SEC-002 hit a human confirmed as a false positive (gate.md step 3) is named on the receipt.
+    confirmed = {m.groups() for m in map(SEC_OK.match, lines) if m}
+    unconfirmed = [f for f in counts.pop("critical_at", []) if f not in confirmed]
     if state == "CLEAR" and unconfirmed:
         errors.append("static file has a critical finding but the receipt says CLEAR")
+    if state == "CLEAR" and any(line.startswith("secret scanner:") and "not run" in line for line in lines):
+        errors.append("receipt: a secret scanner did not run but the receipt says CLEAR")
 
     scoped = bool(gate) and gate.group(2) == "scoped"
     store_warn = max(0, store["warn"] - (store["pre_existing"] if scoped else 0))
-    warns = counts["warn"] + store_warn + (1 if scanner_missing else 0)
+    warns = counts["warn"] + store_warn
     deductions = {
         "warn": min(10, 2 * warns),
         "markers": min(5, counts["markers_charged"]),
@@ -169,8 +181,8 @@ def main(argv):
     mechanical = 100 - sum(deductions.values()) if computed else 0
     print(json.dumps({
         "mechanical": mechanical, "computed": computed, "state": state, "deductions": deductions,
-        "counts": {"static_warn": counts["warn"], "store_warn": store_warn, "scanner_not_run": int(scanner_missing),
-                   "info": counts["info"], "markers": counts["markers"], "markers_charged": counts["markers_charged"],
+        "counts": {"static_warn": counts["warn"], "store_warn": store_warn, "info": counts["info"],
+                   "markers": counts["markers"], "markers_charged": counts["markers_charged"],
                    "unresolved": store["unresolved"]},
         "errors": errors,
     }, indent=1))
