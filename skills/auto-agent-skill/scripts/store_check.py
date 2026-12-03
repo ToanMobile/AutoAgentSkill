@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Gate step 5: the store rules of references/store.md §2 and §3, on the tracked files of a checkout.
+
+Usage: store_check.py [--repo <checkout>] [--scoped-base <sha>] [--merged-manifest <file>]…
+                      [--set-aside "<path>:<line>=<reason>"]…
+
+Reads only the files git tracks in <repo> (default: the current directory),
+never build output, plus each --merged-manifest given (the merged
+AndroidManifest.xml a build of this gate wrote). Prints one line per finding:
+
+    <CODE> critical|warn|unresolved <path>:<line> <the text found>
+
+then the summary line that the gate receipt copies:
+
+    store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>
+
+or `store: not applicable` for a repo with no Android or iOS project.
+
+Critical: AND-001 android:debuggable="true" outside src/debug/; AND-002 a
+component with an <intent-filter> and no android:exported; AND-003 a targetSdk
+below the floor; IOS-001 a usage-description string that is empty or a
+placeholder; IOS-002 a required-reason API in iOS code with no tracked
+PrivacyInfo.xcprivacy. Warn: AND-101 cleartext traffic with no
+networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
+IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
+purpose string under 10 characters. Unresolved: a value behind a variable.
+
+The targetSdk floor is the key `android_target_sdk_floor: <n>` of
+<repo>/.aas/config when set, else the default below (store.md §2 says how it
+moves). The line `floor: …` names the source.
+
+--scoped-base: a critical finding on a line that `git diff <sha> HEAD` does
+not add is lowered to warn and marked [pre-existing].
+--set-aside: an IOS-002 candidate that is not the API of the table (your own
+`creationDate` property); printed as `IOS-002 set-aside <path>:<line> — <reason>`
+and not counted. Only IOS-002 candidates can be set aside.
+
+Exit: 0 no critical finding; 2 a critical finding, or bad input (then no
+summary line is printed, so the receipt says the store checks did not run).
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+DEFAULT_FLOOR = 36
+FLOOR_READ = "2026-12-03"
+COMPONENT = re.compile(r"<(activity-alias|activity|service|receiver|provider)\b([^>]*?)(/?)>", re.S)
+SENSITIVE = ("READ_SMS", "READ_CALL_LOG", "MANAGE_EXTERNAL_STORAGE", "REQUEST_INSTALL_PACKAGES",
+             "QUERY_ALL_PACKAGES", "ACCESS_BACKGROUND_LOCATION")
+TARGET = re.compile(r"""targetSdk(?:Version)?["']?\s*(?:[:=]\s*|\(\s*|\s+)["']?([$\w.{}-]+)""")
+PLACEHOLDER = re.compile(r"(?i)^\W*(todo|tbd|fixme|placeholder|lorem ipsum.*|x{3,}|test|description|"
+                         r"usage description)?\W*$")
+CATEGORIES = [
+    (r"UserDefaults|NSUserDefaults", "NSPrivacyAccessedAPICategoryUserDefaults"),
+    (r"[cC]reationDate|[mM]odificationDate|getattrlist|(?<![\w])[fl]?stat(?:at)?\s*\(|NSFile(?:Creation|Modification)Date"
+     r"|NSURL(?:ContentModification|Creation)DateKey", "NSPrivacyAccessedAPICategoryFileTimestamp"),
+    (r"systemUptime|mach_absolute_time", "NSPrivacyAccessedAPICategorySystemBootTime"),
+    (r"[vV]olume(?:AvailableCapacity|TotalCapacity)|systemFreeSize|systemSize|NSFileSystem(?:Free)?Size"
+     r"|(?<![\w])f?statv?fs\s*\(", "NSPrivacyAccessedAPICategoryDiskSpace"),
+    (r"activeInputModes", "NSPrivacyAccessedAPICategoryActiveKeyboards"),
+]
+IOS_CODE = re.compile(r"\.(swift|m|mm|h|c|cpp)$|/(ios|apple|macos|darwin)\w*Main/.*\.kt$", re.I)
+
+
+class Bad(Exception):
+    pass
+
+
+def git(repo, *args):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    if p.returncode != 0:
+        raise Bad("git %s: %s" % (" ".join(args), p.stderr.decode("utf-8", "replace").strip()))
+    return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def line_of(text, pos):
+    return text.count("\n", 0, pos) + 1
+
+
+def floor_of(repo):
+    path = os.path.join(repo, ".aas", "config")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            vals = re.findall(r"(?m)^\s*android_target_sdk_floor\s*:\s*(.*?)\s*$", f.read())
+        if len(vals) > 1:
+            raise Bad(".aas/config sets android_target_sdk_floor twice")
+        if vals:
+            if not re.fullmatch(r"\d{2}", vals[0]):
+                raise Bad("android_target_sdk_floor must be a number: " + vals[0])
+            return int(vals[0]), ".aas/config"
+    return DEFAULT_FLOOR, "default of store_check.py, as read " + FLOOR_READ
+
+
+def added_lines(repo, base):
+    out = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", base, "HEAD")
+    added, path = {}, None
+    for l in out.splitlines():
+        if l.startswith("+++ "):
+            path = l[6:] if l.startswith("+++ b/") else None
+        m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", l)
+        if m and path:
+            start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            added.setdefault(path, set()).update(range(start, start + n))
+    return added
+
+
+def manifest_rules(path, text, add):
+    in_debug = "/src/debug/" in "/" + path
+    for m in re.finditer(r'android:debuggable\s*=\s*"true"', text):
+        if not in_debug:
+            add("AND-001", "critical", path, line_of(text, m.start()), m.group(0))
+    for m in COMPONENT.finditer(text):
+        attrs, closed = m.group(2), m.group(3)
+        if closed or "android:exported" in attrs:
+            continue
+        end = text.find("</%s>" % m.group(1), m.end())
+        body = text[m.end():end if end >= 0 else len(text)]
+        if "<intent-filter" in body:
+            add("AND-002", "critical", path, line_of(text, m.start()), "<%s> with an intent-filter, no android:exported"
+                % m.group(1))
+    for m in re.finditer(r'android:usesCleartextTraffic\s*=\s*"true"', text):
+        if "android:networkSecurityConfig" not in text:
+            add("AND-101", "warn", path, line_of(text, m.start()), m.group(0))
+    for m in re.finditer(r'android:name\s*=\s*"android\.permission\.(%s)"' % "|".join(SENSITIVE), text):
+        add("AND-102", "warn", path, line_of(text, m.start()), m.group(1))
+    for m in re.finditer(r'android:allowBackup\s*=\s*"true"', text):
+        add("AND-103", "warn", path, line_of(text, m.start()), m.group(0))
+
+
+def purpose(code_path, ln, key, value, add):
+    v = value.strip()
+    if re.search(r"\$\(|\$\{", v):
+        add("IOS-001", "unresolved", code_path, ln, "%s = %s" % (key, v))
+    elif PLACEHOLDER.fullmatch(v):
+        add("IOS-001", "critical", code_path, ln, "%s = %r" % (key, v))
+    elif len(v) < 10:
+        add("IOS-102", "warn", code_path, ln, "%s = %r" % (key, v))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--scoped-base")
+    ap.add_argument("--merged-manifest", action="append", default=[])
+    ap.add_argument("--set-aside", action="append", default=[])
+    try:
+        a = ap.parse_args()
+    except SystemExit as e:
+        return 0 if e.code == 0 else 2
+    try:
+        return run(a)
+    except (Bad, OSError) as e:
+        print("store_check: error: %s" % e, file=sys.stderr)
+        return 2
+
+
+def run(a):
+    repo = os.path.realpath(a.repo)
+    top = git(repo, "rev-parse", "--show-toplevel").strip()
+    if os.path.realpath(top) != repo:
+        raise Bad("--repo must be the top of a checkout: " + top)
+    aside = {}
+    for s in a.set_aside:
+        m = re.fullmatch(r"(.+):(\d+)=(.+)", s)
+        if not m or not m.group(3).strip():
+            raise Bad("--set-aside wants <path>:<line>=<reason>: " + s)
+        aside[(m.group(1), int(m.group(2)))] = m.group(3).strip()
+    files = [f for f in git(repo, "ls-files", "-z").split("\0") if f]
+    base = os.path.basename
+    android = [f for f in files if base(f) == "AndroidManifest.xml"]
+    plists = [f for f in files if base(f) == "Info.plist"]
+    expo = [f for f in files if base(f) in ("app.json", "app.config.json")]
+    ios_project = bool(plists) or any(".xcodeproj/" in f for f in files) or any(re.search(r"/(ios|apple)\w*Main/", f)
+                                                                                for f in files)
+    if not (android or ios_project or expo or a.merged_manifest):
+        print("store: not applicable")
+        return 0
+    floor, source = floor_of(repo)
+    print("floor: targetSdk %d (%s)" % (floor, source))
+    scoped = added_lines(repo, a.scoped_base) if a.scoped_base else None
+    found = []
+
+    def add(code, kind, path, ln, what):
+        found.append([code, kind, path, ln, what, ""])
+
+    def read(path):
+        with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as f:
+            return f.read()
+
+    for p in android:
+        manifest_rules(p, read(p), add)
+    for p in a.merged_manifest:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            manifest_rules(p, f.read(), add)
+    for p in files:
+        if re.search(r"\.gradle(\.kts)?$|libs\.versions\.toml$|(^|/)app(\.config)?\.json$", p):
+            text = read(p)
+            for m in TARGET.finditer(text):
+                v = m.group(1).strip("\"'")
+                ln = line_of(text, m.start())
+                if v.isdigit():
+                    if int(v) < floor:
+                        add("AND-003", "critical", p, ln, "targetSdk %s < %d" % (v, floor))
+                else:
+                    add("AND-003", "unresolved", p, ln, "targetSdk = " + v)
+    for p in plists:
+        text = read(p)
+        for m in re.finditer(r"<key>\s*(NS\w+UsageDescription)\s*</key>\s*(?:<string>(.*?)</string>|<string\s*/>)",
+                             text, re.S):
+            purpose(p, line_of(text, m.start()), m.group(1), m.group(2) or "", add)
+    for p in files:
+        if p.endswith(".strings") or base(p) in ("app.json", "app.config.json"):
+            text = read(p)
+            for m in re.finditer(r'"?(NS\w+UsageDescription)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"', text):
+                purpose(p, line_of(text, m.start()), m.group(1), m.group(2), add)
+    if ios_project:
+        manifests = [p for p in files if base(p) == "PrivacyInfo.xcprivacy"]
+        declared = "".join(read(p) for p in manifests)
+        for p in files:
+            if not IOS_CODE.search("/" + p):
+                continue
+            text = read(p)
+            for rx, cat in CATEGORIES:
+                for m in re.finditer(rx, text):
+                    ln = line_of(text, m.start())
+                    if (p, ln) in aside:
+                        print("IOS-002 set-aside %s:%d — %s" % (p, ln, aside.pop((p, ln))))
+                        continue
+                    if not manifests:
+                        add("IOS-002", "critical", p, ln, "%s (%s)" % (m.group(0).strip(), cat))
+                    elif cat not in declared:
+                        add("IOS-101", "warn", p, ln, "%s (%s)" % (m.group(0).strip(), cat))
+    if aside:
+        raise Bad("--set-aside names no IOS-002 candidate: " + ", ".join("%s:%d" % k for k in aside))
+    pre = 0
+    for f in found:
+        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
+            f[1], f[5] = "warn", " [pre-existing]"
+            pre += 1
+        print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
+    crit = sum(1 for f in found if f[1] == "critical")
+    warn = sum(1 for f in found if f[1] == "warn")
+    unres = sum(1 for f in found if f[1] == "unresolved")
+    print("store: %d critical · %d warn%s · unresolved: %d" % (crit, warn, " (%d pre-existing)" % pre if pre else "",
+                                                               unres))
+    return 2 if crit else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -16,12 +16,9 @@ so text inside a block cannot close it and continue as instructions. The
 script refuses to write the prompt when:
   - a block contains the nonce or a marker-like line `<<<UNTRUSTED_` (exit 3);
   - a block, or the rules file, contains a credential pattern (exit 2): the
-    SEC-001 list of the gate (private key, AWS, GitHub, GitLab, Slack, Google,
-    Stripe and `sk-` tokens, a JWT, a password inside a URL, a GCP
-    service-account key) plus `Bearer <token>`. Fix the source or redact it; a
-    secret is never sent to another provider. A password inside a URL does
-    not count when it is entirely one placeholder (`${...}`, `$NAME`, `{...}`,
-    `{{...}}`, `%s`, `%(name)s`, `<...>`).
+    list of _secrets.py, the same as the gate's SEC-001 (static_check.py) and
+    memory.py's. Fix the source or redact it; a secret is never sent to
+    another provider.
 
 The block named DIFF is a unified diff (plain, or numbered by
 numbered_diff.py) and is treated line by line:
@@ -44,36 +41,27 @@ Exit codes: 0 written, 1 usage error or unreadable file, 2 credential found,
 3 marker collision. On success the nonce is printed as `nonce <hex>` (after
 any `redacted DIFF line` lines) so the journal can record which call used it.
 The matched text is never printed.
+
+The size of the written prompt goes to the error stream as
+`prompt: <bytes> bytes`. Above 90 KB a second line follows:
+`warning: prompt over 90 KB ...`. Grok's `--prompt-file` keeps only about
+100 KB in the message and leaves the rest in a file the model must read:
+split such a prompt by file group into several calls, or give the excess as
+files in the checkout that the prompt names.
 """
 import os
 import re
 import secrets
 import sys
 
-# The SEC-001 list of scripts/static_check.py (gate.md step 3), plus Bearer tokens.
-# The password part of a URL that is entirely one placeholder is not a secret.
-# static_check.py carries the same two lines.
-PLACEHOLDER = r"(?:\$\{[^}\s]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^}\s]*\}\}|\{[^{}\s]*\}|%s|%\([A-Za-z_][A-Za-z0-9_]*\)s|<[^<>\s]*>)"
-URL_PASSWORD = r"[a-z][a-z0-9+.-]*://[^/\s:@]+:(?!" + PLACEHOLDER + r"@)[^/\s:@]{4,}@"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _secrets import CREDENTIALS  # noqa: E402
 
-SECRETS = [
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-    r"\bgithub_pat_[A-Za-z0-9_]{22,}",
-    r"\bsk-(ant-|proj-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}",
-    r"\bglpat-[A-Za-z0-9_-]{20,}",
-    URL_PASSWORD,
-    r"\bxox[a-z]-[A-Za-z0-9-]{10,}",
-    r"\bAIza[0-9A-Za-z_-]{35}\b",
-    r"\b[sr]k_live_[0-9A-Za-z]{16,}",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-    r"\"private_key_id\"\s*:\s*\"[^\"\s]+\"",
-    r"\"type\"\s*:\s*\"service_account\"",
-    r"\bBearer\s+[A-Za-z0-9._~+/-]{20,}",
-]
+# The credential list is the one of _secrets.py, shared with static_check.py (SEC-001) and memory.py.
+SECRETS = CREDENTIALS
 MARKER = re.compile(r"<<<\s*UNTRUSTED_", re.I)
 NAME = re.compile(r"[A-Z0-9_]+")
+WARN_BYTES = 90_000
 
 
 class Refused(Exception):
@@ -227,7 +215,7 @@ def build(rules, blocks, out):
             if os.path.isfile(tmp):
                 os.remove(tmp)
             raise Refused(1, f"error: cannot write {out}: {err.strerror}")
-    return nonce, notes
+    return nonce, notes, len(body.encode("utf-8"))
 
 
 def main(argv):
@@ -271,7 +259,7 @@ def main(argv):
             if os.path.isfile(out) and same_file(out, path):
                 raise usage(f"--out is the same file as {what}")
         removable = True
-        nonce, notes = build(rules, blocks, out)
+        nonce, notes, size = build(rules, blocks, out)
     except Refused as stop:
         # Never leave an older prompt where the caller expects the new one.
         if removable and out and os.path.isfile(out):
@@ -281,6 +269,11 @@ def main(argv):
     for note in notes:
         print(note)
     print(f"nonce {nonce}")
+    print(f"prompt: {size} bytes", file=sys.stderr)
+    if size > WARN_BYTES:
+        print(f"warning: prompt over {WARN_BYTES // 1000} KB ({size} bytes): Grok keeps only about 100 KB of a "
+              "--prompt-file in the message; split it by file group or give the excess as files in the checkout",
+              file=sys.stderr)
     return 0
 
 

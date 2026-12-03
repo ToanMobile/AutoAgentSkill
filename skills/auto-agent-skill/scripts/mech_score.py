@@ -4,7 +4,9 @@
 Usage: mech_score.py --static <static.txt> --receipt <receipt.txt>
 
 `--static` is the saved output of static_check.py (gate step 3); `--receipt`
-is the gate receipt (gate step 10). No model takes part.
+is the gate receipt (gate step 10). No model takes part. The receipt must be
+the one gate_receipt.py wrote: `receipt.json` beside it holds its sha256 and,
+among its sources, the sha256 of the static file.
 
 The score is computed only on a receipt whose first line is `GATE CLEAR`, or
 on a `GATE BLOCKED` receipt whose only reasons wait for someone else: it
@@ -27,6 +29,10 @@ Critical rule (LAZY-001, ERR-001) is charged the extra point. `info` lines
 (LOG-001 on an output call the base file already makes) cost nothing. In
 scoped mode, store Warns the receipt marks `pre-existing` are not counted.
 
+A Critical finding on a CLEAR receipt is an error, except a SEC-001 hit that
+the receipt names on a `SEC-001 confirmed by a human: <path>:<line> (N<k>)`
+line.
+
 Prints one JSON object: `mechanical`, `computed`, `state`, `deductions`,
 `counts`, `errors`. Save it as `$EV/mech-score.json`.
 
@@ -35,13 +41,16 @@ Exit codes: 0 the score is usable (including a 0 for the wrong gate state);
 not usable); 2 usage error or unreadable file.
 """
 import argparse
+import hashlib
 import json
+import os
 import re
 import sys
 
 CRITICAL_RULES = {"LAZY-001", "ERR-001", "SEC-001"}
 FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
+SEC001_OK = re.compile(r"^SEC-001 confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
 STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)")
 GATE = re.compile(r"^GATE (CLEAR|BLOCKED|UNVERIFIED) — mode (scoped|full)\b")
 WAITING = re.compile(r"\b(lock|area evidence|lock and area evidence) (is|are) the only blocking reasons?\b")
@@ -63,8 +72,10 @@ def parse_static(text, errors):
         line = line.strip()
         match = FINDING.match(line)
         if match:
-            rule, severity, _, key, value = match.groups()
+            rule, severity, where, key, value = match.groups()
             counts[severity] += 1
+            if severity == "critical":
+                counts.setdefault("critical_at", []).append((rule, where))
             if rule == "ALLOW-001":
                 counts["markers"] += 1
                 if key != "suppresses" or value == "none" or value in CRITICAL_RULES:
@@ -92,6 +103,21 @@ def main(argv):
         return 0 if stop.code == 0 else 2
     static_text, receipt = read(args.static), read(args.receipt)
     errors = []
+    binding = os.path.join(os.path.dirname(os.path.abspath(args.receipt)), "receipt.json")
+    try:
+        with open(binding, encoding="utf-8") as handle:
+            bound = json.load(handle)
+        with open(args.receipt, "rb") as handle:
+            receipt_hash = hashlib.sha256(handle.read()).hexdigest()
+        with open(args.static, "rb") as handle:
+            static_hash = hashlib.sha256(handle.read()).hexdigest()
+        if bound.get("receipt_sha256") != receipt_hash:
+            errors.append("receipt.json: the receipt is not the one gate_receipt.py wrote (sha256 differs)")
+        if static_hash not in (bound.get("sources") or {}).values():
+            errors.append("receipt.json: the static file is not among the receipt's sources")
+    except (OSError, ValueError, AttributeError) as err:
+        errors.append(f"receipt.json beside the receipt cannot be read ({err.__class__.__name__}): "
+                      "write the receipt with gate_receipt.py")
     counts, summary = parse_static(static_text, errors)
 
     lines = [line.strip() for line in receipt.splitlines()]
@@ -125,7 +151,10 @@ def main(argv):
             state = "CLEAR"
         elif gate.group(1) == "BLOCKED" and any(WAITING.search(line) for line in lines):
             state = "waiting"
-    if state == "CLEAR" and counts["critical"]:
+    # A SEC-001 hit a human confirmed as a false positive (gate.md step 3) is named on the receipt.
+    confirmed = {m.group(1) for m in map(SEC001_OK.match, lines) if m}
+    unconfirmed = [f for f in counts.pop("critical_at", []) if not (f[0] == "SEC-001" and f[1] in confirmed)]
+    if state == "CLEAR" and unconfirmed:
         errors.append("static file has a critical finding but the receipt says CLEAR")
 
     scoped = bool(gate) and gate.group(2) == "scoped"

@@ -10,10 +10,13 @@ matched text is never printed, so a secret does not end up in a log or receipt.
 Rules: SEC-001 (critical) SEC-002 LAZY-001 (critical) ERR-001 (critical)
 LOG-001 TEST-SKIP ALLOW-001.
 
-SEC-001 is checked on every added line, lockfiles and build directories
-included; the other rules skip those. A password inside a URL is not SEC-001
-when the password part is entirely one placeholder (`${...}`, `$NAME`, `{...}`,
-`{{...}}`, `%s`, `%(name)s`, `<...>`).
+SEC-001 is the credential list of _secrets.py, shared with build_prompt.py
+and memory.py (private key, AWS, GitHub, GitLab, Slack, Google, Stripe and
+`sk-` tokens, a JWT, a password inside a URL, a GCP service-account key,
+`Bearer <token>`). It is checked on every added line, lockfiles and build
+directories included; the other rules skip those. A password inside a URL is
+not SEC-001 when the password part is entirely one placeholder (`${...}`,
+`$NAME`, `{...}`, `{{...}}`, `%s`, `%(name)s`, `<...>`).
 
 LOG-001 is reported as `info`, not `warn`, for `console.log(` and
 `System.out.println(` when the base version of the same file already makes
@@ -34,9 +37,13 @@ Exit codes: 0 no critical finding, 2 at least one critical finding,
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _secrets import CREDENTIALS  # noqa: E402
 
 SKIP_DIRS = {"target", "build", "node_modules", "dist", ".gradle", "Pods"}
 LOCKFILES = {
@@ -52,26 +59,8 @@ COMMENT = re.compile(r"^(//|#(?!\[)|\*(?=\s|/|$)|/\*|--(?=\s|$)|<!--|;)")
 MARKER = re.compile(r"aaf:allow\(([^)\n]*)(\)?)")
 SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "LOG-001", "TEST-SKIP"}
 
-# The password part of a URL that is entirely one placeholder is not a secret.
-# build_prompt.py carries the same two lines.
-PLACEHOLDER = r"(?:\$\{[^}\s]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^}\s]*\}\}|\{[^{}\s]*\}|%s|%\([A-Za-z_][A-Za-z0-9_]*\)s|<[^<>\s]*>)"
-URL_PASSWORD = r"[a-z][a-z0-9+.-]*://[^/\s:@]+:(?!" + PLACEHOLDER + r"@)[^/\s:@]{4,}@"
-
-SEC_001 = [
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-    r"\bgithub_pat_[A-Za-z0-9_]{22,}",
-    r"\bsk-(ant-|proj-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}",
-    r"\bglpat-[A-Za-z0-9_-]{20,}",
-    URL_PASSWORD,
-    r"\bxox[a-z]-[A-Za-z0-9-]{10,}",
-    r"\bAIza[0-9A-Za-z_-]{35}\b",
-    r"\b[sr]k_live_[0-9A-Za-z]{16,}",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-    r"\"private_key_id\"\s*:\s*\"[0-9a-f]{20,}\"",
-    r"\"type\"\s*:\s*\"service_account\"",
-]
+# SEC-001 is the shared credential list (_secrets.py), the same in build_prompt.py and memory.py.
+SEC_001 = CREDENTIALS
 # A name that contains password/passwd/secret/token/api_key (snake, kebab or camel
 # case, quoted or not) given a quoted string of 4 or more characters that holds
 # at most one space: a sentence ("Forgot your password?") is UI copy, not a value.

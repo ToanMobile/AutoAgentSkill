@@ -1,0 +1,20 @@
+(version 1)
+; Confines the file reads of one read-only reviewer CLI call (see references/reviewers.md).
+; Parameters: AGENT (claude | grok | antigravity), AGENT_DIR (real path holding the call's
+; checkouts and TMPDIR), HOME, CLAUDE_DIR (Claude's config directory; any value for the others).
+(allow default)
+(deny file-read-data (subpath "/"))
+(allow file-read-data
+  (literal "/")
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple")
+  (subpath "/private/etc") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone")
+  (subpath "/dev")
+  (subpath (param "AGENT_DIR")))
+(define (home p) (string-append (param "HOME") p))
+(if (equal? (param "AGENT") "grok")
+  (allow file-read-data (subpath (home "/.grok"))))
+(if (equal? (param "AGENT") "antigravity")
+  (allow file-read-data (subpath (home "/.gemini")) (subpath (home "/Library/Keychains"))))
+(if (equal? (param "AGENT") "claude")
+  (allow file-read-data (subpath (param "CLAUDE_DIR")) (literal (home "/.claude.json"))
+    (subpath (home "/.local/share/claude")) (subpath (home "/Library/Keychains"))))

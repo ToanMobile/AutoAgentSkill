@@ -6,7 +6,7 @@ Applies when the plan or the diff touches a screen, a component, a style or an i
 
 - **Read the repo's design system:** `DESIGN.md`, `PRODUCT.md`, `MOBILE-DESIGN.md`, token files, the theme, and the two or three existing screens closest to the work. They beat any preference of yours.
 - The repo has nothing and the task adds a new screen: write the colour palette, type scale, spacing rhythm and motion curves into a design file **first**, and put that file in the plan.
-- **A brand-new screen** (one that does not exist on the base), whoever designed it, adds the line `design review by a human — <screen>` to the report's "Open gaps / not verified" section. Agents can measure a screen; they do not sign off its design.
+- **A brand-new screen** (one that does not exist on the base), whoever designed it, gets the journal line `needs_human: design review of <screen>`: the report is `NOT DONE` until the user closes it, and the task is never auto-merged. Agents can measure a screen; they do not sign off its design.
 - **Pick the surface mode**, because it decides density and emphasis:
 
   | Mode | Examples | Priority |
@@ -88,7 +88,7 @@ A screen that shows data must have all four states. A missing state is missing w
 
 This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measure on the **screen as really rendered**, never by inference from the code.
 
-**Minimum image set.** For each screen the diff touches:
+**Minimum image set.** For each screen the diff touches (and, for each such screen that exists on the base, the same set again from a build of the base, each file named with `-before` before `.png`, so reviewers compare pairs):
 
 - the with-data state;
 - each loading, empty and error state that the diff adds or changes;
@@ -99,7 +99,9 @@ This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measu
 
 A state that cannot be staged in this environment goes into the report's "Open gaps / not verified" section with the reason. No image at all is `BLOCKED: proof required`.
 
-**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png` (the proof directory of `gate.md` step 6) and record its sha256 (`shasum -a 256`).
+**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png` (the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
+
+**Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row "Semantic labels" below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently.
 
 | Platform | Capture command |
 |---|---|
@@ -148,8 +150,8 @@ Both lists go into the measurement log. A pair you judge harmless (two links in 
 
 **Labels on the numbers — strict.**
 
-- A measurement is `[ran]` only when the measuring command and its log are in the evidence directory (`$EV/ui-measure-<item>.log`, with the exit code in the journal). The report's "Source" column names that file.
-- A standard you had no command for is written `not measured`, with the reason. `not measured` on a required item of §3 for a touched screen goes into "Open gaps / not verified".
+- A measurement is `[ran]` only when the measuring command and its log are in the evidence directory (`$EV/ui-measure-<item>.log`, with the exit code in the journal). For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping`, optionally followed by `-<screen>` (`ui-measure-contrast-cart.log`): `done_check.py` looks for these names. The report's "Source" column names that file.
+- A standard you had no command for is written `not measured`, with the reason. A required item of §3 (`contrast`, `labels`, `hit-targets`, `clipping`) that no tool here can measure on a touched screen is written `needs_human: measure <item> on <screen> — <reason>`; the report stays `NOT DONE` until a human closes that line by its id (`done_check.py`).
 - A value you read off an image or estimated from the code is `[agent-reported]`, never `[ran]`, and never counts as the evidence this section asks for.
 
 Put the results in the report's "UI measurements" table: device or viewport, failing element, measured value, source, the image's sha256.
@@ -176,14 +178,14 @@ Ask when `risk_areas` contains `UI`. These are **blocking items**, severity P1. 
 | `UI-LAYOUT` | Does the diff cause layout jumps, horizontal overflow, clipped text with long strings or narrow frames, or animate a property other than `transform` and `opacity`? |
 | `UI-COPY` | Does the diff leave placeholder text, a vague label, or an error message that does not tell the user what to do? |
 | `UI-L10N` | In a repo that has a localisation mechanism: does the diff add a user-facing string as a literal outside it, or add a key that is missing from a shipped locale with no `needs_human: translate <keys> — <locale>` line for that locale? (A repo with none, which the `l10n: not applicable — <reason>` record in the `PROOF` block shows: answer `no`, citing a diff line that adds the string.) |
-| `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, or a state in the image that does not match the diff's change? |
-| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by §5 with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
+| `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, a state in the image that does not match the diff's change, or a difference from its `-before` image that the diff does not explain? |
+| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by §5, or the `-before` image of a screen that exists on the base, with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
 
 **`UI-VISUAL` has three answers: `yes`, `no`, `unable_to_view`.**
 
-- A reviewer that cannot open the images answers `unable_to_view` and lists the files it could not open. It never answers `no` for an image it did not see.
+- A reviewer that cannot open the images answers `unable_to_view` and lists the files it could not open. It never answers `no` for an image it did not see. A reviewer whose preflight says `images=no` gets the text renderings of §5 instead and answers the other `UI-*` items from them; its `UI-VISUAL` is `unable_to_view`.
 - A reviewer that answers `yes` or `no` lists every image it opened as `image:<file name>` with one line saying what that image shows (the screen, the state, one visible text). You check each line against the image.
-  - **A `no`** whose description does not match the image becomes `unable_to_view` for that file: the reviewer did not see the image, so its `no` proves nothing.
+  - **A `no`** whose description does not match the image proves nothing: record it with `check_review.py check --visual-mismatch "<what the image shows>"` (`review.md` §8); that reviewer then counts as `unable_to_view` for every image.
   - **A `yes` is never downgraded by you.** You may not turn a reported defect into `unable_to_view`, however doubtful its description looks. Ask that reviewer once more, with the image-only call of `reviewers.md` (route 2). Record its answer with `check_review.py check --images-answer` (`reviewers.md`); without that the review's own `UI-VISUAL` entry stands. If the answer is still `yes`, the finding stands and the verdict is `REWORK`; if it is now `no` with a matching description, it is a `no`.
 - **When your own CLI cannot open an image**, you cannot check a description against it. Say so in the journal (`call: … — author could not open <files>`), and let the reviewers check each other: an image then counts as viewed only when **both** independent reviewers list it and their two descriptions agree on the screen, the state and one visible text. Where they disagree, ask both once more by route 2; still no agreement → the image was not viewed. With a stand-in in one seat there is nobody to cross-check, and the image was not viewed.
 - An image is **viewed** when at least one independent reviewer (a different provider from the author; a stand-in does not count) gave a `yes` or `no` that lists it with a matching description.

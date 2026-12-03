@@ -143,9 +143,13 @@ prod: always                # answer every production-standard area for every ta
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
 providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok, antigravity)
 evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR)
+worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files copied (never linked) into each task worktree and the oracle's temporary worktrees
+android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
 ```
 
-Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, and a UI change whose images no independent reviewer could view.
+Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, and a UI change whose images no independent reviewer could view, and a small task of tier XS.
+
+**Keep the machine awake while a task runs** (macOS: `caffeinate -i -s`, plugged in). A sleeping Mac breaks the reviewers' connections; closing the lid on battery sleeps regardless.
 
 The `.aas/` folder also holds each task's journal, the converged plan, the untouched answer files of every challenge, review and vote, and the repo memory. It is added to `.git/info/exclude` and never enters git history.
 

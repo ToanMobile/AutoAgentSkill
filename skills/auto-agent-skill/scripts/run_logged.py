@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Run a command with a real time limit, or run a long command across several tool calls.
+r"""Run a command with a real time limit, or run a long command across several tool calls.
 
 Agent hosts cap one tool call (often at 10 minutes) while a build, a test
 suite or a reviewer call may need longer. This script is the one sanctioned
 way to run such a command without losing its exit code.
 
-  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE] -- <cmd...>
+  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE] [ENV] -- <cmd...>
       Foreground, in its own process group. When the limit is passed the whole
       group is killed. Exit: the command's exit code;
             124 killed: ran longer than --timeout;
             125 killed: printed nothing for --idle seconds (only with --idle).
 
-  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] -- <cmd...>
+  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [ENV] -- <cmd...>
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
+      The command line is saved as <dir>/cmdline, one argument per line (a
+      backslash is written `\\`, a line break inside an argument `\n`);
+      <dir>/env holds the environment line below; with --stdin, <dir>/stdin
+      holds `<sha256> <absolute path>` of that file as it was at the start.
       With --err, stderr goes to that file instead of into out.log (for a
       command whose stdout is an answer to be parsed). With --register, one
       line `<iso time> <dir> <pid>` is appended to that file, so a later
@@ -38,12 +42,37 @@ way to run such a command without losing its exit code.
             75 at least one run is pending: `wait` on each (a dead one ends
                with 127 at once).
 
+ENV, for `run` and `start`:
+  --clean-env        run the command with an allowlisted environment only:
+                     PATH, HOME, USER, LOGNAME, SHELL, LANG, LC_*, TERM,
+                     TMPDIR, TZ, CI and toolchain locations (CARGO_HOME,
+                     RUSTUP_HOME, GOPATH, GOROOT, GOCACHE, GOMODCACHE,
+                     JAVA_HOME, GRADLE_USER_HOME, ANDROID_HOME,
+                     ANDROID_SDK_ROOT, ANDROID_NDK_HOME, NVM_DIR, PNPM_HOME,
+                     PYENV_ROOT, VIRTUAL_ENV, npm_config_cache, DEVELOPER_DIR,
+                     SDKROOT, DOTNET_ROOT, FLUTTER_ROOT, PUB_CACHE, GEM_HOME,
+                     GEM_PATH, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME).
+  --pass-env NAME    also pass NAME (repeatable; only with --clean-env). A name
+                     that looks like a credential or a shared target (it holds
+                     KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, AUTH,
+                     PRIVATE, COOKIE, KUBECONFIG, AWS_, GOOGLE_, GCP_, AZURE_,
+                     GITHUB_, GH_, DATABASE_URL, _DSN, _URL, _URI or
+                     CONNECTION, in any case) is refused with 64 unless
+  --allow-credential-env is also given.
+  The command's environment is announced on stderr before it starts:
+      run_logged: env=clean passed=<names|none>     or     run_logged: env=inherited
+  and `wait` prints that line again, from <dir>/env, before the timing line.
+
 --touch FILE: while the command runs, the modification time of FILE (the task
 lock) is refreshed every few seconds, so another session can see that this one
 is alive. A FILE that does not exist is not created.
 
 When a command has ended, `run` and `wait` print one line on stderr:
       run_logged: start=<iso time> elapsed=<seconds> exit=<code>
+Limits are measured in wall-clock time. When this script sees the clock jump
+(the machine slept), it adds `run_logged: the machine slept about <s>s
+during this run` before that line: a kill that follows a sleep is a transport
+failure to retry, not a result.
 
 In all three:
       127 the command could not be executed (not found, not executable), or
@@ -53,6 +82,7 @@ In all three:
 
 A killed command is a failed command. Never treat 75 as success.
 """
+import hashlib
 import os
 import shutil
 import signal
@@ -60,6 +90,9 @@ import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _secrets import clean_env  # noqa: E402
 
 USAGE = 64
 NOT_RUN = 127
@@ -96,12 +129,27 @@ def split(argv):
     return argv[:i], argv[i + 1:]
 
 
-def parse(opts, flags, positional):
-    """Return (positional values, {flag: value}); anything unexpected is a usage error."""
+ENV_FLAGS = {"--clean-env", "--allow-credential-env"}
+SLEPT = 30  # seconds: a longer gap between two polls means the machine slept
+
+
+def parse(opts, flags, positional, switches=frozenset()):
+    """Return (positional values, {flag: value}); anything unexpected is a usage error.
+
+    `--pass-env` collects a list; a name in `switches` takes no value.
+    """
     values, found, i = [], {}, 0
     while i < len(opts):
         arg = opts[i]
-        if arg in flags:
+        if arg in switches:
+            found[arg] = True
+            i += 1
+        elif arg == "--pass-env" and arg in flags:
+            if i + 1 >= len(opts):
+                raise Usage(f"{arg} needs a value")
+            found.setdefault(arg, []).append(opts[i + 1])
+            i += 2
+        elif arg in flags:
             if i + 1 >= len(opts):
                 raise Usage(f"{arg} needs a value")
             found[arg] = opts[i + 1]
@@ -114,6 +162,34 @@ def parse(opts, flags, positional):
     if len(values) != positional:
         raise Usage("expected exactly one path" if positional else f"unexpected argument {values[0]}")
     return values, found
+
+
+def environment(found):
+    """(environment for the command or None to inherit, the line that announces it)."""
+    if "--clean-env" not in found:
+        if "--pass-env" in found or "--allow-credential-env" in found:
+            raise Usage("--pass-env and --allow-credential-env need --clean-env")
+        return None, "run_logged: env=inherited"
+    try:
+        env, names = clean_env(found.get("--pass-env", []), "--allow-credential-env" in found)
+    except ValueError as err:
+        raise Usage(str(err))
+    shown = ",".join(name if name in env else f"{name}(unset)" for name in names)
+    return env, f"run_logged: env=clean passed={shown or 'none'}"
+
+
+def clock(state):
+    """Call once per poll: adds to state[1] the seconds the wall clock jumped (the machine slept)."""
+    now = time.time()
+    if now - state[0] > SLEPT:
+        state[1] += now - state[0]
+    state[0] = now
+    return now
+
+
+def slept_note(state):
+    if state[1]:
+        print(f"run_logged: the machine slept about {int(state[1])}s during this run", file=sys.stderr)
 
 
 def seconds(found, name, default):
@@ -200,9 +276,10 @@ def pump(source, sink, stamp):
 
 def cmd_run(argv):
     opts, cmd = split(argv)
-    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err", "--touch"}, 0)
+    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err", "--touch", "--pass-env"}, 0, ENV_FLAGS)
     if not cmd:
         raise Usage("no command after `--`")
+    env, env_line = environment(found)
     timeout = seconds(found, "--timeout", "900")
     idle = seconds(found, "--idle", None)
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
@@ -212,12 +289,13 @@ def cmd_run(argv):
     # With an idle limit, output that is not going to a file is piped through us so it can be watched.
     watch_out = idle is not None and out is None
     watch_err = idle is not None and err is None
+    print(env_line, file=sys.stderr, flush=True)
     try:
         proc = subprocess.Popen(
             cmd, stdin=stdin,
             stdout=subprocess.PIPE if watch_out else out,
             stderr=subprocess.PIPE if watch_err else err,
-            start_new_session=True,
+            start_new_session=True, env=env,
         )
     except OSError as failure:
         print(f"run_logged: cannot execute {cmd[0]}: {failure.strerror or failure}", file=sys.stderr)
@@ -250,6 +328,7 @@ def cmd_run(argv):
 
     reason = None
     beat = [0.0]
+    sleep_state = [started, 0.0]
     while True:
         heartbeat(found.get("--touch"), beat)
         try:
@@ -257,7 +336,7 @@ def cmd_run(argv):
             break
         except subprocess.TimeoutExpired:
             pass
-        now = time.time()
+        now = clock(sleep_state)
         if now - started > timeout:
             reason = 124
         elif idle is not None and now - last_output() > idle:
@@ -276,18 +355,21 @@ def cmd_run(argv):
     elif code < 0:
         print(f"killed by signal {-code}: {shown}", file=sys.stderr)
     final = reason or exit_code(code)
+    clock(sleep_state)
+    slept_note(sleep_state)
     timing(started, time.time(), final)
     return final
 
 
 def cmd_start(argv):
     opts, cmd = split(argv)
-    values, found = parse(opts, {"--stdin", "--err", "--register"}, 1)
+    values, found = parse(opts, {"--stdin", "--err", "--register", "--pass-env"}, 1, ENV_FLAGS)
     if not cmd:
         raise Usage("no command after `--`")
+    env, env_line = environment(found)
     work = values[0]
     # A run directory is used once: an earlier run's answer and exit code are never overwritten.
-    if any(os.path.exists(os.path.join(work, name)) for name in ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log")):
+    if any(os.path.exists(os.path.join(work, name)) for name in RUN_FILES):
         code, pid = read_code(os.path.join(work, "exit")), read_code(os.path.join(work, "pid"))
         state = (f"finished, exit {code}" if code is not None else
                  f"still running, pid {pid}" if pid is not None and alive(pid) else "left without an exit code")
@@ -297,8 +379,14 @@ def cmd_start(argv):
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
     err = open_file(found["--err"], "wb", "--err file") if "--err" in found else subprocess.STDOUT
     register = open_file(found["--register"], "a", "--register file") if "--register" in found else None
+    write_atomic(os.path.join(work, "cmdline"), "".join(escape(arg) + "\n" for arg in cmd))
+    write_atomic(os.path.join(work, "env"), env_line + "\n")
+    if "--stdin" in found:
+        digest = hashlib.sha256(open(found["--stdin"], "rb").read()).hexdigest()
+        write_atomic(os.path.join(work, "stdin"), f"{digest} {os.path.abspath(found['--stdin'])}\n")
+    print(env_line, file=sys.stderr)
     log = open(os.path.join(work, "out.log"), "wb")
-    if shutil.which(cmd[0]) is None:
+    if shutil.which(cmd[0], path=(env if env is not None else os.environ).get("PATH")) is None:
         # Fail now instead of leaving a `wait` to find out.
         message = f"run_logged: cannot execute {cmd[0]}: not found or not executable"
         log.write((message + "\n").encode())
@@ -308,7 +396,7 @@ def cmd_start(argv):
         return NOT_RUN
     proc = subprocess.Popen(
         [sys.executable, "-c", SUPERVISOR, os.path.join(work, "exit"), *cmd],
-        stdin=stdin, stdout=log, stderr=err, start_new_session=True,
+        stdin=stdin, stdout=log, stderr=err, start_new_session=True, env=env,
     )
     now = int(time.time())
     write_atomic(os.path.join(work, "started"), str(now))
@@ -320,6 +408,14 @@ def cmd_start(argv):
         register.close()
     print(f"started pid {proc.pid}; log {os.path.join(work, 'out.log')}")
     return 0
+
+
+RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "env", "stdin")
+
+
+def escape(arg):
+    r"""One argument on one line of <dir>/cmdline: a backslash as `\\`, a line break as `\n`."""
+    return arg.replace("\\", "\\\\").replace("\n", "\\n")
 
 
 def read_code(path):
@@ -337,6 +433,7 @@ def cmd_wait(argv):
     total = seconds(found, "--total", "1800")
     idle = seconds(found, "--idle", "600")
     exit_file, log, killed = os.path.join(work, "exit"), os.path.join(work, "out.log"), os.path.join(work, "killed")
+    sleep_state = [time.time(), 0.0]
 
     def started_at():
         try:
@@ -347,6 +444,11 @@ def cmd_wait(argv):
     def finished(code):
         verdict = read_code(killed)
         final = verdict if verdict is not None else code
+        try:
+            print(open(os.path.join(work, "env")).read().strip(), file=sys.stderr)
+        except OSError:
+            pass
+        slept_note(sleep_state)
         begun = started_at()
         if begun is not None:
             try:
@@ -370,6 +472,7 @@ def cmd_wait(argv):
     deadline = time.time() + limit
     beat = [0.0]
     while True:
+        clock(sleep_state)
         heartbeat(found.get("--touch"), beat)
         code = read_code(exit_file)
         if code is not None:
@@ -415,7 +518,7 @@ def cmd_pending(argv):
         return 0
     except OSError as err:
         raise Usage(f"cannot read {values[0]}: {err.strerror}")
-    latest = {}                                   # a directory used again counts by its newest start
+    latest = {}                                   # `start` registers a directory once; were it listed twice, the newest line counts
     for line in lines:
         parts = line.split(" ")
         if len(parts) < 3 or not parts[-1].isdigit():
@@ -427,7 +530,7 @@ def cmd_pending(argv):
             continue
         recorded = read_code(os.path.join(work, "pid"))
         if recorded is not None and recorded != pid:
-            continue                              # the directory was restarted without --register and is no longer this run
+            continue                              # the pid file names another process: this line is not that directory's run
         pending += 1
         print(f"{work} pid {pid} {'alive' if alive(pid) else 'dead'} started {stamp}")
     return 75 if pending else 0

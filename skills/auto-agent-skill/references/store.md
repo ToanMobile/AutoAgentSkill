@@ -13,9 +13,9 @@ Uploading and submitting to a store is always human work (`SKILL.md`, Hard rules
 - A finding you believe is wrong: put it in the report with file and line. Never drop it silently.
 - **`unresolved` items** are values static reading cannot see (a Gradle variable, `$(VAR)` in a plist, `app.config.js`). Find the real value yourself in the build output or the merged manifest, then judge it by the same rule. Until it is resolved it still costs mechanical-score points.
 - **What step 5 can and cannot know.** Step 5 runs before the gate's build (step 7) and reads the **tracked source files** only. It sees what the repo's own manifests, Gradle files, plists and sources say. It cannot see what appears only after a build: a permission, component or `exported` value that a library adds to the merged manifest, a placeholder the build fills in, a plist value that comes from a build setting, an API used inside a binary SDK. So:
-  - when step 7 builds the app in this gate, run the Android rules once more on the merged manifest the build wrote (`find . -path '*/merged_manifests/*' -name AndroidManifest.xml`, newest variant of the release type) and append the command and its output to `$G/store.txt` under the heading `merged manifest:`. A finding there is a finding like any other, and it resolves the `unresolved` items it settles;
+  - when step 7 builds the app in this gate, run `store_check.py` once more with `--merged-manifest <file>` for the merged manifest the build wrote (`find . -path '*/merged_manifests/*' -name AndroidManifest.xml`, newest variant of the release type) and append the command and its output to `$G/store.txt` under the heading `merged manifest:`. A finding there is a finding like any other, and it resolves the `unresolved` items it settles;
   - when the gate builds nothing, every `unresolved` item stays `unresolved — no build in this gate`, and the report's "Open gaps / not verified" section carries `store: merged manifest not checked`. Never read a `build/` directory left over from an earlier build: it belongs to another commit.
-- A rule result is `[ran]` only when its detection command and output are in the gate evidence (`$G/store.txt`, `gate.md` step 5). A rule you checked only by reading is `[agent-reported]`.
+- A rule result is `[ran]` only when `store_check.py`'s command and output are in the gate evidence (`$G/store.txt`, `gate.md` step 5). A rule you checked only by reading is `[agent-reported]`.
 
 ## 2. Critical rules — blocking
 
@@ -23,7 +23,7 @@ Uploading and submitting to a store is always human work (`SKILL.md`, Hard rules
 |---|---|---|
 | `AND-001` | `android:debuggable="true"` in the main or release manifest | Delete the attribute; the build type sets it. A debug-only tool moves to `src/debug/AndroidManifest.xml` |
 | `AND-002` | A component with an `<intent-filter>` and no `android:exported` | Add it to every activity, service, receiver and provider with a filter: `true` only when another app must be able to start it (launcher, deep link, share target), otherwise `false`. An `exported` component must validate everything in the incoming intent |
-| `AND-003` | `targetSdk` below what the store requires (currently 36 for new apps and updates; Wear OS and Automotive 35, TV and XR 34) | Raise it where it is defined, then **walk through the behaviour changes of every API level you crossed** and test on a device at the new level. Raising the number without testing trades one rejection for a batch of crashes. The floor moves every year: when the request or the repo memory gives a newer one, the higher number applies |
+| `AND-003` | `targetSdk` below the floor: the key `android_target_sdk_floor: <n>` of `.aas/config`, which the user keeps current, else the dated default of `store_check.py` (36 for phone apps, as read on 2026-12-03; Google Play then asked 35 for Wear OS and Automotive and 34 for TV and XR, so a repo of those sets the key). The output's `floor:` line names the source | Raise it where it is defined, then **walk through the behaviour changes of every API level you crossed** and test on a device at the new level. Raising the number without testing trades one rejection for a batch of crashes. The floor moves every year: when the request or the repo memory names a higher one than the output's `floor:` line, the higher number applies; tell the user to update the key |
 | `IOS-001` | An `NS…UsageDescription` that is empty or a placeholder | Write the purpose in the app's own terms: what is accessed and what for. Wrong: `TODO`, `Camera`. Right: "Scan the barcode on a parcel to add it to your shipping list". Fix every localisation. If the app does not use the resource, remove both the key and the code or SDK that asks for it |
 | `IOS-002` | Use of a required-reason API with no `PrivacyInfo.xcprivacy` | Add the manifest to the app target and declare each category under `NSPrivacyAccessedAPITypes` with the reason code that matches the real use. Take the code from Apple's current list; do not invent one, and do not take the first one that compiles |
 
@@ -41,27 +41,15 @@ The API names are Apple's list as read on 2026-12-03 from the reference page of 
 
 Kotlin Multiplatform counts too: code under `src/iosMain/` (and `appleMain`, `iosArm64Main`…) calls the same APIs through `platform.*`.
 
-**Detection commands.** Run them from the root of the task worktree and save command and output to `$G/store.txt`. No output for a rule means no finding from static reading; a value hidden behind a variable is `unresolved`.
-
-Every command is a `git grep`: it reads the **tracked** files of this commit and nothing else. Build output (`build/`, `.gradle/`, `DerivedData/`), installed packages (`node_modules/`, an untracked `Pods/`) and files left by an earlier build are never scanned, so a stale merged manifest cannot produce or hide a finding. The gate's tree is clean (the pre-check and step 9), so tracked files are the whole change.
+**Detection: `store_check.py`.** Run it from the root of the task worktree and save command and output to `$G/store.txt`:
 
 ```sh
-# AND-001, AND-103, AND-101 — skip src/debug/
-git grep -n -E 'android:(debuggable|allowBackup|usesCleartextTraffic)="true"' -- ':(glob)**/AndroidManifest.xml' ':(exclude,glob)**/src/debug/**'
-# AND-002 — components that have an intent-filter: each must carry android:exported
-git grep -n -E '<(activity|activity-alias|service|receiver|provider)([[:space:]]|>|$)|android:exported|<intent-filter' -- ':(glob)**/AndroidManifest.xml'
-# AND-003
-git grep -n -E 'targetSdk(Version)?[[:space:]]*[=(]?[[:space:]]*[0-9A-Za-z_.]+' -- ':(glob)**/*.gradle' ':(glob)**/*.gradle.kts' ':(glob)**/libs.versions.toml' ':(glob)**/app.json'
-# AND-102
-git grep -n -E 'READ_SMS|READ_CALL_LOG|MANAGE_EXTERNAL_STORAGE|REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|ACCESS_BACKGROUND_LOCATION' -- ':(glob)**/AndroidManifest.xml'
-# IOS-001, IOS-102 — every usage-description key and the string on the next line
-git grep -n -A1 -E 'NS[A-Za-z]+UsageDescription' -- ':(glob)**/Info.plist' ':(glob)**/*.strings' ':(glob)**/*.xcstrings' ':(glob)**/app.json'
-# IOS-002, IOS-101 — required-reason APIs in use (candidates), then the privacy manifests that exist
-git grep -n -E 'UserDefaults|[cC]reationDate|[mM]odificationDate|getattrlist|(^|[^A-Za-z0-9_])[fl]?stat(at)?[[:space:]]*\(|systemUptime|mach_absolute_time|[vV]olume(AvailableCapacity|TotalCapacity)|systemFreeSize|systemSize|NSFileSystem(Free)?Size|(^|[^A-Za-z0-9_])f?statv?fs[[:space:]]*\(|activeInputModes' -- '*.swift' '*.m' '*.mm' '*.h' '*.c' '*.cpp' '*.kt'
-git ls-files | grep 'PrivacyInfo.xcprivacy'
+python3 "$SKILL/scripts/store_check.py" --repo . [--scoped-base <base sha>] [--set-aside "<path>:<line>=<reason>"]…
 ```
 
-`git grep` exits 1 when nothing matches: that is "no finding", not an error. The `IOS-002` line lists **candidates**: `creationDate` on your own model object is not a file timestamp. For each hit, read the line and decide whether it is the API of the table (a file attribute, a URL resource value, a C call); record the hits you set aside and why in `$G/store.txt`. A hit you cannot decide counts as a use. A third-party SDK that ships as a binary is not covered by this scan: its own privacy manifest is the SDK vendor's, and whether it has one is listed under `unresolved`.
+It applies every rule of this section and of §3 to the **tracked** files of this commit and nothing else. Build output (`build/`, `.gradle/`, `DerivedData/`), installed packages (`node_modules/`, an untracked `Pods/`) and files left by an earlier build are never read, so a stale merged manifest cannot produce or hide a finding; the gate's tree is clean (the pre-check and step 9), so tracked files are the whole change. It prints one line per finding (`<CODE> critical|warn|unresolved <path>:<line> <text>`), then the line the receipt copies, `store: <c> critical · <w> warn · unresolved: <u>`, and exits 2 on any critical finding (or bad input), 0 otherwise. A value behind a variable is `unresolved`. `--scoped-base` lowers a critical finding on a line the diff does not add to warn, marked `[pre-existing]`.
+
+The `IOS-002` hits are **candidates**: `creationDate` on your own model object is not a file timestamp. For each hit, read the line and decide whether it is the API of the table (a file attribute, a URL resource value, a C call); one that is not is passed as `--set-aside "<path>:<line>=<why>"`, which the output prints and the reviewers see. A hit you cannot decide counts as a use. Kotlin is scanned only under the iOS source sets named above. A third-party SDK that ships as a binary is not covered by this scan: its own privacy manifest is the SDK vendor's, and whether it has one is listed under `unresolved`.
 
 ## 3. Warn rules — not blocking, but each needs a recorded decision
 

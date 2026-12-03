@@ -2,6 +2,7 @@
 """Gate step 4: which changed files are locked, at which tier, with which fingerprint.
 
 Usage: locked_files.py <base-sha> [<head>] [--gate-file <path>]... [--json]
+       locked_files.py --print-agent-paths
 
 `--gate-file` names a file (or directory) the gate commands rely on: a script
 the test command runs, a Makefile. Such a file is human-tier whatever its
@@ -25,6 +26,10 @@ whether the change only adds lines (`existing test, additions only`) or also
 changes or removes existing ones (`existing test, lines changed or removed`);
 the tier rules of the plan read that difference.
 
+`--print-agent-paths` prints the agent-instruction patterns as git exclude
+pathspecs, one per line (`:(exclude,glob,icase)**/CLAUDE.md`), for the
+review checkouts of reviewers.md, and exits 0.
+
 Exit codes: 0 no locked change, 3 locked changes present, 1 usage or git error.
 """
 import argparse
@@ -43,32 +48,50 @@ SENSITIVE = [
     "*.mobileprovision", "*.provisionprofile", "google-services.json", "GoogleService-Info.plist",
 ]
 SCANNER = [".gitleaks.toml", ".gitleaksignore", ".trufflehog.yml", ".trufflehog.yaml", ".secrets.baseline"]
+# Agent hook and settings files: what an agent CLI runs on its own. Never editable, even when the request names one.
+AGENT_HOOKS = [
+    ".claude/settings*.json", ".claude/hooks/**", ".agents/hooks.json", ".agent/hooks.json",
+    ".gemini/settings*.json", ".codex/config*", ".cursor/hooks*", ".cursor/hooks/**", ".grok/config*",
+    ".grok/settings*", ".grok/sandbox.toml", ".grok/requirements.toml", ".grok/hooks*", ".grok/hooks/**",
+    ".grok/plugins/**",
+]
 HUMAN = [
     ".autofactory/**", ".aas/**", ".github/workflows/**", ".github/actions/**", "action.yml", "action.yaml",
     ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml",
-    ".buildkite/**", ".claude/settings*.json", ".claude/hooks/**", ".agents/hooks.json", ".agent/hooks.json",
-    ".gemini/settings*.json", ".codex/config*", ".cursor/hooks*", ".cursor/hooks/**", ".husky/**",
-    ".githooks/**", ".pre-commit-config.*", ".mcp.json", ".npmrc", ".gitattributes", ".gitmodules",
-    ".adb-allowlist", ".adb-denylist",
-    # Who must review, what the editor or shell runs on its own, the third agent's settings and hooks.
-    "CODEOWNERS", ".envrc", ".vscode/tasks.json", ".grok/config*", ".grok/settings*", ".grok/sandbox.toml",
-    ".grok/requirements.toml", ".grok/hooks*", ".grok/hooks/**", ".grok/plugins/**",
-]
+    ".buildkite/**", ".mcp.json", ".npmrc", ".gitattributes", ".gitmodules", ".adb-allowlist", ".adb-denylist",
+    # Who must review, and what the editor, the shell or git runs on its own.
+    "CODEOWNERS", ".envrc", ".vscode/tasks.json", ".husky/**", ".githooks/**", ".pre-commit-config.*",
+    "lefthook*.y*ml", ".lefthook*.y*ml", ".lintstagedrc*", "lint-staged.config.*", ".overcommit.yml",
+    # Dependency bots: they open and merge changes on their own.
+    ".github/dependabot.y*ml", "renovate.json*", ".renovaterc*",
+] + AGENT_HOOKS
 RUNNER = [
     "jest.config.*", "vitest.config.*", "pytest.ini", "conftest.py", "tox.ini", "setup.cfg", "phpunit.xml*",
-    "karma.conf.*", "playwright.config.*", "cypress.config.*", "tsconfig*.json", "eslint.config.*",
-    ".eslintrc*", ".golangci.y*ml", "gradlew", "settings.gradle*", "gradle/wrapper/**", "gradle.properties",
-    "gradle/libs.versions.toml", "buildSrc/**", "Makefile", "GNUmakefile", "Dockerfile*",
-    "docker-compose*.y*ml",
+    "karma.conf.*", "playwright.config.*", "cypress.config.*", "tsconfig*.json", "gradlew", "settings.gradle*",
+    "gradle/wrapper/**", "gradle.properties", "gradle/libs.versions.toml", "buildSrc/**", "Makefile",
+    "GNUmakefile", "Dockerfile*", "docker-compose*.y*ml", "noxfile.py", "Taskfile.y*ml", "justfile", ".justfile",
+    ".coveragerc",
+    # What lint, format and type checks mean.
+    "eslint.config.*", ".eslintrc*", ".golangci.*", ".flake8", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini",
+    ".pylintrc", "pylintrc", ".rubocop.yml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+    "biome.json", "biome.jsonc", ".prettierrc*", "prettier.config.*", ".stylelintrc*", "stylelint.config.*",
+    ".swiftlint.yml", ".swiftformat", "detekt*.yml", "checkstyle*.xml",
+    # The toolchain and the build that produce what the tests run against.
+    ".cargo/config", ".cargo/config.toml", "rust-toolchain*", "babel.config.*", ".babelrc*", "vite.config.*",
+    "webpack.config.*", "rollup.config.*",
 ]
 MANIFEST = [
     "Cargo.toml", "package.json", "build.rs", "build.gradle*", "pyproject.toml", "requirements*.txt",
     "setup.py", "go.mod", "Podfile", "Package.swift", "pom.xml", "Gemfile", "composer.json", "pubspec.yaml",
     "*.csproj",
 ]
+# The one list of files an agent CLI loads as instructions. Locked here; left out of every review checkout
+# (`--print-agent-paths`, reviewers.md).
 AGENT = [
-    ".claude/**", "CLAUDE.md", ".mcp.json", ".agents/**", "AGENTS.md", ".agent/**", ".gemini/**", "GEMINI.md",
-    ".codex/**", ".opencode/**", ".grok/**", "GROK.md", ".cursor/**",
+    "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENT.md", "GEMINI.md", "GROK.md", ".cursorrules",
+    ".windsurfrules", ".clinerules", ".github/copilot-instructions.md", ".aider.conf.yml", ".mcp.json",
+    ".claude/**", ".agents/**", ".agent/**", ".gemini/**", ".codex/**", ".opencode/**", ".grok/**", ".cursor/**",
+    ".windsurf/**", ".clinerules/**", ".continue/**", ".github/instructions/**",
 ]
 ALLOW_MARK = b"aaf:allow("
 
@@ -231,6 +254,9 @@ def resolve_gate_files(values, base, head):
 def main(argv):
     parser = argparse.ArgumentParser(prog="locked_files.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    if argv == ["--print-agent-paths"]:
+        print("\n".join(f":(exclude,glob,icase)**/{pattern}" for pattern in AGENT))
+        return 0
     parser.add_argument("base", help="the base sha (git merge-base origin/<base> HEAD)")
     parser.add_argument("head", nargs="?", default="HEAD")
     parser.add_argument("--gate-file", action="append", default=[], metavar="PATH")

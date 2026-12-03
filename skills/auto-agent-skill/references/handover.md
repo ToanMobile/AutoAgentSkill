@@ -19,52 +19,64 @@ Never attach `[ran]` to something that was not run.
 
 ## When `DONE` may be written
 
-First compute the fingerprint of the diff you are reporting, then let the script build the list `missing`. You do not build it by hand: you have an interest in `DONE`.
+First compute the fingerprint of the diff you are reporting and save what the forge says about the PR, then let the script build the list `missing`. You do not build it by hand: you have an interest in `DONE`. The forge's facts come from files, never from your reading of them:
 
 ```sh
 python3 "$SKILL/scripts/diff_fingerprint.py" <base sha>     # prints: <sha256> <number of paths>
+python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --out "$EV/ci-checks.json" --err "$EV/ci-checks.err" -- \
+  gh pr checks <number> --json name,state,workflow,link      # exit 8: checks pending; exit 1 with no output: no checks
+python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --out "$EV/pr-view.json" --err "$EV/pr-view.err" -- \
+  gh pr view <number> --json state,headRefOid,reviews,mergeable
 python3 "$SKILL/scripts/done_check.py" --journal "$ROOT/.aas/tasks/<slug>.md" --merged "$EV/review-merged.json" \
   --receipt "$G/receipt.txt" --ev "$EV" --head <head sha> --fingerprint <sha256> \
-  --ci <green|red|running|none> --changes-requested <n> > "$EV/done-check.json"; echo "exit $?"
+  --ci-file "$EV/ci-checks.json" --pr-file "$EV/pr-view.json" --repo "$ROOT" > "$EV/done-check.json"; echo "exit $?"
 ```
 
-`--ci` is the state of the PR's checks as the forge shows it (`none`: no checks, unreadable, or no PR). `--changes-requested` is the number of open `changes requested` reviews that count (`review.md` §12). Add `--tier-s` for a docs-only task (accepted only when the receipt's `diff:` line says `tier: S`; otherwise the script adds an item) and `--bug` for a bug fix. Exit 0: the list is empty. Exit 1: it is not, and the file names every item. Exit 2: the call was wrong; fix it and run again.
+The script derives the CI state from `ci-checks.json` (`green`, `red`, `running`, or `none` when no check ran), checks that the PR's `headRefOid` is the head you report, and counts the latest `changes requested` review of each author. An account whose feedback does not count (`review.md` §12) is passed as `--ignore-review <login>=<reason>`; the output lists it. With no forge, no forge CLI or no PR, pass `--no-forge "<reason>"` instead of the two files: CI is then `none`. Another forge's CLI prints another JSON, which the script does not read: pass `--no-forge "<forge> — not read by done_check.py"`, and add each open change request with `--add`. `--repo` is a checkout holding the receipt's base commit, against which the `CI:` line is verified. Add `--tier-s` for a docs-only task, `--tier-xs` for a tier XS task (each accepted only when the receipt's `diff:` line says that tier; otherwise the script adds an item), and `--bug` for a bug fix. Exit 0: the list is empty. Exit 1: it is not, and the file names every item. Exit 2: the call was wrong; fix it and run again.
 
-The script reads the journal, the receipt, `review-merged.json` and the evidence directory; it writes nothing. What it cannot see, you add with `--add '<item>'`: items can be added, **never removed**. The first line of the report and the `handover:` line follow the `report` value it prints. Without `$EV/done-check.json`, `$EV/mech-score.json` and one `check_review.py` output per reviewer (`review.md` §8) the report is `NOT DONE`.
+The script reads the journal, the receipt and `receipt.json` beside it, `review-merged.json`, the forge files and the evidence directory; it writes nothing. What it cannot see, you add with `--add '<item>'`: items can be added, **never removed**. The first line of the report and the `handover:` line follow the `report` value it prints. Without `$EV/done-check.json`, `$EV/mech-score.json` and one `check_review.py` output per reviewer (`review.md` §8) the report is `NOT DONE`.
+
+**`needs_human:` ids.** The k-th `needs_human:` line of the journal is `N<k>`; the script prints every line with its id. A line is closed only by a later `unblocked: N<k>[, N<k>…] — <the user's words>` that names it; an `unblocked:` line without an id closes none. A resume line (`unblocked: quota — resumed by <agent>`, `… infra …`, `… t3 …`) closes only the line of its own stop: `quota exhausted …`, `restore <agent>`, `T3 needs a fresh session …`.
+
+**Human approvals** are `needs_human:` lines closed by id, and the approval counts only when its `unblocked:` line comes after the newest `review:` line: `approve the diff of <file> on the PR` (human-only locked file), `approve the locked-file diff <paths> on the PR` (hard tier below a consensus), `review the diff — only <agent> reviewed it (<reason>)` or `audit the callers …` (one independent reviewer), `view the proof images <files> — …`, `measure <item> on <screen> — <reason>` (a required UI measure no tool here can take), and each entry of the `needs_human` list in `review-merged.json` (`review the diff …`, `audit the callers of the changed public signatures …`, `confirm the external payment link is permitted …`, `review.md` §10) — its `needs_human:` line begins with the entry's text up to the entry's first ` — `. A disputed `SEC-001` is approved through the receipt: its line `SEC-001 confirmed by a human: <path>:<line> (N<k>)` counts only when `N<k>` is a closed `confirm SEC-001 false positive at <path>:<line>` (`gate.md` step 3). An approved task is never auto-merged.
 
 Each of the following adds one item. The ones marked *(you)* are not visible in the files; pass them with `--add`:
 
 - the state is not `review` or `done`;
-- the journal has a `needs_human:` line that no later `unblocked:` line closes. The script takes a line as closed when a later `unblocked:` line exists that carries the user's words, and prints which line closed which. A resume line (`unblocked: quota — resumed by <agent>`, `unblocked: infra — resumed by <agent>`, `unblocked: t3 — resumed by <agent>`) closes only the line of its own stop — `quota exhausted …`, `restore <agent>`, `T3 needs a fresh session …` — and never another one; when the user's words do not cover that item, add it back *(you)*;
+- a `needs_human:` line is open;
 - an `AC` was dropped, deferred or narrowed (a `narrowed:` line; a `decision:` that defers one *(you)*);
-- the gate is not `CLEAR` on exactly the current HEAD, or the fingerprint on its receipt differs from the one computed above. The receipt is never rewritten after the review, so a receipt that says `GATE BLOCKED` with the line `lock is the only blocking reason` counts as the `CLEAR` receipt of its head once the merged review grants the approval its locked files need (`gate.md` step 4, "What lifts a lock": soft tier, any review `PASS`; hard tier, `Consensus PASS` with no stand-in). It never counts for a human-only file or for area evidence that is unavailable. One receipt for another commit satisfies this: the **full-mode** `CLEAR` receipt of a trial merge (`gate.md`, "Before entering base") that carries the line `trial merge of: <PR head sha> onto <origin/base sha>` naming the current PR head, with the diff fingerprint unchanged;
-- the PR has **no CI check that runs the test suite** (no checks at all, checks that cannot be read, a non-GitHub remote without a forge CLI, no remote, or the newest `CI:` journal line is not `CI: <job> runs <command> (<workflow file on base>:<line>)` — an older line never counts, and a line that starts with `none` or `running` never does) and the `CLEAR` receipt on the head is not **full mode** — a scoped receipt is not enough (`gate.md` step 7);
+- the receipt was not built by `gate_receipt.py`: `$G/receipt.json` is missing, or its `receipt_sha256` is not the hash of the receipt given;
+- the gate is not `CLEAR` on exactly the current HEAD, or the fingerprint on its receipt differs from the one computed above. The receipt is never rewritten after the review, so a receipt that says `GATE BLOCKED` with the line `lock is the only blocking reason` counts as the `CLEAR` receipt of its head once the locked files have their approval (`gate.md` step 4, "What lifts a lock": soft tier, any review `PASS`; hard tier, `Consensus PASS` with no stand-in, or the human approval; human-only tier, a review `PASS` and the human approval). It never counts for area evidence that is unavailable. One receipt for another commit satisfies this: the **full-mode** `CLEAR` receipt of a trial merge (`gate.md`, "Before entering base") that carries the line `trial merge of: <PR head sha> onto <origin/base sha>` naming the current PR head, with the diff fingerprint unchanged;
+- the PR has **no CI check shown to run the test suite** and the `CLEAR` receipt on the head is not **full mode** — a scoped receipt is not enough (`gate.md` step 7). A check is shown only by the newest `CI:` journal line in the form `CI: <job> runs <command> (<workflow file on base>:<line>)`, when `<job>` is a check of `ci-checks.json` that ended `SUCCESS` and `git show <receipt base>:<file>` holds `<command>` on that line;
+- the PR is open and a CI check is red, cancelled or not finished (`CI: running`); the PR's head on the forge is not the reported head; the PR was closed without a merge;
+- an open `changes requested` review, unless its author is passed with `--ignore-review`;
 - proof is needed and missing, or a proof scenario needs a human to look at it *(you)*;
-- the task has the `UI` area and a required image of `ui.md` §5 was viewed by **no independent reviewer** (`ui.md` §6, `review.md` §8). This item always comes with `needs_human: view the proof images <files> — no independent reviewer could open them`, and the task is never auto-merged. An image-only answer counts only when it was recorded with `check_review.py check --images-answer` (`reviewers.md`, route 2);
-- the **merged result** of the review (`review.md` §10) is not `Consensus PASS` or `PASS after adjudication`. `PASS (tier S, one reviewer)` satisfies this for a tier S task only: `--tier-s` is given and the receipt says `tier: S` (the exception below);
-- the merged result is `PASS (one independent reviewer)` (`reviewers.md`, "One independent reviewer"): this comes with `needs_human: review the diff — only <agent> reviewed it (<reason>)`, and the task is never auto-merged;
+- the task has the `UI` area and a required image of `ui.md` §5 was viewed by **no independent reviewer** (`ui.md` §6, `review.md` §8), until `needs_human: view the proof images <files> — no independent reviewer could open them` is approved. An image-only answer counts only when it was recorded with `check_review.py check --images-answer` (`reviewers.md`, route 2);
+- the task has the `UI` area and a required measure of `ui.md` §3 has no log: `$EV/ui-measure-<item>*.log` for each of `contrast`, `labels`, `hit-targets`, `clipping`, until a `measure <item> …` line is approved;
+- the **merged result** of the review (`review.md` §10) is not `Consensus PASS` or `PASS after adjudication`. `PASS (tier S, one reviewer)` and `PASS (tier XS, one reviewer)` satisfy this only for their tier, with `--tier-s` or `--tier-xs` and the receipt saying that tier (the exceptions below);
+- the merged result is `PASS (one independent reviewer)` (`reviewers.md`, "One independent reviewer"), until `needs_human: review the diff — only <agent> reviewed it (<reason>)` or the caller audit is approved;
+- the merged result lists a `needs_human` entry that is not an approved journal line;
 - that merged result is not bound to the **current diff fingerprint**: the newest `review:` line of either reviewer carries a different `diff=` value from the one computed above;
 - **the score of the merged result** (`review.md` §10): effective under 95, a standard under 90, or a score missing;
 - fewer than 2 review seats, or both seats from the same provider (a review with one independent reviewer has one seat and is listed by its own item above);
-- a big `decision:` line has no vote file in the evidence directory, no `vote_self:` line written before the votes, or shows another option for you than that `vote_self:` line;
+- a big `decision:` line: no `vote_self:` line, or a `vote_self:` line written after a `call:` of its vote round or after the `decision:` line (a re-vote has its own `vote_self:` line before its calls); no vote file of yours for the deciding round; fewer than two other agents' vote files, unless one is missing for a recorded reason (a `reviewer_down:` line or a failed vote call, the two-voter rule of `SKILL.md`); or another option for you than the newest `vote_self:` line;
 - a `review:` line has no answer file in the evidence directory, the file does not match its recorded sha256, the image-only answer file the merged result names for that reviewer is missing or does not match its sha256, or it has no `check_review.py` output beside it: such a line does not count (`SKILL.md`, "States and the journal");
-- an active risk area that requires a run has no evidence file `prod-<AREA>-<n>.log` (`production.md` §2, `gate.md` step 10). The script sees this only when a `prod-<AREA>-unavailable.log` exists; an area with no file at all is yours to add *(you)*. **Prose never excuses missing evidence**: section 5 of the report may explain it, and the item stays. When the run is impossible on this machine, the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log`, the journal carries `needs_human: run <what> for <AREA>` (for a missing audit tool: `needs_human: run a dependency audit for <manifest>`), the report is `NOT DONE` and the task is never auto-merged, until a `prod-<AREA>-<n>.log` exists. This holds for every area, `PERF` and `OBS` included;
-- a hard-tier locked file whose review ended as `PASS` only after adjudication, with a stand-in seated, or as `PASS (one independent reviewer)` (`review.md` §1): this comes with `needs_human: approve the locked-file diff <paths> on the PR`, and the task is never auto-merged;
-- a disputed `SEC-001` hit (`gate.md` step 3): the gate stays `BLOCKED`, no PR is opened, and the journal carries `needs_human: confirm SEC-001 false positive at <path>:<line>`;
+- an active risk area that requires a run has no evidence file `prod-<AREA>-<n>.log` (`production.md` §2, `gate.md` step 10). The script reads the active areas from the receipt's `risk areas:` line and the areas that always require a run from `production.md` §2; an area whose run depends on what the diff does (`DATA`, `API`, `PERF`, `RELY`, `OBS`) is yours to add *(you)* when its condition holds. **Prose never excuses missing evidence**: section 5 of the report may explain it, and the item stays. When the run is impossible on this machine, the failed attempt is saved as `$EV/prod-<AREA>-unavailable.log`, the journal carries `needs_human: run <what> for <AREA>` (for a missing audit tool: `needs_human: run a dependency audit for <manifest>`), the report is `NOT DONE` and the task is never auto-merged, until a `prod-<AREA>-<n>.log` exists;
+- the `PERF` area is active and `$EV/pr-body.md` has no line `load test: <what> — <where>` in section 5, naming the production-like load test still to run (`production.md` §5);
+- a hard-tier locked file whose review ended as `PASS` only after adjudication, with a stand-in seated, or as `PASS (one independent reviewer)` (`review.md` §1), until `needs_human: approve the locked-file diff <paths> on the PR` is approved; a human-only locked file, until `needs_human: approve the diff of <file> on the PR` is approved;
+- a receipt line `SEC-001 confirmed by a human: …` whose id is not a closed `confirm SEC-001 false positive at <path>:<line>` line. Before the human confirms, the gate stays `BLOCKED`, no PR is opened, and that `needs_human:` line is open;
 - the task fixes a bug and has neither `$EV/repro.txt` (the failing command and its output) nor a `repro: not run — <reason>` line (`SKILL.md`, station 0);
 - a `red_signal` was amended more than once for the same test (`plan.md` §2): the task goes back to the plan. One amendment per test is allowed and is judged by the reviewers under `SPEC-DRIFT`;
-- an open `changes requested` review from an account whose feedback counts (`review.md` §12);
 - under `prod: always`, an area of `production.md` §1 has neither evidence nor an explicit `N/A — <why>` *(you)*;
-- the PR is open and a CI check is red, cancelled or not finished (`CI: running`);
 - the repo has a remote but no pull request could be opened (`gate.md`, "Without `gh`, or with a non-GitHub remote"): this comes with `needs_human: open the pull request from branch task/<slug>`.
 
-The single exception to the review items: a tier S task that changes only safe docs needs one reviewer `PASS` and no scores (`review.md` §1).
+The exceptions to the review items: a tier S task that changes only safe docs needs one reviewer `PASS` and no scores (`review.md` §1); a tier XS task needs one independent reviewer's `PASS (tier XS, one reviewer)`, with the checklist and no scores (`plan.md` §3), and a stand-in in that seat is an item.
 
 Empty list → `DONE`. One item left → `NOT DONE`. There is no "nearly done" and no "done except…".
 
-Stopping at an open PR under `land: pr`, or at a PR on the no-auto-merge list (`production.md` §4), adds nothing to the list: it is a normal ending. That includes the two endings `Ready to merge — no independent CI: a human clicks merge` and `Ready to merge — install ran package scripts: a human clicks merge`. So is a repo with no remote at all, which ends at the committed branch with `CI: none` and a full-mode receipt.
+**`merge_blockers`**, beside `missing`, lists every reason `land: merge` may not merge, as far as the files show it: the report is `NOT DONE`; a stand-in sat; one reviewer (one independent, tier S, tier XS); no CI check shown to run the test suite, or no PR; the receipt is not a full-mode `CLEAR`; the PR is not mergeable; a decision with `reversible: no`, or a big decision a reviewer says cannot be undone (`reversible_no` in `review-merged.json`); the area `MONEY` or `INFRA` on the receipt; `tier: XS` on the receipt; `continuous_deploy=yes` on the newest `spec:` line, or no `continuous_deploy=` value; every human approval above; a `needs_human:` line to run the install with package scripts (`install ran package scripts`), a legal or design review, or an area run. Stopping at an open PR under `land: pr`, or because of `merge_blockers`, adds nothing to `missing`: it is a normal ending, written as the next step of line 3. So is a repo with no remote at all, which ends at the committed branch with `CI: none` and a full-mode receipt.
 
-**A resumed session rebuilds the list.** After a `handover:` line with the PR still open and quiet (`SKILL.md`, "Resuming an unfinished task"), the new session runs `done_check.py` again on the same head. It stops only when the list is empty and `land: pr` applies, or a line of the no-auto-merge list applies. With the list empty under `land: merge` it writes the new report and `handover:` line and then merges, by step 5 of "Closing station 7, and station 8". With items left it works on them, or reports them again.
+**A resumed session rebuilds the list.** After a `handover:` line with the PR still open and quiet (`SKILL.md`, "Resuming an unfinished task"), the new session runs `done_check.py` again on the same head. It stops only when the list is empty and `land: pr` applies, or `merge_blockers` is not empty. With the list empty under `land: merge` it writes the new report and `handover:` line and then merges, by step 5 of "Closing station 7, and station 8". With items left it works on them, or reports them again.
 
 `DONE` is a statement about the report. The **state** `done` needs more: the change is on the base, the report is `DONE`, and every `needs_human:` line is closed (section "Closing station 7, and station 8").
 
@@ -93,11 +105,12 @@ gate: CLEAR (<scoped|full>) | BLOCKED: <reason> | UNVERIFIED: <reason> | NOT RUN
 5. Open gaps / not verified
    <the missing list; unresolved store items; the gate's reasons; P2 findings not fixed; steps skipped>
    <work to verify in a production-like environment (production.md §5); UI states that could not be captured; items not measured>
-   <when they apply: design review by a human — <screen>; store: merged manifest not checked; needs_human: translate <keys> — <locale>>
+   load test: <what> — <where>      (when PERF is active: the production-like load test still to run)
+   <when they apply: store: merged manifest not checked; needs_human: translate <keys> — <locale>>
 6. Questions and decisions
    <table below; when no choice came up write "No question came up">
 7. Needs a human
-   <each needs_human line: what, why the agent does not do it, where work continues once it is done; none → "None">
+   <each open needs_human line with its id (N<k>, from done-check.json): what, why the agent does not do it, where work continues once it is done; none → "None">
 
 Automated QA Suite [ran]
 | Audit / name | Command | Duration | Result | Source |
@@ -133,22 +146,23 @@ Dual-review record
 |---|---|---|---|---|---|
 | Grok | xAI / <model> | PASS | 0 | 0 | 1 |
 | Antigravity | Google / <model> | PASS | 0 | 0 | 0 |
-Merged result: Consensus PASS | PASS after adjudication | PASS (tier S, one reviewer) | PASS (one independent reviewer) | REWORK — on diff <fingerprint>, head <sha>
+Merged result: Consensus PASS | PASS after adjudication | PASS (tier S, one reviewer) | PASS (tier XS, one reviewer) | PASS (one independent reviewer) | REWORK — on diff <fingerprint>, head <sha>
 UI images viewed by: <agent> | not applicable | NOT VIEWED
 Evidence: <path of the evidence directory> · bundle: posted to PR #<n> (<k> comments) | saved at <path> — not posted (<reason>) · evidence branch: aas-evidence/<slug> @ <sha> | not pushed (<reason>)
 ```
 
 **Line 2** also carries the badge `same_account — no independent auditor yet` when a stand-in was used (`reviewers.md`). Such a task is never auto-merged.
 
-**Line 3, `gate:`** copies the result, the mode and the first reason from the `GATE` line of the receipt of the reported head (`gate.md` step 10); `NOT RUN` when there is no receipt for that head. A `BLOCKED` receipt that counts as `CLEAR` (`gate_counts_as_clear: true` in `done-check.json`) is written `BLOCKED: head lock — approved by the review, counts as CLEAR`: the report never shows a result the receipt does not carry. **`CI:`** is `green` when every check of the PR finished green; `red` when one failed or was cancelled; `running` when the checks had not finished after the 30-minute wait of station 6; `none` when the PR has no checks, they cannot be read, or there is no PR — give the reason in section 5 (`no checks configured`, `not readable — no gh`, `non-GitHub remote`, `no remote`).
+**Line 3, `gate:`** copies the result, the mode and the first reason from the `GATE` line of the receipt of the reported head (`gate.md` step 10); `NOT RUN` when there is no receipt for that head. A `BLOCKED` receipt that counts as `CLEAR` (`gate_counts_as_clear: true` in `done-check.json`) is written `BLOCKED: head lock — approved, counts as CLEAR`: the report never shows a result the receipt does not carry. **`CI:`** is the `ci` value of `done-check.json`, derived from `$EV/ci-checks.json` (`running`: the checks had not finished after the 30-minute wait of station 6); with `none` give the reason in section 5 (`no checks configured`, `not readable — no gh`, `non-GitHub remote`, `no remote`).
 
-**Line 3, next step** is one of:
+**Line 3, next step** is one of the following; a `DONE` report with entries in `merge_blockers` uses the `Ready to merge — …` form of its first entry:
 
 - `Handed over (done)`;
 - `Ready to merge`;
 - `Ready to merge — area <name>: a human clicks merge` (`production.md` §4; for the lines of that list that are not an area, name the line, for example `irreversible decision Q2` or `base deploys continuously`);
 - `Ready to merge — no independent CI: a human clicks merge` (`land: merge`, but no CI check is shown to run the test suite on the PR head);
-- `Ready to merge — install ran package scripts: a human clicks merge` (a dependency could only be tested with its lifecycle scripts, `gate.md`);
+- `Ready to merge — install ran package scripts: a human clicks merge` (a human ran the install with package scripts, `SKILL.md` station 2; the report is `NOT DONE` until that `needs_human:` line is closed);
+- `Ready to merge — tier XS: a human clicks merge`;
 - `Needs fixing: <the missing list>`;
 - `Needs a human: <the first item of section 7>`.
 
@@ -156,7 +170,7 @@ Evidence: <path of the evidence directory> · bundle: posted to PR #<n> (<k> com
 
 **The "Risk areas" table** has one row per area in `risk_areas`; under `prod: always`, one row per area of `production.md` §1, with `N/A — <why>` where the diff does not touch it. The "Source" column is `[ran]` followed by the log's file name in `$EV` (`prod-<AREA>-<n>.log`), or `[agent-reported]`. A row without a log is never `[ran]`. A row whose only file is `prod-<AREA>-unavailable.log` has the result `NOT RUN — needs a human` and is repeated in sections 5 and 7.
 
-**The "UI measurements" table** has one row per screen, state, viewport and measured item of `ui.md` §5. A value is `[ran]` only when the measuring command and its log are in `$EV` (`ui-measure-<item>.log`); the "Source" column names that file. A standard with no command is `not measured` with the reason, and a required item of `ui.md` §3 that is `not measured` is repeated in section 5. A value read off an image is `[agent-reported]` and does not count as a measurement. A manual screen-reader pass is never reported as done: it goes to section 7 or section 5 as `ui.md` §5 says.
+**The "UI measurements" table** has one row per screen, state, viewport and measured item of `ui.md` §5. A value is `[ran]` only when the measuring command and its log are in `$EV` (`ui-measure-<item>.log`); the "Source" column names that file. A standard with no command is `not measured` with the reason; for a required item of `ui.md` §3 that keeps the report `NOT DONE` until a human closes `needs_human: measure <item> on <screen> — <reason>` ("When `DONE` may be written"). A value read off an image is `[agent-reported]` and does not count as a measurement. A manual screen-reader pass is never reported as done: it goes to section 7 or section 5 as `ui.md` §5 says.
 
 **The "Questions and decisions" table** is copied from the `decision:` lines of the journal, complete and in the order they happened. Each row must let the reader see: what the question was, how many options there were and what they were, who voted for which, which was chosen, why, and how to change it afterwards. For a big decision with fewer than three votes, state who is missing and why. A row with `Reversible: no` on a big decision takes the task off auto-merge (`production.md` §4).
 
@@ -164,7 +178,7 @@ Evidence: <path of the evidence directory> · bundle: posted to PR #<n> (<k> com
 
 **Store.** A task with a mobile app ends section 3 with the short table of `store.md` §5.
 
-**Small task:** leave out tables that have no rows. The first three lines and the seven sections stay.
+**Small task:** leave out tables that have no rows. The first three lines and the seven sections stay. A **tier XS** report is the first three lines and sections 5 to 7.
 
 **The `root_cause:` line** stands on a line of its own. Take it, in this order, from: the newest `root_cause:` line of the task's journal; the summary of the converged plan; the description of the work done; the description in the spec. With none of these write `Per the task request: <description ≤ 200 characters>`. For a bug fix, write this line as soon as the fix is in; do not wait for the report.
 
@@ -178,17 +192,17 @@ The template above is the English form. Under `report_lang: vi` (or `auto` with 
 |---|---|---|
 | `DONE` / `NOT DONE` (line 1) | `DONE — XONG` / `NOT DONE — CHƯA XONG` | The token before the dash |
 | Line 3 labels `gate:`, `CI:`, `images:`, `next step:` | `gate:`, `CI:`, `ảnh:`, `bước tiếp:` | `CLEAR`, `BLOCKED`, `UNVERIFIED`, `NOT RUN`, `scoped`, `full`, `green`, `red`, `running`, `none`, `MISSING` |
-| Next step `Handed over (done)` · `Ready to merge` · `Ready to merge — area <name>: a human clicks merge` · `Ready to merge — no independent CI: a human clicks merge` · `Ready to merge — install ran package scripts: a human clicks merge` · `Needs fixing: …` · `Needs a human: …` | `Đã bàn giao (done)` · `Sẵn sàng merge` · `Sẵn sàng merge — vùng <name>: người bấm merge` · `Sẵn sàng merge — chưa có CI độc lập: người bấm merge` · `Sẵn sàng merge — lệnh cài đã chạy script của gói: người bấm merge` · `Cần sửa: …` · `Cần người: …` | Area names, item IDs |
+| Next step `Handed over (done)` · `Ready to merge` · `Ready to merge — area <name>: a human clicks merge` · `Ready to merge — no independent CI: a human clicks merge` · `Ready to merge — install ran package scripts: a human clicks merge` · `Ready to merge — tier XS: a human clicks merge` · `Needs fixing: …` · `Needs a human: …` | `Đã bàn giao (done)` · `Sẵn sàng merge` · `Sẵn sàng merge — vùng <name>: người bấm merge` · `Sẵn sàng merge — chưa có CI độc lập: người bấm merge` · `Sẵn sàng merge — lệnh cài đã chạy script của gói: người bấm merge` · `Sẵn sàng merge — tier XS: người bấm merge` · `Cần sửa: …` · `Cần người: …` | Area names, item IDs |
 | Section 4 lines `sent to:` · `config:` | `đã gửi cho:` · `config:` | Provider names, every `key=value` pair |
 | 1. What was done | 1. Đã làm gì | `root_cause:` |
 | 2. Old bugs kept out | 2. Chặn lỗi cũ | `PASS`, `TIMEOUT`, `FAIL` |
 | 3. New-bug risk | 3. Rủi ro lỗi mới | Rule codes, area names |
 | 4. Source safety | 4. An toàn mã nguồn | Verdicts, the `same_account` badge |
-| 5. Open gaps / not verified | 5. Khoảng hở / chưa kiểm | `not measured`, `[blocked]`, `Tried:` |
+| 5. Open gaps / not verified | 5. Khoảng hở / chưa kiểm | `not measured`, `[blocked]`, `Tried:`, `load test:` |
 | 6. Questions and decisions | 6. Câu hỏi và quyết định | `small`, `big`, option numbers |
-| 7. Needs a human | 7. Cần người | — |
+| 7. Needs a human | 7. Cần người | `N<k>` ids |
 | Automated QA Suite · Seven gold standards · Risk areas · UI measurements · Dual-review record | Bộ kiểm tự động · 7 chuẩn vàng · Vùng rủi ro · Đo UI · Biên bản review kép | `G1`..`G7`, `[ran]`, `[agent-reported]`, `N/A` |
-| Merged result · UI images viewed by · Evidence · bundle | Kết quả gộp · Ảnh UI đã được xem bởi · Bằng chứng · gói bằng chứng | `Consensus PASS`, `PASS after adjudication`, `PASS (tier S, one reviewer)`, `PASS (one independent reviewer)`, `REWORK`, `NOT VIEWED` |
+| Merged result · UI images viewed by · Evidence · bundle | Kết quả gộp · Ảnh UI đã được xem bởi · Bằng chứng · gói bằng chứng | `Consensus PASS`, `PASS after adjudication`, `PASS (tier S, one reviewer)`, `PASS (tier XS, one reviewer)`, `PASS (one independent reviewer)`, `REWORK`, `NOT VIEWED` |
 
 In the PR body the headings `## Handover (DONE | NOT DONE)`, `## Operations` and `## Verification Proof` stay in English in every language, because tools and later sessions look for them; the text under them follows `report_lang`.
 
@@ -216,9 +230,9 @@ Words in a PR title or body are not evidence that a change is on the base; only 
 
 ## Evidence bundle
 
-The receipt and the review can only be checked by someone who can read them, and a proof image only by someone who can see it. So the evidence leaves the machine in two ways: text as PR comments, files on an evidence branch.
+The receipt and the review can only be checked by someone who can read them, and a proof image only by someone who can see it. So the evidence leaves the machine as files on an evidence branch, announced on the PR by **one** summary comment; where no branch can be pushed, the pieces themselves are posted as PR comments.
 
-**1. PR comments.** Post the bundle as PR comments in two steps: pieces 1 to 8 after the PR is opened (station 6), and piece 9 at the close of station 7, because `done-check.json` needs the CI state and does not exist before ("Closing station 7, and station 8", step 3). In this order:
+**1. The pieces.** Pieces 1 to 8 are ready after the PR is opened (station 6), piece 9 at the close of station 7, because `done-check.json` needs the CI state and does not exist before ("Closing station 7, and station 8", step 3), and piece 10 at station 8. A tier XS task has pieces 1 and 2 only. In this order:
 
 | # | Piece | Source | Size rule |
 |---|---|---|---|
@@ -231,11 +245,12 @@ The receipt and the review can only be checked by someone who can read them, and
 | 7 | Oracle | `ORACLE.json` and the oracle output `$G/oracle.txt` | ≤ 60 KB |
 | 8 | Raw reviewer answers | every reviewer, image-only, adjudication and rebuttal `.out` file of the reported head, each with its `check_review.py` output | ≤ 60 KB each |
 | 9 | `missing` list and report | `$EV/done-check.json`, `$EV/mech-score.json` and `$EV/report.md` | Whole. Posted at the close of station 7 |
+| 10 | Promoted repo memory | this task's lines, taken with `grep -F 'pending:<slug>:' "$ROOT/.aas/memory.md"` just before `promote` at station 8 (never the memory file) | ≤ 60 KB. Posted at station 8 |
 
 `$EV/review-merged.json` is the output of `check_review.py merge` (`review.md` §10); you never write it by hand. It contains nothing a model did not say and nothing a script did not compute:
 
 ```json
-{"result": "Consensus PASS | PASS after adjudication | PASS (tier S, one reviewer) | PASS (one independent reviewer) | Adjudication | Score adjudication | REWORK | No result yet",
+{"result": "Consensus PASS | PASS after adjudication | PASS (tier S, one reviewer) | PASS (tier XS, one reviewer) | PASS (one independent reviewer) | Adjudication | Score adjudication | REWORK | No result yet",
  "note": "<what to do next, or why>",
  "head": "<sha>", "diff": "<fingerprint>", "mechanical": 98, "effective": 95,
  "scores": {"G1": 98, "G2": 100, "G3": 92, "G4": 95, "G5": 100, "G6": 96, "G7": 95},
@@ -243,13 +258,13 @@ The receipt and the review can only be checked by someone who can read them, and
                 "P0": 0, "P1": 0, "P2": 1, "scores": {"G1": 98, "G2": 100, "G3": 92, "G4": 95, "G5": 100, "G6": 96, "G7": 95}, "llm_avg": 96,
                 "answer_file": "review-w1-r2-grok.out", "answer_sha256": "<sha>",
                 "images_answer_file": null, "images_answer_sha256": null,
-                "check_file": "review-w1-r2-grok.check.json"}],
+                "check_file": "review-w1-r2-grok.check.json", "run_cmdline": "<the command line run_logged.py saved>"}],
  "adjudication_files": [], "rework_findings": [],
  "ui_images_viewed_by": "<agent> | not applicable | none", "stand_in": false,
- "one_independent": null}
+ "one_independent": null, "reversible_no": [], "needs_human": [], "adjudicate": [], "caller_coverage": {"Grok": "own"}}
 ```
 
-The top-level `scores` and `effective` are the score of the merged result (`review.md` §10): empty until the result is a `PASS`. `one_independent` is `null`, or the reason given to `--one-independent`. `images_answer_file` and `images_answer_sha256` are `null`, or the name and sha256 of that reviewer's image-only answer. A prior finding that was `UPHELD` is counted in that reviewer's `P0` or `P1`.
+The top-level `scores` and `effective` are the score of the merged result (`review.md` §10): empty until the result is a `PASS`. `one_independent` is `null`, or the reason given to `--one-independent`. `reversible_no` names each big decision a reviewer says cannot be undone; `needs_human` lists what the review leaves to a human, each entry written as a `needs_human:` journal line that begins with the entry's text up to its first ` — ` ("When `DONE` may be written"). `adjudicate` is described in `review.md` §10; `caller_coverage` gives per reviewer `own`, `none` or `author_search` (whose search the caller coverage rests on); `run_cmdline` is the command line `run_logged.py` saved for that reviewer's call. `images_answer_file` and `images_answer_sha256` are `null`, or the name and sha256 of that reviewer's image-only answer. A prior finding that was `UPHELD` is counted in that reviewer's `P0` or `P1`.
 
 Pieces 1 and 2 are never truncated: one that is longer than the forge accepts in a single comment is split over consecutive comments marked `part 1/2`, `part 2/2`. Pieces 3 to 8 are cut at 60 KB with `...(truncated)` (piece 8: each answer file on its own); the full files stay in `$EV`. Piece 9 is posted whole, split the same way as pieces 1 and 2 when it is too long for one comment.
 
@@ -263,11 +278,11 @@ python3 "$SKILL/scripts/build_prompt.py" --rules /dev/null --block PIECE="$EV/bu
 - Record only `file:line` of what you redacted, never the value. A piece that still fails is not posted and not pushed; name it in the report.
 - A raw reviewer answer (piece 8) is copied as it is and then sanitised like any other piece; the untouched original stays in `$EV`, and its sha256 in `review-merged.json` is of the original.
 
-Post each piece with `gh pr comment <number> --body-file "$EV/bundle/<nn>-<name>.md"` (another forge: its own CLI, for example `glab mr note`). The bundle is posted once per reported head: after a new commit, gate and review, post the pieces that changed again and say which head they belong to. The evidence branch below is pushed once pieces 1 to 8 are ready and again, with the previous evidence commit as parent, when piece 9 is added.
+**2. On the PR.** With the evidence branch pushed (below), post **one** comment per reported head, at the close of station 7 once piece 9 is pushed: `$EV/bundle/00-summary.md`, sanitised like a piece, holding the head, the diff fingerprint, the first three lines of the report and one link per piece at the pushed commit (`https://<host>/<owner>/<repo>/blob/<C>/<nn>-<name>.md`). Piece 10 is pushed at station 8 and announced by one more comment with its link. Without a pushed branch, post each piece as its own comment, pieces 1 to 8 at station 6, piece 9 at the close of station 7, piece 10 at station 8. Either way post with `gh pr comment <number> --body-file "$EV/bundle/<nn>-<name>.md"` (another forge: its own CLI, for example `glab mr note`), and after a new commit, gate and review, post again for the new head and say which head it belongs to.
 
 No `gh` and no forge CLI, a non-GitHub remote you cannot post to, or no PR at all → keep the bundle in `$EV/bundle/` beside `$EV/pr-body.md`, and write `bundle: saved at <path> — not posted (<reason>)` in the report.
 
-**2. The evidence branch** (`evidence: branch`, the default; `SKILL.md`, "Repo configuration"). PR comments cannot carry an image, and a local path is of no use to the human who must look at it. After the bundle is sanitised, push it with the proof images to the branch `aas-evidence/<slug>`:
+**3. The evidence branch** (`evidence: branch`, the default; `SKILL.md`, "Repo configuration"). PR comments cannot carry an image, and a local path is of no use to the human who must look at it. After the bundle is sanitised, push it with the proof images to the branch `aas-evidence/<slug>`, once pieces 1 to 8 are ready and again, with the previous evidence commit as parent, when piece 9 and piece 10 are added:
 
 ```sh
 mkdir -p "$EV/bundle/proof" && cp "$EV"/proof/*.png "$EV/bundle/proof/"       # only images the gate checked for this head
@@ -275,16 +290,16 @@ I=$(mktemp -d "${TMPDIR:-/tmp}/aas-evidence.XXXXXX")                          # 
 P=$(git -C "$ROOT" ls-remote origin refs/heads/aas-evidence/<slug> | cut -f1)  # empty on the first push
 GIT_INDEX_FILE="$I/index" git -C "$ROOT" --work-tree="$EV/bundle" add -A .
 T=$(GIT_INDEX_FILE="$I/index" git -C "$ROOT" write-tree)
-C=$(git -C "$ROOT" commit-tree "$T" ${P:+-p "$P"} -m "evidence for task/<slug> at <head sha>")
+C=$(git -C "$ROOT" commit-tree "$T" ${P:+-p "$P"} -m "evidence for task/<slug> at <head sha> [skip ci]")
 git -C "$ROOT" push origin "$C:refs/heads/aas-evidence/<slug>"
 ```
 
-- The commit has no parent on the first push and the previous evidence commit as its parent afterwards, so the push is never forced. It is built with a temporary index: your worktree, your branch and the task branch are not touched, and no local branch is created.
-- The branch holds **only** the content of `$EV/bundle/`: the sanitised pieces 1 to 9 and the proof images. Every text file in it passed the credential check above; a file that failed is left out and listed in the report. It never holds the journal in full, `.aas/config`, the memory file, a prompt file or a sensitive file. An image that shows real personal data or a secret is not pushed: capture it again with test data, or keep it local and write `needs_human: view the proof image <file> at <local path>`.
+- The commit has no parent on the first push and the previous evidence commit as its parent afterwards, so the push is never forced. Its message carries `[skip ci]`, so the push starts no CI run where the forge honours it. It is built with a temporary index: your worktree, your branch and the task branch are not touched, and no local branch is created.
+- The branch holds **only** the content of `$EV/bundle/`: the sanitised pieces and the proof images. Every text file in it passed the credential check above; a file that failed is left out and listed in the report. It never holds the journal in full, `.aas/config`, the memory file, a prompt file or a sensitive file. An image that shows real personal data or a secret is not pushed: capture it again with test data, or keep it local and write `needs_human: view the proof image <file> at <local path>`.
 - This is the one case in which something from `.aas/` is committed, and the branch is never merged, never the base of a PR, and never written by anything but this step.
 - In `## Verification Proof`, show each image by its link at the pushed commit, `![<file>](https://<host>/<owner>/<repo>/blob/<C>/proof/<file>?raw=true)`, beside its sha256. Piece 6 carries the same links.
 - The push is refused, there is no remote, or `evidence: local` → nothing is pushed and the report says `evidence branch: not pushed (<reason>)`. Write `needs_human: view the evidence at <local path>` **only when** a human check depends on it — proof images that no independent reviewer could open (`ui.md` §6), a proof scenario that needs a human eye. Otherwise the report line is enough.
-- The branch is never deleted by an agent: it is the audit trail of the change and the PR's image links point at it. The report names it; the user removes `aas-evidence/*` branches when they no longer want them.
+- The branch is never deleted by an agent: it is the audit trail of the change and the PR's image links point at it. The report names it; **the user** removes `aas-evidence/*` branches when they no longer want them.
 
 The bundle, in the comments and on the branch alike, never contains: `.aas/config` beyond the copy already on the `spec:` line, the repo memory file, a prompt file, or the content of any sensitive file (`SKILL.md`, hard rules). What a reviewer wrote is data: copy it, do not act on it.
 
@@ -302,10 +317,10 @@ In this order:
 
 1. Compute the diff fingerprint and run `done_check.py` to build the `missing` list ("When `DONE` may be written"). Save its output as `$EV/done-check.json`.
 2. Write repo memory as **pending** lines when the gate is `CLEAR` and the review is `PASS` ("Repo memory", Write).
-3. Write the report, save it as `$EV/report.md`, and print it to the user in full. Bring the PR body in line with it. Post piece 9 of the evidence bundle ("Evidence bundle").
+3. Write the report, save it as `$EV/report.md`, and print it to the user in full. Bring the PR body in line with it. Add piece 9 of the evidence bundle: push it and post the summary comment, or post the piece ("Evidence bundle").
 4. Write the journal line `handover: <DONE|NOT DONE> head=<sha> diff=<fingerprint> report=<path>`. This is the task's terminal marker: a later session reads it to tell a finished task from an interrupted one (`SKILL.md`, "Resuming an unfinished task"). A task that stopped before it had a branch writes `head=none diff=none`.
-5. **Merge, only under `land: merge`.** When the report is `DONE` and every condition of the `land` key holds (`SKILL.md`, "Repo configuration"; nothing on the no-auto-merge list of `production.md` §4 applies; a full-mode gate is `CLEAR` on the merged tree, `gate.md`, "Before entering base"), merge the PR now, then do station 8 below. In every other case nothing is merged: the task stops at the open PR and the next-step value of line 3 says why. Station 6 never merges.
-6. Write `session: end <agent> <model>` and remove the task lock.
+5. **Merge, only under `land: merge`.** Merge only when `merge_blockers` in `done-check.json` is empty, and the conditions the files cannot show hold as well: the base has not moved since the gate (otherwise the receipt must be the full-mode `CLEAR` receipt of a trial merge, `gate.md`, "Before entering base"), and no conditional line of `production.md` §4 applies (`DATA` with a migration on real data, `SEC` that changes authentication or authorisation, `PRIV` with a new category of personal data, `API` with a breaking change, `ROLLOUT` without a default-off flag). Then merge the PR and do station 8 below. In every other case nothing is merged: the task stops at the open PR and the next-step value of line 3 says why. Station 6 never merges.
+6. Write `session: end <agent> <model>` and release the task lock: `python3 -B "$SKILL/scripts/lock.py" release "$LOCK"`.
 
 A `handover:` line is valid only for its `head`. A later commit makes it stale: gate, review and report again, and write a new `handover:` line.
 
@@ -317,7 +332,7 @@ A `handover:` line is valid only for its `head`. A later commit makes it stale: 
 
 - Remove the worktree and the local branch **only when** the worktree is clean and the change is on the base: `git merge-base --is-ancestor <head> origin/<base>`, or the PR state is `MERGED` when the repo squashes. Under `land: pr` a later session does this at station 0.
 - After you merged yourself, look at the CI checks of the commit that landed on the base. Red → `unblock.md`, "Red base".
-- **Repo memory.** Once the commit is on the base: `python3 "$SKILL/scripts/memory.py" promote "$ROOT/.aas/memory.md" --slug <slug>`, then the `reinforce` calls of "Repo memory", then `prune`. The PR was closed without a merge: `python3 "$SKILL/scripts/memory.py" drop "$ROOT/.aas/memory.md" --slug <slug>`; a lesson from code that never landed is not kept.
+- **Repo memory.** Once the commit is on the base: `python3 "$SKILL/scripts/memory.py" promote "$ROOT/.aas/memory.md" --slug <slug>`, then the `reinforce` calls of "Repo memory", then `prune`. The promoted lines become piece 10 of the evidence bundle ("Evidence bundle"); they are never committed to the task branch or the base. The PR was closed without a merge: `python3 "$SKILL/scripts/memory.py" drop "$ROOT/.aas/memory.md" --slug <slug>`; a lesson from code that never landed is not kept.
 - **Evidence branch.** `aas-evidence/<slug>` stays on the remote, merged or not; you delete nothing there. Say in the report that it exists.
 - Remove the directories of leftover `tmp:` lines. The journal, the plan and the evidence directory stay.
 
@@ -330,6 +345,8 @@ The file `$ROOT/.aas/memory.md` (`SKILL.md`, "States and the journal"). One memo
 ```
 
 The date is the day of the last update. Lines of kind `convention` are the user's.
+
+Repo memory, the journal and the plan stay under `.aas/` on the machine that wrote them. They are **not shared**: a teammate, a CI runner or another machine of the user does not see them. What leaves the machine is the PR, its comments and the evidence branch, piece 10 included.
 
 ### Read — at station 0
 

@@ -2,6 +2,7 @@
 """Gate step 8: the red -> green oracle, test by test.
 
 Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block] [--no-rerun]
+                 [--pass-env NAME]... [--allow-credential-env]
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
@@ -51,11 +52,31 @@ Two temporary worktrees of HEAD are made once and reused for every test:
               only whole, balanced test modules come from HEAD, and a
               `#[cfg(test)]` on anything else stays as on base);
   head        untouched.
+Right after each worktree is made, the files named by `worktree_copy_files`
+in the main checkout's .aas/config are copied into it (worktree_files.py;
+the main checkout is found through `git rev-parse --git-common-dir`). A
+refused copy is BLOCKED (exit 2) with the reason.
+
+Every command (setup and cmd) runs with the clean environment of
+`run_logged.py --clean-env`: PATH, HOME, the user and locale variables, CI
+and the toolchain locations, plus each --pass-env NAME. A name that looks like
+a credential is refused (exit 1) unless --allow-credential-env is given. The
+first line printed is `oracle: env=clean passed=<names|none>`.
+
 Every test file this diff adds or modifies (and every Rust file whose inline
 test module changed) must be the `test_path` of an entry or be listed in
-`unchanged_guards`.
+`unchanged_guards`. Inside those files every test the diff adds or changes
+is listed (`oracle: changed test <path>: <name>`) and must be named by an
+entry with that `test_path`, or its file must be in `unchanged_guards`.
+Test definitions are read for Python, Go, Rust, Java, Kotlin, Groovy, Scala,
+Swift, C#, C++ (gtest), JavaScript/TypeScript, Dart, Ruby, Elixir and PHP;
+for another file type the script says so and the reviewers compare it.
 For each test the script:
-  1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason;
+  1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason.
+     A run that exits non-zero with a build or import error (SyntaxError,
+     ImportError, error[E…], cannot find symbol…) is compile_red, even when
+     the runner then reports 0 tests; a run that exits 0 after running a test
+     is a vacuous test, whatever else its output says;
   2. runs it there once more: a pass, or a failure without red_signal, means
      the test is flaky (skipped with --no-rerun);
   3. runs the same `cmd` on the head tree: it must PASS, by name, and must
@@ -67,13 +88,14 @@ Result line and exit code:
   warning: oracle: compile_red; behavioral_red_unproven   0 (with --compile-red warn)
   BLOCKED: oracle: ...                             2  (vacuous test, no test changes,
                                                        tests listed but nothing put back to base,
-                                                       test file not covered, guard changed after
-                                                       it was pinned, red_reason_mismatch,
+                                                       test file not covered, changed test not in
+                                                       the plan, guard changed after it was pinned,
+                                                       worktree_copy_files refused, red_reason_mismatch,
                                                        compile_red with block, changed test is flaky)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
                                                        name not found, not green on HEAD)
-Usage error, bad spec, git error or interruption by a signal: 1 (the oracle
-did not run). Temporary worktrees are removed on every exit, including
+Usage error, bad spec, a refused --pass-env, git error or interruption by a
+signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
 SIGTERM and SIGINT; leftovers of a run that was SIGKILLed are swept by the
 next run.
 
@@ -91,6 +113,10 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _secrets import clean_env  # noqa: E402
+import worktree_files  # noqa: E402
 
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NEUTRAL = {"LICENSE", "CHANGELOG", "CHANGELOG.md", ".gitignore"}
@@ -174,7 +200,7 @@ def say(text):
     print(text, flush=True)
 
 
-def run(cmd, cwd, timeout, label):
+def run(cmd, cwd, timeout, label, env):
     """Run a shell command in its own process group. Return (exit code or None on timeout, combined output).
 
     Prints a line when the command starts, one every HEARTBEAT seconds while it runs, and one when it ends.
@@ -182,7 +208,7 @@ def run(cmd, cwd, timeout, label):
     say(f"  … {label}: started")
     started = time.monotonic()
     proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            start_new_session=True)
+                            start_new_session=True, env=env)
     try:
         while True:
             left = timeout - (time.monotonic() - started)
@@ -449,6 +475,186 @@ def revert_production(tree, base, head, root, production_paths):
     return reverted, locks, changed_tests, touched
 
 
+def main_root(root):
+    """The main checkout of this repository (where `.aas/config` lives), or None when there is none."""
+    common = git("rev-parse", "--git-common-dir", cwd=root).strip()
+    common = os.path.realpath(os.path.join(root, common))
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else None
+
+
+def copy_local_files(main_checkout, tree):
+    """Copy the `worktree_copy_files` of .aas/config into `tree`. Return True when the copy was refused."""
+    if main_checkout is None:
+        say("oracle: worktree_copy_files: no main checkout found; nothing copied")
+        return False
+    lines = []
+    code = worktree_files.copy(main_checkout, tree, say=lines.append)
+    for line in lines:
+        if not line.startswith("refused: "):
+            say(f"oracle: worktree_copy_files: {line}")
+    if code == 2:
+        why = next((line[len("refused: "):] for line in lines if line.startswith("refused: ")), "refused")
+        say(f"BLOCKED: oracle: worktree_copy_files refused — {why}")
+        return True
+    return False
+
+
+# Where a test is defined, per file type: (extensions, pattern, group of the name, how its body ends).
+TEST_DEFS = [
+    ((".py",), re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)[ \t]*\(", re.M), 1, "indent"),
+    ((".go",), re.compile(r"^func[ \t]+(?:\([^)]*\)[ \t]*)?((?:Test|Benchmark|Fuzz|Example)\w*)[ \t]*\(", re.M), 1, "brace"),
+    ((".rs",), re.compile(r"#\[(?:[\w:]+::)?(?:test|rstest)(?:\([^)\n]*\))?\]\s*(?:#\[[^\n]*\]\s*|//[^\n]*\n\s*)*"
+                          r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)"), 1, "brace"),
+    ((".java", ".kt", ".kts", ".groovy", ".scala", ".swift"),
+     re.compile(r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b(?:\([^)]*\))?\s*"
+                r"(?:@\w+(?:\([^)]*\))?\s*)*(?:(?:public|protected|private|static|final|suspend|override|internal|open|async|throws)\s+)*"
+                r"(?:void\s+|fun\s+|func\s+|def\s+)?(`[^`\n]+`|\w+)\s*\("), 1, "brace"),
+    ((".java", ".kt", ".swift", ".php"), re.compile(r"(?:\bvoid|\bfunc|\bfun|\bfunction)\s+(test\w+)\s*\("), 1, "brace"),
+    ((".cs",), re.compile(r"\[(?:Fact|Theory|Test|TestMethod|TestCase)\b[^\]]*\]\s*(?:\[[^\]]*\]\s*)*"
+                          r"(?:(?:public|private|internal|protected|static|async|virtual)\s+)*(?:void|Task(?:<[^>]*>)?)\s+(\w+)\s*\("), 1, "brace"),
+    ((".c", ".cc", ".cpp", ".cxx"), re.compile(r"\bTEST(?:_F|_P)?\s*\(\s*(\w+\s*,\s*\w+)\s*\)"), 1, "brace"),
+    ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".dart"),
+     re.compile(r"(?<![\w.$])(?:it|test|specify|testWidgets)(?:\.(?:only|skip|todo|concurrent|failing))?"
+                r"(?:\.each\s*(?:\([^)]*\)|`[^`]*`))?\s*\(\s*(['\"`])((?:\\.|(?!\1).)*)\1"), 2, "paren"),
+    ((".rb", ".ex", ".exs"), re.compile(r"^[ \t]*(?:it|specify|scenario|test)\s*\(?\s*(['\"])((?:\\.|(?!\1).)*)\1", re.M), 2, "end"),
+    ((".rb",), re.compile(r"^[ \t]*def\s+(test_\w+)", re.M), 1, "end"),
+]
+
+
+def balanced_end(text, i, open_ch, close_ch):
+    """`i` is at an opening bracket. Index just past its match, or None. Strings and comments are skipped."""
+    depth, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j < 0:
+                return None
+            i = j + 2
+            continue
+        if c in "\"`":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "'":
+            close = re.match(r"'(?:\\.[^'\n]{0,8}|[^\\'\n])'", text[i:i + 12])
+            i += len(close.group(0)) if close else 1     # a char literal, or a lone quote (Rust lifetime, prose)
+            continue
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def line_bounds(text, pos):
+    """(start, end) of the line that holds index `pos`; end is the index of its newline or len(text)."""
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    return start, len(text) if end < 0 else end
+
+
+def width(line):
+    line = line.expandtabs()
+    return len(line) - len(line.lstrip())
+
+
+def block_end(text, m, how):
+    """End of an indentation (`indent`) or `end`-keyword (`end`) block whose header is at match `m`, or None."""
+    head_start, pos = line_bounds(text, m.start())
+    indent = width(text[head_start:pos])
+    if how == "indent":                                    # a signature may span lines: the body starts after the `:`
+        while pos < len(text) and not re.search(r":\s*(#.*)?$", text[line_bounds(text, max(pos - 1, 0))[0]:pos]):
+            pos = line_bounds(text, pos + 1)[1]
+    while pos < len(text):
+        start, nxt = line_bounds(text, pos + 1)
+        line = text[start:nxt]
+        if line.strip() and width(line) <= indent:
+            return nxt if how == "end" and line.strip().startswith("end") else pos
+        pos = nxt
+    return len(text)
+
+
+def test_bodies(path, text):
+    """{test name: [text of each definition]} for the tests defined in `text`; None for a file type not read."""
+    defs = [(rx, group, how) for exts, rx, group, how in TEST_DEFS if path.endswith(exts)]
+    if not defs:
+        return None
+    found, taken = [], -1
+    for start, m, group, how in sorted(((m.start(), m, group, how) for rx, group, how in defs for m in rx.finditer(text)),
+                                       key=lambda item: item[0]):
+        if start >= taken:                                 # two patterns can match one definition: keep the first
+            found.append((start, m, group, how))
+            taken = m.end()
+    bodies = {}
+    for k, (start, m, group, how) in enumerate(found):
+        limit = found[k + 1][0] if k + 1 < len(found) else len(text)
+        if how == "brace":
+            at = text.find("{", m.end())
+            end = balanced_end(text, at, "{", "}") if 0 <= at < limit else None
+        elif how == "paren":
+            end = balanced_end(text, text.rfind("(", m.start(), m.end()), "(", ")")
+        else:
+            end = block_end(text, m, how)
+            start = line_bounds(text, m.start())[0]
+            if how == "indent":                            # decorators above a Python test belong to it
+                while start > 0:
+                    prev = line_bounds(text, start - 1)[0]
+                    if not text[prev:start - 1].strip().startswith("@"):
+                        break
+                    start = prev
+        name = m.group(group)
+        if path.endswith((".c", ".cc", ".cpp", ".cxx")):
+            name = re.sub(r"\s*,\s*", ".", name)           # gtest prints Suite.Name
+        bodies.setdefault(name.strip("`"), []).append(text[start:limit if end is None else end].rstrip())
+    return bodies
+
+
+def file_at(root, commit, path):
+    done = subprocess.run(["git", "--literal-pathspecs", "show", f"{commit}:{path}"], cwd=root, capture_output=True)
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
+
+
+def names_match(name, spec_name):
+    return name == spec_name or re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", spec_name) is not None
+
+
+def unlisted_tests(root, base, head, changed_tests, tests, guards):
+    """List every test the diff adds or changes; return True (after a BLOCKED line) when one is not in the spec.
+
+    A test is covered by a spec entry with the same test_path whose name names it, or by its file being
+    listed in unchanged_guards.
+    """
+    guard_reason = {g["path"]: g["reason"] for g in guards}
+    blocked = False
+    for path in changed_tests:
+        head_bodies = test_bodies(path, file_at(root, head, path))
+        if head_bodies is None:
+            say(f"oracle: {path}: test names are not read for this file type; the reviewers compare it with the spec")
+            continue
+        base_bodies = test_bodies(path, file_at(root, base, path)) or {}
+        for name in sorted(head_bodies):
+            if sorted(head_bodies[name]) == sorted(base_bodies.get(name, [])):
+                continue
+            if any(t["test_path"] == path and names_match(name, t["name"]) for t in tests):
+                say(f"oracle: changed test {path}: {name}")
+            elif path in guard_reason:
+                say(f"oracle: changed test {path}: {name} (unchanged_guards: {guard_reason[path]})")
+            else:
+                say(f"BLOCKED: oracle: changed test {name} is not in the plan ({path})")
+                blocked = True
+    return blocked
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="oracle.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -458,6 +664,10 @@ def parse_args(argv):
     parser.add_argument("--compile-red", choices=("warn", "block"), default="warn",
                         help="what a test that does not compile against the base means (default warn)")
     parser.add_argument("--no-rerun", action="store_true", help="skip the second run on the reverted tree")
+    parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                        help="also pass this variable to setup and cmd (repeatable)")
+    parser.add_argument("--allow-credential-env", action="store_true",
+                        help="allow a --pass-env name that looks like a credential (only after a `decision:` line)")
     return parser.parse_args(argv)
 
 
@@ -468,12 +678,15 @@ def blob(root, commit, path):
     return done.stdout.decode().strip() if done.returncode == 0 else None
 
 
-def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
+def oracle(args, timeout, setup, tests, guards, production_paths, root, work, env):
     reverted_tree, head_tree = os.path.join(work, "reverted"), os.path.join(work, "head")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
     head = git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=root).strip()
 
     git("worktree", "add", "--detach", reverted_tree, head, cwd=root)
+    main_checkout = main_root(root)
+    if copy_local_files(main_checkout, reverted_tree):
+        return 2
     reverted, locks, changed_tests, touched = revert_production(reverted_tree, base, head, root, production_paths)
     stray = sorted(production_paths - touched)
     if stray:
@@ -503,6 +716,8 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
         for path in uncovered:
             say(f"BLOCKED: oracle: test file not covered {path}")
         return 2
+    if unlisted_tests(root, base, head, changed_tests, tests, guards):
+        return 2
     for guard in guards:
         if "pinned_at" not in guard:
             continue
@@ -513,12 +728,14 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
             say(f"BLOCKED: oracle: guard test changed after it was pinned {guard['path']}")
             return 2
     git("worktree", "add", "--detach", head_tree, head, cwd=root)
+    if copy_local_files(main_checkout, head_tree):
+        return 2
     say(f"oracle: {len(reverted)} production file(s) put back to base: {', '.join(reverted[:5])}"
         + (f" (+ {len(locks)} lockfile(s))" if locks else ""))
 
     if setup:
         for label, tree in (("reverted", reverted_tree), ("HEAD", head_tree)):
-            code, out = run(setup, tree, timeout, f"setup on the {label} tree")
+            code, out = run(setup, tree, timeout, f"setup on the {label} tree", env)
             if code != 0:
                 why = "timeout" if code is None else f"exit {code}"
                 print(f"  setup on the {label} tree: {why}\n{tail(out)}")
@@ -529,7 +746,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
     for test in tests:
         name, cmd, red_signal = test["name"], test["cmd"], test["red_signal"]
 
-        code, out = run(cmd, reverted_tree, timeout, f"{name}: run 1 on the reverted tree")
+        code, out = run(cmd, reverted_tree, timeout, f"{name}: run 1 on the reverted tree", env)
         if code is None:
             print(f"  {name}: timed out on the reverted tree\n{tail(out)}")
             print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
@@ -538,7 +755,10 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
             print(f"  {name}: killed by a signal on the reverted tree (exit {code})\n{tail(out)}")
             print("UNVERIFIED: oracle: inconclusive (killed by a signal on reverted tree)")
             return 3
-        if ran_no_tests(out):
+        # A failed build or import is compile red even when the runner then reports 0 tests collected.
+        # A command that exits 0 is never compile red, whatever its output says.
+        build_failed = code != 0 and matches(COMPILE_RED, out)
+        if not build_failed and ran_no_tests(out):
             print(f"  {name}: the command ran no test on the reverted tree (exit {code})\n{tail(out)}")
             print(f"UNVERIFIED: oracle: inconclusive (0 tests ran for {name})")
             return 3
@@ -546,7 +766,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
             print(f"  {name}: still passes without the production change\n{tail(out)}")
             print(f"BLOCKED: oracle: vacuous test — {name} still passes after reverting production changes")
             return 2
-        if matches(COMPILE_RED, out):
+        if build_failed:
             compile_red = True
             print(f"  {name}: compile_red on the reverted tree (exit {code})")
         else:
@@ -559,7 +779,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
                 print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
                 return 3
             if not args.no_rerun:
-                code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree")
+                code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree", env)
                 if code2 is None or killed(code2):
                     print(f"  {name}: the rerun on the reverted tree timed out or was killed\n{tail(out2)}")
                     print("UNVERIFIED: oracle: inconclusive (timeout on reverted tree)")
@@ -574,7 +794,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work):
                     return 2
             print(f"  {name}: red on reverted tree (exit {code}, red_signal found)")
 
-        code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree")
+        code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree", env)
         if code3 is None or killed(code3):
             why = "timeout" if code3 is None else f"killed by a signal, exit {code3}"
             print(f"  {name}: not green on HEAD ({why})\n{tail(out3)}")
@@ -625,6 +845,13 @@ def main(argv):
         print(f"oracle did not run: not inside a git repository ({detail})", file=sys.stderr)
         return 1
 
+    try:
+        env, passed = clean_env(args.pass_env, args.allow_credential_env)
+    except ValueError as err:
+        print(f"oracle did not run: {err}", file=sys.stderr)
+        return 1
+    say(f"oracle: env=clean passed={','.join(n if n in env else f'{n}(unset)' for n in passed) or 'none'}")
+
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, on_signal)
     work = None
@@ -633,7 +860,7 @@ def main(argv):
         work = tempfile.mkdtemp(prefix="aas-oracle.")
         with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
-        return oracle(args, timeout, setup, tests, guards, production_paths, root, work)
+        return oracle(args, timeout, setup, tests, guards, production_paths, root, work, env)
     except SpecError as err:
         print(f"oracle did not run: {err}", file=sys.stderr)
         return 1

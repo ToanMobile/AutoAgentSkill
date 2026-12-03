@@ -4,8 +4,9 @@
 Line format (one memory per line):
     - [<kind>:<key> | scope=<glob> | conf=<0-100> | <YYYY-MM-DD>] <text>
 
-  memory.py select <memory.md> --scope PATH [--scope PATH]... [--spec FILE] [--today YYYY-MM-DD]
-      Print the 6 best lines for a task with those scope paths.
+  memory.py select <memory.md> --scope PATH [PATH...] [--scope PATH...]... [--spec FILE] [--today YYYY-MM-DD]
+      Print the 6 best lines for a task with those scope paths (`--scope a b`
+      and `--scope a --scope b` are the same).
       Weight: exact or prefix match 3, glob match 2, `**` 1.
       Score = conf * weight + 5 * (spec keywords of 4+ letters found in the line, at most 4).
       Lines with effective conf < 40 or older than 90 days are ignored.
@@ -17,7 +18,8 @@ Line format (one memory per line):
       Append one line stamped with today's date. A line with the same key is
       replaced (conf is not added up). Refused (exit 2): kind `convention`
       (only the user writes those), text over 512 bytes or with a line break,
-      text that looks like a credential.
+      text that holds a credential (the list of _secrets.py, the same as the
+      gate's SEC-001 and build_prompt.py's).
       With --pending SLUG the line is stored as `pending:SLUG:KIND:KEY`: it
       belongs to a task whose change is not on the base yet, and `select`
       never returns it.
@@ -50,15 +52,10 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _secrets import has_credential  # noqa: E402
+
 LINE = re.compile(r"^- \[(?P<key>[^|\]]+?)\s*\|\s*scope=(?P<scope>[^|\]]+?)\s*\|\s*conf=(?P<conf>\d+)\s*\|\s*(?P<date>\d{4}-\d{2}-\d{2})\]\s*(?P<text>.*)$")
-
-CREDENTIAL = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
-    r"|\bsk-(?:ant-|proj-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}|\bglpat-[A-Za-z0-9_-]{16,}|\bxox[a-z]-[A-Za-z0-9-]{10,}"
-    r"|\bAIza[0-9A-Za-z_-]{30,}|\b[sr]k_live_[0-9A-Za-z]{16,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-    r"|[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
-)
-
 
 def is_convention(item):
     return item["key"].strip().split(":", 1)[0] == "convention"
@@ -170,7 +167,7 @@ def cmd_add(args):
         problem = "the text must be one non-empty line"
     elif len(args.text.encode("utf-8")) > 512:
         problem = "the text is over 512 bytes"
-    elif CREDENTIAL.search(args.text):
+    elif has_credential(args.text):
         problem = "the text looks like it holds a credential"
     if problem:
         print(f"memory: refused — {problem}", file=sys.stderr)
@@ -263,7 +260,8 @@ def main(argv):
         return p
 
     p = common("select", cmd_select)
-    p.add_argument("--scope", action="append", required=True, help="a scope path of the task; repeat for several")
+    p.add_argument("--scope", nargs="+", action="extend", required=True, metavar="PATH",
+                   help="the scope paths of the task: `--scope a b` or `--scope a --scope b`")
     p.add_argument("--spec", help="a file holding the request and the spec, for keyword matching")
     p = common("add", cmd_add)
     p.add_argument("--key", required=True)

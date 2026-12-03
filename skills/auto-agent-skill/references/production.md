@@ -37,19 +37,20 @@ Evidence is `[ran]` only when it comes from a command run through `run_logged.py
 
 | Area | The run that is required | When |
 |---|---|---|
-| `DATA` | The migration test: up, down, up again on data with edge rows; for a stored format, a test that reads data written by the old code | The diff holds a migration, DDL or a stored-format change |
+| `DATA` | The migration test: up, down, up again on data with edge rows, and the lock each statement takes, named from its SQL or the planner's output; for a stored format, a test that reads data written by the old code | The diff holds a migration, DDL or a stored-format change |
 | `API` | The contract test: old-style requests and responses, or an old-shape payload fed to the new consumer | The diff changes a contract that has callers |
-| `PERF` | The before-and-after measurement: the repo's benchmark, or a test that counts queries, allocations or time on a large data set | The diff touches a hot path, a query or a cache |
+| `PERF` | The before-and-after measurement, by the procedure under PERF below | The diff touches a hot path, a query or a cache |
 | `RELY` | A fault-injection test: the dependency errors or times out | The diff adds or changes an outbound call, a retry, a job or a consumer |
 | `OBS` | A test or captured output showing the new logs and metrics, with sensitive fields masked | The diff adds a path that logs, or changes logs or metrics |
 | `SEC` | The tests for the refused cases | Always |
 | `MONEY` | The repeated-call, concurrent-request and rounding tests | Always |
 | `DEP` | The stack's audit tool | Always |
 | `INFRA` | The read-only planner or renderer | Always |
-| `PRIV`, `ROLLOUT` | No run of their own: the evidence is in the diff and in the plan's `risk_areas` entry, which reviewers receive in the `PLAN` block (they never see the PR body or the report); a reviewer cites the diff | — |
+| `PRIV` | A test that each new personal-data field is covered by the account-deletion path and the data-export path | The diff adds a field that holds personal data |
+| `ROLLOUT` | The tests run with the flag off (the old behaviour, unchanged) and with it on | The change ships behind a flag. Without a flag mechanism there is no run: the rollback steps in the plan's `risk_areas` entry, which reviewers receive in the `PLAN` block, are the evidence, cited as `plan:risk_areas` |
 | `UI` | The captures and measurements of `ui.md`, checked by `gate.md` step 6 | — |
 
-A test that is already in `red_green_tests` counts: run it once more with `--out "$EV/prod-<AREA>-<n>.log"`.
+A test that is already in `red_green_tests` counts: run it once more. Every evidence run is written `python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 --idle 1200 --clean-env --touch "$LOCK" -- <command> > "$EV/prod-<AREA>-<n>.log" 2>&1`: the receipt reads run_logged's own `exit=` and `env=` lines inside the log, and a log without them is `UNVERIFIED`.
 
 The gate enforces this at step 10 (`gate.md`), and prose in the report never stands in for a missing file:
 
@@ -62,13 +63,13 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 - **Expand → migrate → contract.** A schema change goes through three separately deployable steps: add the new shape (backward compatible), move code and data over, and only then remove the old shape. Each step deploys on its own and rolls back on its own. The removal step (dropping a column, dropping a table, a type change that loses data) is **its own task** and never ships with the code change.
 - **Old code and new code run on the same schema** at every moment: rolling deploys and old app versions always overlap with the new version for a while.
-- **No long locks on large tables.** Add columns as nullable or with a default that does not rewrite the table; build indexes in the non-blocking way; backfill in batches, rate-limited, resumable from where it stopped. Never wrap a full-table rewrite in one transaction.
+- **No long locks on large tables.** Add columns as nullable or with a default that does not rewrite the table; build indexes in the non-blocking way; backfill in batches, rate-limited, resumable from where it stopped. Never wrap a full-table rewrite in one transaction. Name the lock each statement takes from what will really run — the migration's SQL, the SQL an ORM generates for it (`sqlmigrate`, `migrate --dry-run`, `--sql`), or the planner's output — never from memory of how the database behaves.
 - **Migrations have a way back** and a test: run up, run down, run up again, on data that includes edge rows (null, empty, duplicate, very long).
 - **Stored formats are versioned.** A new reader reads old data; data written by new code does not break old code that meets it.
 - **Replicas lag.** A read that must see a write just made (read-your-own-write after a create or a payment, a uniqueness check, a permission just granted) goes to the primary or waits for the replica to catch up; it never assumes a replica is current. A migration or backfill is paced so that replica lag stays inside the limit the repo or its runbook states; when none is stated, say so in "Open gaps".
 - **Tables that only grow need an end.** A new append-only table or stream (events, audit rows, logs, outbox, history) states its retention: a TTL, a partition-drop schedule or an archival job, and the index or partition key that makes deletion cheap. "Kept forever" is allowed only as a stated decision with the expected growth per day. Deleting or shortening retention of existing data is its own task.
 - Run migrations only against a local or throwaway database (§5). Running one on a shared or production database is human work.
-- Evidence: the command and result of the migration test; the answer to "if the code is rolled back to the previous version, is the newly written data still readable".
+- Evidence: the command and result of the migration test, with the lock of each statement; the answer to "if the code is rolled back to the previous version, is the newly written data still readable".
 
 ### API — the contract with callers
 
@@ -86,7 +87,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - Never load a whole data set into memory: stream or paginate. No blocking I/O on the main thread or the UI thread.
 - A cache has a lifetime, a way to refresh when the data changes, and protection against many requests recomputing the same key when it expires.
 - Clients: no endless re-rendering; virtualise long lists; images have predeclared sizes; track bundle size. Unity: no heap allocation in `Update`/`FixedUpdate`/`LateUpdate` (use the `NonAlloc` APIs with preallocated buffers, cache `WaitForSeconds`, use `StringBuilder` for the HUD, indexed `for` loops, no LINQ and no capturing lambdas; cache `Camera.main` and `GetComponent`; pool objects that spawn often).
-- Evidence: **measure before and after** with the repo's existing benchmark; if there is none, a test that counts queries, allocations or time on a large data set. Put the numbers in the report. More than 10% slower on a hot path, when the spec does not accept it, is a P1 finding.
+- Evidence: **measure before and after by one procedure.** Build the base in a temporary worktree (`tmp:` line); after one warm-up, run base and head alternately at least five times each; report the median and the spread (lowest to highest) of each, and the data size: the repo's benchmark data, or at least 100 000 rows or items when there is none. Prefer deterministic counters — queries, allocations, rows read — to wall time; evidence that is wall time only is marked `indicative`. Save it as `prod-PERF-<n>.log` and put the numbers in the report. A median more than 10% slower on a hot path, when the spec does not accept it, is a P1 finding. A measurement on this machine is not a load test: section 5 of the report names the production-like load test still to run as `load test: <what> — <where>` (§5), and `done_check.py` looks for that line in `$EV/pr-body.md`.
 
 ### RELY — reliability
 
@@ -124,7 +125,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - New data that belongs to a user must be **covered by the account-deletion path and the data-export path**.
 - Encrypt in transit and at rest. A new third-party SDK: state what data it receives.
 - A **new** category of personal data (location, contacts, biometrics, health, financial, children) needs a human legal review: write `needs_human: legal review for collecting <data category>`.
-- Evidence: the list of personal-data fields the diff adds or touches, and where they go.
+- Evidence: the list of personal-data fields the diff adds or touches, and where they go; for each new field, the deletion-and-export test of §2.
 
 ### MONEY — money and quotas
 
@@ -140,7 +141,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - Never fold a migration, a code change and a flag flip into one step that cannot be rolled back.
 - A released mobile build cannot be recalled: the risky part must be switchable from the server, and the server must tolerate the old app.
 - Turning a flag on in a shared or production environment is human work (§5). You ship the flag off.
-- Evidence: the flag name and its default value in the diff; or the rollback steps written in the plan's `risk_areas` entry (the PR body repeats them under `## Operations`).
+- Evidence: the flag name and its default value in the diff, and the runs with the flag off and on (§2); without a flag mechanism, the rollback steps written in the plan's `risk_areas` entry (the PR body repeats them under `## Operations`).
 
 ### DEP — dependencies
 
@@ -148,7 +149,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - A new dependency must be: still maintained, licensed compatibly with the repo, version-pinned and present in the lockfile, and free of known critical or high vulnerabilities in the pinned version.
 - Run the stack's audit tool (`cargo audit`, `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`…) and record the exit code; save the output as `$EV/prod-DEP-<n>.log`. An advisory of critical or high severity against the version you add means that version is not added: pick a fixed version or another approach.
 - **No audit tool on this machine is not a note, it is missing evidence.** Do not install a tool globally to get it. Save the failed attempt as `$EV/prod-DEP-unavailable.log` and write `needs_human: run a dependency audit for <manifest>`. This is not a failure to climb the ladder with: the gate computes a provisional result without the audit, and if the rest is `CLEAR` the review runs and the PR is opened; the report is `NOT DONE` and the change is never auto-merged (`gate.md` step 10; `unblock.md`, "Gate results that are not ladder cases"). Finish every other part of the task.
-- Installing never runs a package's lifecycle scripts (`SKILL.md`, station 2). A dependency that cannot be tested without them is a big decision, and a task that ran them is never auto-merged (§4).
+- Installing never runs a package's lifecycle scripts (`SKILL.md`, station 2). A dependency that cannot be tested without them is installed by a human (`needs_human:`), and that task is never auto-merged (`done_check.py` lists it in `merge_blockers`).
 - Lockfiles are produced by the package manager, never edited by hand (`handover.md`, Commits).
 - Clients: state the increase in package size.
 - A manifest is a hard-tier locked file, so this change needs a consensus `PASS` from two independent reviewers (`gate.md` step 4).
@@ -165,21 +166,24 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 ## 3. Questions for reviewers
 
-Ask the questions of the areas listed in `risk_areas`. These are **blocking items**: `yes` is a failure and must cite `file:line` in the diff (or `<file>:1` for an omission). A `no` also carries a citation, the line that shows the rule is met, and you check it the way `review.md` requires for every checklist answer. For an area with a required run (§2) a `no` cites a line of the `AREA_EVIDENCE` block or of the diff; a reviewer who sees `prod-<AREA>-unavailable.log`, or no evidence at all for a required run, cannot answer `no` on the part that run would have shown.
+Ask the questions of the areas on the receipt's `risk areas:` line: each ID belongs to the area its second word names (`PROD-DATA-LOSS` to `DATA`). `PROD-UNDECLARED` and `PROD-SECRET-EXPOSED` are asked on every task. These are **blocking items**: `yes` is a failure and must cite `file:line` in the diff (or `<file>:1` for an omission). A `no` also carries a citation, the line that shows the rule is met, and you check it the way `review.md` requires for every checklist answer. When a `prod-<AREA>-<n>.log` of the area is on the receipt, a `no` must cite a line of it, `evidence:prod-<AREA>-<n>.log:<line>`; `PROD-ROLLOUT` and `PROD-PRIV` may also cite `plan:risk_areas` (`review.md` §7); a reviewer who sees `prod-<AREA>-unavailable.log`, or no evidence at all for a required run, cannot answer `no` on the part that run would have shown.
 
 | ID | Question | Severity |
 |---|---|---|
-| `PROD-DATA` | Does the diff contain a schema or data step that cannot be rolled back, breaks code that is running, holds a long lock on a large table, ships the removal step together with the code change, reads from a replica what it must read from the primary, or adds a table that only grows with no stated retention? | P0 when data can be lost, otherwise P1 |
+| `PROD-DATA` | Does the diff contain a schema or data step that cannot be rolled back, breaks code that is running, holds a long lock on a large table, ships the removal step together with the code change, reads from a replica what it must read from the primary, or adds a table that only grows with no stated retention? | P1 |
+| `PROD-DATA-LOSS` | Can the diff lose or corrupt stored data: a destructive or lossy schema or data step, a type change that truncates, a backfill that overwrites with no way back, a stored format that old or new code misreads? | P0 |
 | `PROD-API` | Does the diff break the contract with an existing client, caller or consumer, including the payload of an event, queue message or job that old code or in-flight work still uses; is there an uncapped list, a write endpoint without idempotency, or a new public endpoint with no rate limit (cite the route and the limiter, or `<file>:1` for its absence)? | P1 |
 | `PROD-PERF` | Does the diff add an N+1, an `O(N²)` over user data, a query without an index, an unbounded load, blocking I/O on the main thread, or lack before-and-after numbers on a hot path? | P1 |
 | `PROD-RELY` | Does the diff have an outbound call without a timeout, a retry on a non-idempotent operation, a resource left open on an error path, a swallowed error, a job that old and new workers cannot both process during a deploy, or a server, worker or consumer that drops in-flight work on `SIGTERM`? | P1 |
-| `PROD-OBS` | Does the new path lack the logs, measurements or error codes needed to know it is failing in production; does a metric carry an unbounded label; do logs expose secrets or personal data? | P1; exposed secrets are P0 |
+| `PROD-OBS` | Does the new path lack the logs, measurements or error codes needed to know it is failing in production; does a metric carry an unbounded label? | P1 |
+| `PROD-SECRET-EXPOSED` | Does the diff put a secret or personal data where others can read it: a log, metric, trace, error, response, image, manifest, state file or build argument? | P0 |
 | `PROD-SEC` | Does the diff lack an authentication or per-object authorisation check, trust external input, concatenate strings into a query or a shell, or open a path to read arbitrary files? | P0 |
 | `PROD-PRIV` | Does the diff collect, log or send personal data it does not need, or leave the deletion and export paths uncovered? | P1 |
 | `PROD-MONEY` | Does the diff have a money operation that is not idempotent, use floating point for money, trust a price or receipt from the client, or lack an audit trail? | P0 |
 | `PROD-ROLLOUT` | Does the change require every client or every server to update at once, or lack both an off switch and rollback steps — including a risky internal change on a hot path (query, cache, retry, queue, rate limiting, routing) shipped with no switch? | P1 |
 | `PROD-DEP` | Does a new dependency lack a pinned version, have an incompatible licence, appear unmaintained, have a known critical or high vulnerability, or come with no audit output at all? | P1 |
-| `PROD-INFRA` | Does the diff put a secret in an image, manifest, state or build argument; grant wildcard or public access that the task does not need; add a workload without resource limits or health checks; destroy or replace a stateful resource; or come with no plan or diff output? | P0 for an exposed secret or a destroyed stateful resource, otherwise P1 |
+| `PROD-INFRA` | Does the diff grant wildcard or public access that the task does not need; add a workload without resource limits or health checks; or come with no plan or diff output? | P1 |
+| `PROD-INFRA-DESTROY` | Does the diff destroy or replace a stateful resource (database, volume, bucket, queue)? | P0 |
 | `PROD-UNDECLARED` | Does the diff touch an area in §1 that `risk_areas` does not declare, or, under `prod: always`, answer an area `N/A` when the diff does touch it? | P1 |
 
 `PROD-UNDECLARED` cannot be rebutted in adjudication (`review.md` §10).
@@ -200,13 +204,13 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 
 **Does the base deploy continuously?** Read the base's pipeline definitions (`git show origin/<base>:<file>` for `.github/workflows/*`, `.gitlab-ci.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `azure-pipelines.yml` and the like). A job that runs on push or merge to `<base>` and deploys, releases or publishes to an environment users reach means yes. Record the answer and the file that shows it in the `spec:` line. When the files do not let you decide, the answer is yes.
 
-Tasks on this list are also promoted to tier L in the plan (`plan.md` §3), except the last line, which is only known after the plan.
+`SEC`, `PRIV`, `MONEY` and `INFRA` are also promoted to tier L whenever active, and `DATA`, `API` and `ROLLOUT` when the plan marks the case above as promoted (`plan.md` §3); a base that deploys continuously and an irreversible big decision do not change the tier.
 
 **Auto-merge needs independent CI.** Apart from the list, `land: merge` merges only when at least one CI check that runs the test suite finished green on the PR head, shown by a `CI: <job> runs <command> (<workflow file on base>:<line>)` line (`SKILL.md`, station 6). A gate you ran on your own machine is your own word; reviewers do not run tests. With no checks, checks that cannot be read, or no check that can be shown to run the tests (`CI: none`), the task stops at the PR and the third line of the report reads `Ready to merge — no independent CI: a human clicks merge`. This too is a normal ending, not `NOT DONE`.
 
 **Other stops at the PR**, each defined where it arises and none of them ever auto-merged:
 
-- a task whose install had to run package lifecycle scripts (`SKILL.md`, station 2): `Ready to merge — install ran package scripts: a human clicks merge`;
+- tier XS (`SKILL.md`, "The stations"): `Ready to merge — tier XS: a human clicks merge`;
 - evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication or with a stand-in seated, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
 - a `UI` change whose required images no independent reviewer could view (`ui.md` §6): `NOT DONE` with `needs_human: view the proof images <files> — no independent reviewer could open them`;
 - a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`.
