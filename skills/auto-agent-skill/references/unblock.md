@@ -15,24 +15,27 @@ Check in order and take the **first** row that matches.
 | 3 | Your own CLI reports that it is about to hit, or has hit, its usage limit | `quota` |
 | 4 | Your own CLI or the machine is broken: login, network, HTTP 5xx/529, `overloaded_error`, `no space left on device`, `too many open files`, `cannot allocate memory`, `index.lock': File exists` | `infra` |
 | 5 | Files conflict during a rebase or merge | `merge_conflict` (list at most 10 files) |
-| 6 | The gate failed only at the test command and a rerun is green, with no Critical, lock, store, proof, lint or build failure — **and** the failing test is not one this task added or changed | `flaky_test` |
+| 6 | The gate is `BLOCKED` only at the test command, by a test this task did not add or change that passed when the command ran again (`… failed, then passed on retry — <tests> not in timing_sensitive_tests`), with no Critical, lock, store, proof, lint or build failure | `flaky_test` |
 | 7 | The gate returned `UNVERIFIED: tree changed during gate` | `gate_failed` — clean the working tree and gate again **once**; if it repeats, continue like any `gate_failed` |
 | 8 | The gate returned `UNVERIFIED: no test command…` | A direct exit (list below): `needs_human: the repo needs a test command`, state `blocked`, reason `needs_human` |
-| 9 | The gate is `BLOCKED`, or `UNVERIFIED` for another reason (oracle inconclusive…), and the case is neither a direct exit (the list below: a disputed `SEC-001` or `SEC-002` hit, proof that needs a device this machine lacks, …) nor one of the three under "Gate results that are not ladder cases" below | `gate_failed` (copy the gate's reason, ≤ 200 characters) |
-| 10 | The rework loop of `review.md` §11 is exhausted or stopped early | `audit_rejected` |
-| 11 | The work run timed out | `stuck: agent run timed out` |
-| 12 | The diff is too large to review, by exactly the limits of `review.md` §3: the whole diff over 400 KB; or, leaving out dependency lock files, over 200 KB or over 3,000 changed lines (added plus removed) | `stuck: diff_too_large` |
-| 13 | The work run ended cleanly without changing anything | `stuck: no_change` |
-| 14 | `budget.py … --gate-dir` exits 3: the same failure digest 3 times in a row | `stuck: same failure 3 times in a row` |
-| 15 | Anything else | `stuck: unclassified failure` |
+| 9 | A gate command exited 124 at `gate_total_minutes` (`BLOCKED: command <role> (<dir>) timed out after <n> min`), it is the full test suite, neither the command nor any test file it runs was added or changed by this task, and no earlier gate of this task ran the same command within the limit | `timeout` |
+| 10 | The gate is `BLOCKED`, or `UNVERIFIED` for another reason (oracle inconclusive…), and the case is neither a direct exit (the list below: a disputed `SEC-001` or `SEC-002` hit, proof that needs a device this machine lacks, …) nor one of the three under "Gate results that are not ladder cases" below | `gate_failed` (copy the gate's reason, ≤ 200 characters) |
+| 11 | The rework loop of `review.md` §11 is exhausted or stopped early | `audit_rejected` |
+| 12 | The work run timed out | `stuck: agent run timed out` |
+| 13 | The diff is too large to review, by exactly the limits of `review.md` §3: the whole diff over 400 KB; or, leaving out dependency lock files, over 200 KB or over 3,000 changed lines (added plus removed) | `stuck: diff_too_large` |
+| 14 | The work run ended cleanly without changing anything | `stuck: no_change` |
+| 15 | `budget.py … --gate-dir` exits 3: the same failure digest 3 times in a row | `stuck: same failure 3 times in a row` |
+| 16 | Anything else | `stuck: unclassified failure` |
 
-**A failure from timing under machine load** is a flaky test, never a reason to rework code: a gate retry of the command overrides it only for tests the user's `timing_sensitive_tests` names (`SKILL.md`, configuration); otherwise rows 6 and 9 apply as usual.
+**A failure from timing under machine load** is a flaky test, never a reason to rework code: a gate retry of the command overrides it only for tests the user's `timing_sensitive_tests` names (`SKILL.md`, configuration); otherwise rows 6 and 10 apply as usual.
 
-**A flaky test of your own is not `flaky_test`.** When the test that passes on rerun is one this task added or changed (including the gate result `BLOCKED: oracle: changed test is flaky …`, the only flaky result the gate itself returns), the class is `gate_failed` with the detail "make the test deterministic": fix the seed, the clock, the ordering or the shared state. Rerunning it until green is not a fix.
+**A flaky test of your own is not `flaky_test`.** When the test that passes on rerun is one this task added or changed (including the gate result `BLOCKED: oracle: changed test is flaky …`), the class is `gate_failed` with the detail "make the test deterministic": fix the seed, the clock, the ordering or the shared state. Rerunning it until green is not a fix.
 
 **Where a task may end at `blocked`.** Classification never produces `needs_human` by itself, and a failure the author can still work on reaches `blocked` only through T5. The complete list of **direct exits** — cases that go to `blocked` without climbing, because no further attempt by the author can change the outcome:
 
 - row 8: the repo has no test command (`needs_human`);
+- `flaky_test` whose flake cannot be fixed inside the scope (T2 below): `needs_human: add <test> to timing_sensitive_tests or fix its flake`;
+- `timeout` that repeats after its one rerun (T2 below): `needs_human: raise gate_total_minutes — <command> ran over <n> min twice`;
 - `dependency`: the task waits for another task;
 - work only a human can do that blocks the **whole** task (`SKILL.md`, "Work only a human can do"; for example `gate.md` step 6 when required proof needs a device nobody has attached). When it blocks only some ACs, do the rest and report `NOT DONE` instead;
 - `preflight.py` exits 2 because no sandbox can confine reviewer calls here (`SKILL.md`, station 0): `needs_human: install a sandbox for reviewers (<reason>)`;
@@ -76,7 +79,8 @@ unblock[T3] <class> digest=<digest>: <what was done, ≤ 300 characters>
 | `dependency` | State `blocked`, reason `dependency`, naming the task being waited for. No climbing |
 | `infra` | **T2:** retry after 15 seconds, then 60, then 120. At most 3 times per digest. This schedule covers your own CLI and machine; a call to another agent that fails follows the waits of `reviewers.md`. Still broken → T5, reason `infra`. Not counted as an attempt. A later session that finds the fault gone resumes with `unblocked: infra — resumed by <agent>`; it closes only the `needs_human: restore <agent>` line of that stop (`reviewers.md`), no other `needs_human:` line, and like the quota form resets neither the ladder nor the budget |
 | `merge_conflict` | **T2:** `git fetch`, then `git rebase origin/<base>` if the branch is not pushed, `git merge origin/<base>` if it is (no force-push); gate again; once per digest. **T3:** resolve the conflict per "Resolving conflicts" below, then gate **and review again** (the diff changed). Still conflicting → T5 |
-| `flaky_test` | **T2:** rerun the failing command at most 2 times, stopping at the first green; add a separate item "Fix flaky test: <name>" to the report's "Open gaps" section; gate again. **Both reruns red**, or the **same flaky digest a second time** after its T2 → it is no longer treated as flaky: reclassify as `gate_failed` and follow that path |
+| `flaky_test` | **T2:** the gate stays `BLOCKED`: a rerun overrides a failure only for tests `timing_sensitive_tests` names (`gate.md` step 7), and only a human edits that key. Either fix the flake (seed, clock, ordering, shared state) as its own minimal change inside the scope, in its own commit (a file outside the plan's `files_to_change` takes a new plan wave, `plan.md` §7), and gate again; or, when the fix lies outside the scope or the flake cannot be found, write `needs_human: add <test> to timing_sensitive_tests or fix its flake` (a direct exit). The **same flaky digest after a fix** → the fix did not work: the `needs_human:` line |
+| `timeout` | **T2:** run the timed-out command once more, in a new run directory (`cmd-<n>-r2`), and gate again. It times out again → `needs_human: raise gate_total_minutes — <command> ran over <n> min twice` (a direct exit). Not a reason to shorten the suite or run a scoped one instead |
 | `gate_failed`, `stuck` | **T2:** keep fixing in the current context, at most **2 times per new digest**. Then **T3**, **T4**, **T5** (details below) |
 | `audit_rejected` | Straight to **T5** |
 | `budget_exceeded` | Straight to **T5** |
@@ -118,7 +122,7 @@ After T3, go **straight to T5** when either holds:
 
 ### T4 — Split
 
-Split into at most 4 subtasks by the rules of `plan.md` §9: the subtasks have **disjoint** file sets; if the task cannot be divided that way, do not split. In addition:
+Split into at most 4 subtasks by the rules of `plan.md` §9: the subtasks have **disjoint** file sets; if the task cannot be divided that way, do not split. Write one `split:` line per subtask in the root journal, and start each subtask's journal with `request: subtask of <root slug> — <title>` (`SKILL.md`, journal table). In addition:
 
 - No subtask that "only writes the red test".
 - Each subtask must pass its own gate and review. An independent subtask starts from a clean branch of the base; a dependent subtask starts from its prerequisite's head, with a stacked PR (`plan.md` §9).
@@ -154,7 +158,7 @@ Reaching T5 a second time in the same task → only (2) is left.
 Tried: <the relevant unblock[T#] lines>
 ```
 
-The eight stop reasons, with exactly these names: `dependency`, `merge_conflict`, `stuck`, `gate_failed`, `budget_exceeded`, `needs_human`, `infra`, `audit_rejected`. `quota` is not among them (the session stops, the task is not `blocked`), and neither is `flaky_test` (it is rerun or reclassified as `gate_failed`).
+The eight stop reasons, with exactly these names: `dependency`, `merge_conflict`, `stuck`, `gate_failed`, `budget_exceeded`, `needs_human`, `infra`, `audit_rejected`. `quota` is not among them (the session stops, the task is not `blocked`), and neither are `flaky_test` and `timeout` (each is fixed, rerun once, or ends as `needs_human`).
 
 Later the user comes back with instructions → write `unblocked: N<k>[, N<k>…] — <their words>`, naming the ids of the `needs_human:` lines those words answer (`SKILL.md`, journal table). The line resets the ladder and the budget, and opens a new plan wave if the words changed direction (`plan.md` §7).
 
@@ -183,9 +187,9 @@ Two identical `no_change` lines in a row → do not run a third time on that run
 - **3 hours of active session time**: the time between each `session: start` and its `session: end`, minus the waits for other agents (parallel calls count once). Time between sessions is not counted. Because the journal is your own writing, `budget.py` also computes it from the run register: every run of yours extends the active time, and a call's wait is read from the run directory its `call:` line names (`run=`); the larger of the two counts.
 - Both count from the `request:` line, or from the latest `unblocked:` line that carries the user's words.
 - **1 level** of subtasks.
-- A task with n subtasks: the session time is multiplied by `1 + min(n−1, 3)/2`, that is from 1 to 2.5 times. The number of unblock steps is not multiplied.
+- A task with n subtasks: the session time is multiplied by `1 + min(n−1, 3)/2`, that is from 1 to 2.5 times. The number of unblock steps is not multiplied. The subtasks spend the root's budget: their unblock steps and active minutes are added to the root's.
 
-You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`; `--subtasks <n>` for a split task). It prints the failure's `digest:`. Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min)` with the numbers of its last line, and go to T5. Exit 3 → T1 row 14.
+You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`). For a subtask, run it on the **root** task's journal: it reads each subtask journal a `split:` line names (or `--subtask-journal <file>`, repeatable), counts their steps and minutes with the root's, and takes n from the subtask journals that exist. It prints the failure's `digest:`. Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min)` with the numbers of its last line, and go to T5. Exit 3 → T1 row 15.
 
 ## Freezing the whole repo
 
@@ -208,7 +212,7 @@ The full gate fails on the base before any change of yours → that is a separat
 - Saving `prod-<AREA>-unavailable.log` for a run that is possible on this machine, or explaining missing evidence in the report instead of producing it.
 - Calling a `SEC-001` or `SEC-002` hit a false positive in order to move on: only a human clears it.
 - `--no-verify`, force-push, `reset --hard` onto a shared branch.
-- Rerunning your own flaky test until it is green instead of making it deterministic.
+- Rerunning a flaky test until it is green — your own, or a pre-existing one `timing_sensitive_tests` does not name — instead of fixing it.
 - Continuing in the same context and recording it as a fresh-context run.
 - Writing an `unblocked:` line the user did not say in order to reset the ladder or the budget, or naming on it an id the user's words did not answer.
 - Repeating exactly an approach that already failed.

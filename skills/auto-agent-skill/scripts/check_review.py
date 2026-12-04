@@ -3,14 +3,17 @@
 
 Usage:
   check_review.py check --answer FILE --run-dir DIR --diff NUMBERED_DIFF --receipt FILE --spec FILE --request FILE
-                        --mechanical N [--request-ref FILE]... [--plan FILE] [--signatures FILE] [--callers FILE]
+                        --mechanical N [--request-ref FILE]... [--plan FILE] [--signatures FILE]
+                        [--derived-signatures FILE] [--callers FILE] [--prompt FILE]
                         [--prior N --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
                         [--images-answer FILE --images-run-dir DIR] [--visual-mismatch REASON]
-                        [--ev DIR] [--repo DIR --base SHA [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
+                        [--ev DIR] [--repo DIR [--base SHA] [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
                         [--first FILE] [--agent NAME] [--provider NAME] [--model NAME] [--stand-in]
   check_review.py merge --a A.json [--b B.json] --head SHA --diff FINGERPRINT --receipt FILE [--one-independent REASON]
                         [--adjudication FILE --adjudication-run-dir DIR --numbered-diff FILE --repo DIR
                          [--rebuttal FILE --rebuttal-run-dir DIR]]
+  check_review.py verdict --answer FILE --run-dir DIR --receipt FILE --head SHA --diff FINGERPRINT
+                        --numbered-diff FILE --ci-file FILE --prompt FILE [--repo DIR] [--first FILE]
 
 `check` applies review.md section 8 to one answer file, fail closed, and prints
 one JSON object. It decides nothing by taste: it only checks what the text
@@ -27,6 +30,19 @@ defines.
     command line shows (`--reasoning-effort`/`--effort`; `default` without
     one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
     The output also carries `receipt_sha256`, which merge compares.
+  - Bound inputs. --plan is required unless the receipt says `tier: S` or
+    `tier: XS`; the changed public signatures are the `changed_signatures`
+    list of its one fenced ```json block (none, or no such field, is exit 2),
+    and --signatures, when given, must hold the same list, one per line.
+    With --repo, --diff must be byte for byte `git diff <receipt base>
+    <receipt head> | numbered_diff.py`, --base the receipt's base and --head
+    its head (or `trial merge of:`). With --prompt (the prompt file
+    build_prompt.py wrote), its sha256 must be one the run recorded in
+    `<run dir>/prompt` (any of its lines) or `<run dir>/stdin`, and it must
+    hold --diff as its DIFF block. The output records
+    `plan_sha256`, `diff_sha256`, `diff_verified`, `prompt_sha256` and
+    `signatures_required`; merge refuses seats whose plan or diff differ, a
+    seat checked without --repo, and one without --plan above tier S.
   - Which IDs must be answered: the fixed items (REVERSIBLE included); one
     `AC-n` per `AC-n:` of the SPEC file, one per line or the one-line
     `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
@@ -65,7 +81,14 @@ defines.
   - With --ext-pay-requested (the request's sentence asking for the link,
     verbatim), a STORE-EXT-PAY `yes` is not a P1: it goes to `needs_human`.
   - --visual-mismatch REASON: the seat's UI-VISUAL `no` describes what the
-    images do not show; the seat counts as `unable_to_view`.
+    images do not show; the seat counts as `unable_to_view`. The script
+    finds a mismatch itself too: a UI-VISUAL `no` must quote, for every
+    image it names, one visible text of 3 characters or more in double
+    quotes (else inconclusive); a quoted text that is not in that image's
+    text rendering (`<image stem>.txt` in --proof-dir, case and spaces
+    ignored), or an image with no rendering beside it, makes the seat
+    `unable_to_view` with `visual_mismatch: auto — …`. A rendering that
+    says `text rendering: none` is not compared.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
     A receipt of tier S or XS skips them (`no_scores`).
@@ -74,8 +97,13 @@ defines.
     issue and a checklist `yes` of the same category at the same start line
     are one finding (heaviest severity, the issue's description kept).
   - `caller_searches`: a passing answer must list one entry (signature,
-    command, count) for every line of the --signatures file. A line that is
-    the word `none` is the empty list. `caller_coverage` is `none` (no
+    command, count) for every changed public signature of the plan (or,
+    with no plan on tier S/XS, every line of --signatures; a line that is
+    the word `none` is the empty list), and for every signature of
+    --derived-signatures ($EV/signatures-derived.txt, one per line, text
+    after ` — ` or a tab ignored) whose name the plan does not list. A
+    receipt whose `signatures: <n> derived` line has n > 0 needs that file,
+    with n entries. `caller_coverage` is `none` (no
     signature), `author_search` with --callers (the seat was given the
     author's callers.txt; each command it reports must be the command of a
     `## <signature> — <command>` heading of that file) and, fail closed,
@@ -161,13 +189,44 @@ such seats make the result `PASS (one independent reviewer)`); and each
 seat's `needs_human` entry. `reversible_no` lists every `Q<n>` a seat
 answered REVERSIBLE `yes` for.
 
+`verdict` checks the independent merge verdict (handover.md, closing step 5)
+and prints the content of $EV/merge-verdict-r<k>.json. The answer is
+`merge-r<k>-<agent>[-retry].out` in $EV, the out.log of --run-dir byte for
+byte, run through `preflight.py wrap` (agent and provider from it, as for
+`check`); a `-retry` needs --first, the verdict output of the first answer
+of that agent and round, which was MALFORMED and whose answer holds no
+BLOCK. --diff must be the receipt's `diff:`, and --head the PR head: the
+receipt's `trial merge of:` sha when it has one, else its `head:` (exit 2).
+The numbered diff is always the receipt's base..head (with a trial merge, the
+trial-merge commit); with --repo it must be byte for byte `git diff <base>
+<head> | numbered_diff.py`. --prompt is required: its sha256 must be one the
+run recorded, and it must hold the DIFF, RECEIPT and CI_CHECKS blocks of
+--numbered-diff, --receipt and --ci-file, as build_prompt.py wrote them
+(inline or spilled). The answer holds exactly one
+JSON object {"verdict": "APPROVE_MERGE"|"BLOCK", "head", "diff", "checked":
+[CI, RECEIPT, DIFF, SECRETS, NO_AUTO_MERGE, SCOPE], "blockers": [{"kind",
+"location", "problem", "fix"}]}; a location is a `path:line` inside a hunk of
+--numbered-diff, `ci:<name>` of a check in --ci-file (`gh pr checks --json
+name,state,…`) or `receipt:<text>` found in the receipt. `result`:
+  - BLOCK when any JSON object of the answer (found by decoding at every
+    `{`, nested ones included) says BLOCK or lists a blocker, even malformed
+    and even from a run that did not exit 0 (a BLOCK is never lost; an
+    unverified blocker has `verified: false`);
+  - APPROVE_MERGE only for one block saying APPROVE_MERGE with no blocker,
+    `checked` exactly the six items once each, the --head and --diff echoed, from a run that
+    exited 0 at an effort other than `low`;
+  - MALFORMED otherwise (re-ask once with `-retry`, then the next agent as round k+1).
+
 Exit codes, check: 0 the answer is well formed (PASS or REJECT); 1 it is
 malformed or the run failed (the verdict says what to do); 2 bad input
 (also any input file that cannot be read or parsed: never a traceback).
 Exit codes, merge: 0 a result was computed; 2 bad input.
+Exit codes, verdict: 0 a well-formed APPROVE_MERGE or BLOCK; 1 MALFORMED, or
+a BLOCK with `reasons`; 2 bad input.
 """
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -388,6 +447,7 @@ class Context:
             raise BadInput(f"--ev {self.ev} is not a directory")
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
+        self.proof_dir = args.proof_dir
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
                 raise BadInput(f"--proof-dir {args.proof_dir} is not a directory")
@@ -497,6 +557,19 @@ class Context:
         sentence = normal(str(evidence or "")).strip("\"'“”‘’ ")
         return len(sentence) >= 12 and sentence in self.request
 
+    def rendering_mismatch(self, image, quotes):
+        """Why the quoted texts of an image's description do not match its text rendering (ui.md §5), or None.
+        No rendering beside the image: it cannot be checked, so it is not viewed. `text rendering: none`: not compared."""
+        path = os.path.join(self.proof_dir or "", os.path.splitext(image)[0] + ".txt")
+        if not os.path.isfile(path):
+            return f"{image} has no text rendering {os.path.basename(path)} to check its description against"
+        text = normal(html.unescape(read(path, "text rendering"))).lower()
+        if text.startswith("text rendering: none"):
+            return None
+        absent = [q for q in quotes if normal(q).lower() not in text]
+        return (f"image:{image} quotes {', '.join(json.dumps(q, ensure_ascii=False) for q in absent)}, not in "
+                f"{os.path.basename(path)}") if absent else None
+
     def traces(self, evidence):
         """SPEC-DRIFT `no`: `AC-1: "<sentence>"; AC-2: "<sentence>"` -> the AC numbers whose sentence is verbatim in the request."""
         good = set()
@@ -511,35 +584,27 @@ def normal(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def quoted_texts(text):
+    """The texts quoted in double quotes ("…" or “…”) in a description."""
+    return [a or b for a, b in re.findall(r'"([^"\n]+)"|“([^”\n]+)”', str(text))]
+
+
 # ---------------------------------------------------------------- the answer
 
-def json_objects(text, keys):
-    """Every top-level JSON object in the text that has one of `keys`. Braces inside JSON strings are text."""
-    blocks, depth, start, in_string, escape = [], 0, None, False, False
-    for i, ch in enumerate(text):
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
+def json_objects(text, keys, nested=False):
+    """The JSON objects in the text that have one of `keys`, found by decoding at each `{` (a `{` in prose, such as
+    "`fn main() {`", does not hide what follows). Top-level only: decoding goes on after an object found; with
+    `nested`, every object at every `{` (the scan done_check.py uses for a verdict)."""
+    decoder, blocks, i = json.JSONDecoder(), [], text.find("{")
+    while i >= 0:
+        try:
+            value, end = decoder.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
             continue
-        if ch == '"' and depth:
-            in_string = True
-        elif ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth:
-            depth -= 1
-            if depth == 0:
-                try:
-                    value = json.loads(text[start:i + 1])
-                except ValueError:
-                    continue
-                if isinstance(value, dict) and set(keys) & set(value):
-                    blocks.append(value)
+        if isinstance(value, dict) and set(keys) & set(value):
+            blocks.append(value)
+        i = text.find("{", i + 1 if nested else end)
     return blocks
 
 
@@ -594,7 +659,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
     `visual` is the `UI-VISUAL` entry of the image-only answer, when there is one: it replaces this answer's own.
     `raised` maps F<n> to the severity that prior finding was raised at."""
     facts = {"yes": [], "findings": [], "upheld": [], "ui_visual": "n/a", "scores": {}, "images": [], "irreversible": [],
-             "human": [], "ignored": []}
+             "human": [], "ignored": [], "mismatch": None}
     seen = {}
     answers = block.get("answers")
     if not isinstance(answers, list):
@@ -656,10 +721,21 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 missing = [image for image in ctx.images if image not in facts["images"]]
                 if not ctx.images:
                     raise BadInput("the task has the UI area: pass --proof-dir with this commit's proof images")
+                unquoted = [image for image, text in named if not any(len(q.strip()) >= 3 for q in quoted_texts(text))]
                 if missing or any(len(text) < 8 for _, text in named):
                     problems.append("UI-VISUAL: a `no` must name every proof image with what is visible in it; missing: "
                                     + (", ".join(missing) or "a description"))
                     facts["ui_visual"] = "partial"
+                elif unquoted:
+                    problems.append("UI-VISUAL: a `no` must quote, for every image, one visible text of 3 characters or "
+                                    "more in double quotes (`image:<file> — <screen>, <state>, \"<visible text>\"`); "
+                                    "without one: " + ", ".join(unquoted))
+                    facts["ui_visual"] = "partial"
+                else:                         # the description must match the image's text rendering (ui.md §5, §6)
+                    why = [r for r in (ctx.rendering_mismatch(image, quoted_texts(text)) for image, text in named) if r]
+                    if why:
+                        facts["ui_visual"], facts["images"] = "unable_to_view", []
+                        facts["mismatch"] = "auto — " + "; ".join(why)
             continue
         omission = name in OMISSION or name.startswith("AC-")
         area = (name.startswith("PROD-") and name != "PROD-UNDECLARED") or name.startswith("UI-")
@@ -898,13 +974,67 @@ def bad_reasons(cites):
     return "; ".join(reasons) if reasons else "no citation given"
 
 
-def check_signatures(args, block, problems):
+PLAN_BLOCK = re.compile(r"^```json[ \t]*\r?\n(.*?)^```[ \t]*$", re.M | re.S)       # as check_plan.py reads it
+
+
+def signature_lines(path, what):
+    """The signatures of a file, one per line; `none` is the empty list; text after ` — ` or a tab is not part of one."""
+    found = []
+    for line in read(path, what).splitlines():
+        value = re.split(r"\t| — ", line, maxsplit=1)[0].strip()
+        if value and value.lower() != "none":
+            found.append(normal(value))
+    return found
+
+
+def required_signatures(args, ctx):
+    """The changed public signatures every passing seat must search for: the plan's `changed_signatures` (--signatures
+    must hold the same list), plus each of --derived-signatures whose name the plan does not list. Fail closed: a plan
+    is required above tier S, and a receipt that names derived signatures needs their file. Else exit 2."""
+    if ctx.tier not in ("S", "XS") and not args.plan:
+        raise BadInput(f"--plan is required on a tier {ctx.tier or '(none)'} receipt: the converged plan, whose "
+                       "changed_signatures the reviewers search for (only tier S and XS may have none)")
+    planned = None
+    if args.plan:
+        blocks = PLAN_BLOCK.findall(ctx.plan)
+        try:
+            contract = json.loads(blocks[0]) if len(blocks) == 1 else None
+        except ValueError:
+            contract = None
+        value = contract.get("changed_signatures") if isinstance(contract, dict) else None
+        if not isinstance(value, list) or not all(isinstance(s, str) and s.strip() for s in value):
+            raise BadInput(f"--plan {args.plan} has no `changed_signatures` list in one fenced ```json block "
+                           "(plan.md §2: [] for none)")
+        planned = [normal(s) for s in value]
+    given = signature_lines(args.signatures, "signatures file") if args.signatures else None
+    if planned is not None and given is not None and given != planned:
+        raise BadInput(f"--signatures {args.signatures} is not the plan's changed_signatures "
+                       f"({len(given)} lines, the plan lists {len(planned)}): save the plan's list, one per line")
+    wanted = planned if planned is not None else given or []
+    line = next((l.strip() for l in ctx.receipt.splitlines() if l.strip().startswith("signatures:")), None)
+    count = re.match(r"^signatures:\s*(\d+)\s+derived\b", line) if line else None
+    if line and not count:
+        raise BadInput(f"cannot read the receipt's line {line[:120]!r} (`signatures: <n> derived, <m> not in plan`)")
+    derived = signature_lines(args.derived_signatures, "derived signatures file") if args.derived_signatures else None
+    if count and int(count.group(1)) and derived is None:
+        raise BadInput(f"the receipt derives {count.group(1)} changed public signatures from the diff: pass "
+                       "--derived-signatures \"$EV/signatures-derived.txt\"")
+    if count and derived is not None and len(derived) != int(count.group(1)):
+        raise BadInput(f"--derived-signatures {args.derived_signatures} holds {len(derived)} signatures; the receipt "
+                       f"derived {count.group(1)}")
+    names = {identifier(s) for s in wanted}
+    for signature in derived or []:
+        if identifier(signature) and identifier(signature) not in names:
+            wanted.append(signature)
+            names.add(identifier(signature))
+    return wanted
+
+
+def check_signatures(args, block, problems, wanted):
     """Check `caller_searches`; return the seat's caller coverage: `none` (no signature changed), `own` (it searched
     itself, whatever command it ran) or `author_search` (--callers: it was given the author's callers.txt; it has no
     search tool, so every search it reports must be the command of a heading of that file; also, fail closed, when
     the answer has no `caller_searches` list though signatures changed)."""
-    wanted = [line.strip() for line in read(args.signatures, "signatures file").splitlines()
-              if line.strip() and line.strip().lower() != "none"] if args.signatures else []      # `none` is the empty list
     headings = set()
     if args.callers:
         for heading in re.findall(r"^##[ \t]+(.+?)[ \t]*$", read(args.callers, "callers file"), re.M):
@@ -1016,6 +1146,14 @@ def run_check(args):
     ctx = Context(args)
     ids = expected_ids(args, ctx, prod, ui)
     raised = prior_severities(args)
+    wanted = required_signatures(args, ctx)
+    base, head, trial = receipt_range(ctx.receipt)
+    if args.base and args.base != base:
+        raise BadInput(f"--base {args.base} is not the receipt's base ({base or 'none'})")
+    if args.head and args.head not in (head, trial):
+        raise BadInput(f"--head {args.head} is not the receipt's head ({head or 'none'}) nor its `trial merge of:` commit")
+    if args.repo:
+        verify_numbered_diff(args.repo, ctx.receipt, args.diff, "--diff")
     tier = ctx.tier
     args.no_scores = tier in ("S", "XS")          # the tier table of SKILL.md: no G1-G7 scores on these tiers
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
@@ -1026,6 +1164,9 @@ def run_check(args):
         raise BadInput("--images-run-dir goes with --images-answer")
     data = read_bytes(args.answer, "answer")
     run, run_code = run_record(args.run_dir, data, "--answer")
+    prompt_sha = verify_prompt(args.run_dir, args.prompt) if args.prompt else None
+    if args.prompt and prompt_blocks(args.prompt, [("DIFF", args.diff)]):
+        raise BadInput(f"--prompt {args.prompt} does not hold --diff as its DIFF block: check against the prompt sent")
     agent = call_of(run)[0]
     provider = AGENT_CLI[agent][1]
     for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
@@ -1051,7 +1192,11 @@ def run_check(args):
            # the seat's effort: `low` when either of its runs was (the one Grok retry), a merge blocker downstream
            "effort": "low" if "low" in (effort, images_effort) else effort, "receipt_sha256": hashlib.sha256(read_bytes(args.receipt, "receipt")).hexdigest(),
            "caller_coverage": None, "irreversible": [], "needs_human": [], "ignored_items": [],
-           "visual_mismatch": args.visual_mismatch}
+           "visual_mismatch": args.visual_mismatch,
+           # what this seat was bound to: merge refuses two seats that differ; done_check can recompute each
+           "plan_sha256": hashlib.sha256(read_bytes(args.plan, "plan")).hexdigest() if args.plan else None,
+           "diff_sha256": hashlib.sha256(read_bytes(args.diff, "numbered diff")).hexdigest(),
+           "diff_verified": bool(args.repo), "prompt_sha256": prompt_sha, "signatures_required": wanted}
     blocks = json_blocks(raw)
     if run_code != 0 or not blocks:
         out["inconclusive"] = [f"the run exited {run_code}" if run_code != 0 else "no JSON block in the answer"]
@@ -1071,6 +1216,8 @@ def run_check(args):
     out["ui_visual"], out["images_cited"] = facts["ui_visual"], facts["images"]
     out["irreversible"], out["needs_human"] = facts["irreversible"], facts["human"]
     out["ignored_items"] = facts["ignored"]
+    if facts["mismatch"] and not args.visual_mismatch:
+        out["visual_mismatch"] = facts["mismatch"]         # found by the script: the seat counts as unable_to_view
 
     score_fail = False
     if not args.no_scores and len(facts["scores"]) == 7:
@@ -1085,7 +1232,7 @@ def run_check(args):
 
     substantive = bool(out["blocking_yes"] or out["P0"] or out["P1"] or out["upheld"] or score_fail)
     signature_problems = []
-    out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems)
+    out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems, wanted)
     if not substantive:
         problems += signature_problems
     if first is not None:
@@ -1179,7 +1326,8 @@ def survivors(rejecting, passing, adjudication, rebuttal, locked, ctx):
 
 
 SEAT_KEYS = {"verdict", "findings_verified", "caller_coverage", "tier", "no_scores", "effort", "receipt_sha256",
-             "run_cmdline", "agent", "provider", "P0", "P1", "P2", "blocking_yes", "upheld", "needs_human", "irreversible"}
+             "run_cmdline", "agent", "provider", "P0", "P1", "P2", "blocking_yes", "upheld", "needs_human", "irreversible",
+             "plan_sha256", "diff_sha256"}
 
 
 def load_seat(path):
@@ -1216,6 +1364,50 @@ def receipt_commit(receipt, head, diff):
         raise BadInput(f"--diff {diff} is not the receipt's diff fingerprint ({', '.join(sorted(prints)) or 'none'})")
 
 
+def receipt_range(receipt):
+    """(base, head, trial-merge-of or None) of the receipt's `base: … head: …` line. None for a side it lacks."""
+    match = re.search(r"^\s*base:\s*([0-9a-f]{40,64})\s+head:\s*([0-9a-f]{40,64})\b", receipt, re.M)
+    trial = re.search(r"^\s*trial merge of:\s*([0-9a-f]{40,64})\b", receipt, re.M)
+    return (match.group(1) if match else None, match.group(2) if match else None, trial.group(1) if trial else None)
+
+
+def verify_numbered_diff(repo, receipt, path, flag):
+    """The numbered diff must be byte for byte what the reviewers were sent: `git diff <receipt base> <receipt head> |
+    numbered_diff.py` (reviewers.md, "Preparing a call"), run in --repo. Else exit 2."""
+    base, head, _ = receipt_range(receipt)
+    if not base:
+        raise BadInput("the receipt has no `base: <sha> head: <sha>` line: the diff cannot be checked against --repo")
+    done = subprocess.run(["git", "-C", repo, "diff", base, head], capture_output=True)
+    if done.returncode != 0:
+        raise BadInput(f"--repo {repo} cannot show `git diff {base[:12]} {head[:12]}` (the receipt's base and head): "
+                       f"{done.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "numbered_diff.py")
+    numbered = subprocess.run([sys.executable, "-B", script], input=done.stdout, capture_output=True)
+    if numbered.returncode != 0:
+        raise BadInput(f"numbered_diff.py failed: {numbered.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    if read_bytes(path, flag) != numbered.stdout:
+        raise BadInput(f"{flag} {path} is not `git diff {base[:12]} {head[:12]} | numbered_diff.py` (the receipt's base "
+                       "and head, in --repo): send and check the whole diff the gate passed")
+
+
+def verify_prompt(run_dir, prompt):
+    """--prompt: the prompt file build_prompt.py wrote must be one the run read; run_logged.py records one
+    `<sha256> <path>` line per prompt file in `<run dir>/prompt` (and the --stdin file in `<run dir>/stdin`).
+    Returns that sha256. Else exit 2."""
+    digest = hashlib.sha256(read_bytes(prompt, "prompt file")).hexdigest()
+    recorded = []
+    for name in ("prompt", "stdin"):
+        path = os.path.join(run_dir, name)
+        if os.path.isfile(path):
+            recorded += [line.split()[0] for line in read(path, "recorded prompt hash").splitlines() if line.split()]
+    if not recorded:
+        raise BadInput(f"{run_dir} records no prompt hash (`prompt` or `stdin`): the run cannot be bound to --prompt")
+    if digest not in recorded:
+        raise BadInput(f"--prompt {prompt} (sha256 {digest[:12]}…) is not a prompt the run read (recorded: "
+                       f"{', '.join(h[:12] + '…' for h in recorded)}): check against the built prompt")
+    return digest
+
+
 def run_merge(args):
     a = load_seat(args.a)
     b = load_seat(args.b) if args.b else None
@@ -1228,6 +1420,20 @@ def run_merge(args):
     receipt_commit(receipt, args.head, args.diff)
     if b is not None and os.path.realpath(args.a) == os.path.realpath(args.b):
         raise BadInput("--a and --b are the same check file")
+    for key, what in (("diff_sha256", "numbered diff"), ("plan_sha256", "plan")):
+        if len({seat[key] for seat in seats}) > 1:
+            raise BadInput(f"the two seats were checked against different {what}s: both review the same {what}")
+    if any(seat.get("diff_verified") is not True for seat in seats):
+        raise BadInput("a seat was checked without --repo: check it again with --repo, so its diff is the receipt's "
+                       "base..head")
+    tier_of = re.search(r"\btier:\s*([A-Z]+)", receipt)
+    if (tier_of.group(1) if tier_of else None) not in ("S", "XS") and any(seat["plan_sha256"] is None for seat in seats):
+        raise BadInput("a seat was checked without --plan on a receipt above tier S: check it again with --plan")
+    if args.numbered_diff:
+        if hashlib.sha256(read_bytes(args.numbered_diff, "numbered diff")).hexdigest() != a["diff_sha256"]:
+            raise BadInput(f"--numbered-diff {args.numbered_diff} is not the diff the seats were checked against")
+        if args.repo:
+            verify_numbered_diff(args.repo, receipt, args.numbered_diff, "--numbered-diff")
     tier = re.search(r"\btier:\s*([A-Z]+)", receipt)
     tier = tier.group(1) if tier else None
     locked = locked_paths(receipt)
@@ -1395,6 +1601,201 @@ def run_merge(args):
     return merged, 0
 
 
+# ---------------------------------------------------------------- verdict
+
+VERDICT_NAME = re.compile(r"^merge-r(\d+)-(claude|grok|antigravity)(-retry)?\.out$")
+CHECKED = ("CI", "RECEIPT", "DIFF", "SECRETS", "NO_AUTO_MERGE", "SCOPE")
+BLOCKER_KINDS = ("bug", "security", "secret", "regression", "ci", "receipt", "no-auto-merge", "scope")
+
+
+def ci_names(path):
+    """The check names of `gh pr checks --json name,state,…` (an empty file: no check). Else exit 2."""
+    text = read(path, "CI checks file").strip()
+    if not text:
+        return set()
+    try:
+        checks = json.loads(text)
+    except ValueError as err:
+        raise BadInput(f"--ci-file {path} is not JSON: {err}")
+    if not isinstance(checks, list) or not all(isinstance(c, dict) and isinstance(c.get("name"), str) for c in checks):
+        raise BadInput(f"--ci-file {path} is not the output of `gh pr checks --json name,state,workflow,link`")
+    return {c["name"].strip() for c in checks}
+
+
+def verdict_first(args, agent, round_no, retry, receipt_sha):
+    """A re-asked verdict (`-retry`) needs --first: the verdict output of the first answer of the same agent and
+    round, which was MALFORMED, kept beside it with the hash recorded. A BLOCK or an APPROVE_MERGE is never asked
+    again. Anything else is exit 2."""
+    want = f"merge-r{round_no}-{agent}.out"
+    if not retry:
+        if args.first:
+            raise BadInput(f"--first is for a re-asked verdict, named merge-r{round_no}-{agent}-retry.out")
+        return
+    if not args.first:
+        raise BadInput(f"{os.path.basename(args.answer)} is a re-asked verdict: pass --first, the verdict output of {want}")
+    try:
+        first = json.loads(read(args.first, "first verdict output"))
+    except ValueError as err:
+        raise BadInput(f"--first {args.first} is not JSON: {err}")
+    if not isinstance(first, dict) or first.get("answer_file") != want or first.get("agent") != agent:
+        raise BadInput(f"--first {args.first} is not the verdict output of {want}: a re-ask is of the same agent and round")
+    if first.get("result") != "MALFORMED":
+        raise BadInput(f"the first verdict {want} was {first.get('result')}, not MALFORMED: only a malformed verdict is "
+                       "asked again (a BLOCK is never overruled)")
+    if (first.get("receipt_sha256"), first.get("head"), first.get("diff")) != (receipt_sha, args.head, args.diff):
+        raise BadInput(f"--first {args.first} was checked against another receipt, head or diff")
+    kept = os.path.join(os.path.dirname(os.path.abspath(args.answer)), want)
+    first_bytes = read_bytes(kept, "first verdict answer")
+    if hashlib.sha256(first_bytes).hexdigest() != first.get("answer_sha256"):
+        raise BadInput(f"{kept} is not the answer --first {args.first} checked (sha256 differs): keep both files")
+    if blocks_merge(json_objects(first_bytes.decode("utf-8", "replace"), {"verdict", "blockers"}, nested=True)):
+        raise BadInput(f"the first answer {want} holds a BLOCK: it is a BLOCK, never asked again (a BLOCK is never "
+                       "overruled)")
+
+
+def blocker_problems(ctx, receipt, names, entry, n):
+    """The reasons one blocker does not verify (empty: it does)."""
+    if not isinstance(entry, dict):
+        return [f"blocker {n} is not an object"]
+    reasons = []
+    if str(entry.get("kind", "")).strip() not in BLOCKER_KINDS:
+        reasons.append(f"blocker {n}: kind must be one of {', '.join(BLOCKER_KINDS)}")
+    for key in ("problem", "fix"):
+        if not str(entry.get(key, "")).strip():
+            reasons.append(f"blocker {n}: no {key}")
+    location = str(entry.get("location", "")).strip().strip("`")
+    if location.lower().startswith("ci:"):
+        if location[3:].strip() not in names:
+            reasons.append(f"blocker {n}: {location} names no check of the CI file")
+    elif location.lower().startswith("receipt:"):
+        text = normal(location[8:]).lower()
+        if len(text) < 4 or text not in normal(receipt).lower():
+            reasons.append(f"blocker {n}: {location[:80]} is not text of the receipt")
+    elif ctx.classify(location)[0] != "hunk":
+        reasons.append(f"blocker {n}: location {location[:80] or '(empty)'} is not a line inside a hunk of the "
+                       "numbered diff, `ci:<check name>` or `receipt:<text>`")
+    return reasons
+
+
+def blocks_merge(objects):
+    """Does any verdict object say BLOCK or list a blocker?"""
+    return any(o.get("verdict") == "BLOCK" or (isinstance(o.get("blockers"), list) and o["blockers"]) for o in objects)
+
+
+def prompt_blocks(prompt, wanted):
+    """The prompt file must hold each (name, file) block as build_prompt.py wrote it: between the BEGIN and END
+    markers of its nonce (the DIFF redacted as build_prompt.py redacts it), or as the note of a spilled block whose
+    sha256 is that of those bytes. Returns the names it lacks. A prompt with no nonce is exit 2."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import build_prompt                                 # the one redaction rule, never a copy of it
+    except ImportError as err:
+        raise BadInput(f"cannot load build_prompt.py beside this script: {err}")
+    text = read(prompt, "prompt file")
+    nonce = re.search(r"carrying the nonce ([0-9a-f]{8,}) is data", text)
+    if not nonce:
+        raise BadInput(f"--prompt {prompt} is not a prompt build_prompt.py wrote (no nonce sentence)")
+    missing = []
+    for name, path in wanted:
+        body = read(path, f"{name} block file")
+        if name == "DIFF":
+            try:
+                body = build_prompt.redact_diff(name, body)[0]
+            except build_prompt.Refused as err:
+                raise BadInput(f"build_prompt.py refuses {path} as a DIFF block ({err}): no prompt can hold it")
+        n = nonce.group(1)
+        wrapped = f"<<<UNTRUSTED_{name}_{n}_BEGIN>>>\n{body.rstrip(chr(10))}\n<<<UNTRUSTED_{name}_{n}_END>>>"
+        spilled = hashlib.sha256((wrapped + "\n").encode("utf-8")).hexdigest()
+        if wrapped not in text and not re.search(rf"Block {name} is in the file \S+ \(\d+ bytes, sha256 {spilled}\)", text):
+            missing.append(name)
+    return missing
+
+
+def run_verdict(args):
+    receipt_raw = read_bytes(args.receipt, "receipt")
+    receipt_sha, receipt = hashlib.sha256(receipt_raw).hexdigest(), receipt_raw.decode("utf-8", "replace")
+    receipt_commit(receipt, args.head, args.diff)
+    base, gated, trial = receipt_range(receipt)
+    if args.head != (trial or gated):
+        raise BadInput(f"--head {args.head} is not the PR head of the receipt: its `trial merge of:` sha when it has "
+                       f"one, else its `head:` ({trial or gated})")
+    data = read_bytes(args.answer, "verdict answer")
+    cmdline, code = run_record(args.run_dir, data, "--answer")
+    agent = call_of(cmdline)[0]
+    match = VERDICT_NAME.match(os.path.basename(args.answer))
+    if not match or match.group(2) != agent:
+        raise BadInput(f"{os.path.basename(args.answer)}: the verdict of this {agent} call is named "
+                       f"merge-r<k>-{agent}[-retry].out in $EV")
+    if os.path.realpath(args.answer) == os.path.realpath(os.path.join(args.run_dir, "out.log")):
+        raise BadInput(f"{args.answer} is the run's out.log: check the copy in $EV")
+    round_no, retry = int(match.group(1)), bool(match.group(3))
+    verdict_first(args, agent, round_no, retry, receipt_sha)
+    effort = effort_of(cmdline)
+    prompt_sha = verify_prompt(args.run_dir, args.prompt)
+    lacking = prompt_blocks(args.prompt, [("DIFF", args.numbered_diff), ("RECEIPT", args.receipt),
+                                          ("CI_CHECKS", args.ci_file)])
+    if lacking:
+        raise BadInput(f"--prompt {args.prompt} does not hold {', '.join(lacking)} as --numbered-diff, --receipt and "
+                       "--ci-file give them: the verdict is checked against what the agent was sent")
+    ctx = Context(argparse.Namespace(diff=args.numbered_diff, receipt=None, plan=None, request=None, ev=None,
+                                     repo=None, base=None, proof_dir=None))
+    if args.repo:
+        verify_numbered_diff(args.repo, receipt, args.numbered_diff, "--numbered-diff")
+    names = ci_names(args.ci_file)
+    out = {"result": "MALFORMED", "reasons": [], "agent": agent, "provider": AGENT_CLI[agent][1], "head": args.head,
+           "diff": args.diff, "round": round_no, "retry": retry, "answer_file": os.path.basename(args.answer),
+           "answer_sha256": hashlib.sha256(data).hexdigest(), "run_dir": os.path.abspath(args.run_dir),
+           "run_cmdline": cmdline, "run_exit": code, "effort": effort, "checked": [], "blockers": [],
+           "receipt_sha256": receipt_sha, "receipt_head": gated, "receipt_base": base, "trial_merge_of": trial,
+           "numbered_diff_sha256": hashlib.sha256(read_bytes(args.numbered_diff, "numbered diff")).hexdigest(),
+           "diff_verified": bool(args.repo), "prompt_sha256": prompt_sha,
+           "ci_file_sha256": hashlib.sha256(read_bytes(args.ci_file, "CI checks file")).hexdigest()}
+    text = data.decode("utf-8", "replace")
+    reasons = out["reasons"]
+    if code != 0:
+        reasons.append(f"the run exited {code}")      # its answer is still read: a BLOCK in it is never lost
+    blocks = json_objects(text, {"verdict", "blockers"})
+    every = json_objects(text, {"verdict", "blockers"}, nested=True)
+    if len(blocks) != 1:
+        reasons.append("no JSON block with `verdict`" if not blocks else f"{len(blocks)} JSON blocks, not exactly one")
+    for block in blocks:
+        verdict = block.get("verdict")
+        blockers = block.get("blockers")
+        if verdict not in ("APPROVE_MERGE", "BLOCK"):
+            reasons.append(f"verdict {verdict!r} is not APPROVE_MERGE or BLOCK")
+        if not isinstance(blockers, list):
+            reasons.append("`blockers` is missing or not a list")
+        elif verdict == "APPROVE_MERGE" and blockers:
+            reasons.append("APPROVE_MERGE with blockers: it counts as BLOCK")
+        elif verdict == "BLOCK" and not blockers:
+            reasons.append("BLOCK with no blocker: name each problem, where it is and the fix")
+        for key, want in (("head", args.head), ("diff", args.diff)):
+            if str(block.get(key, "")).strip().lower() != want:
+                reasons.append(f"`{key}` {str(block.get(key))[:70]!r} is not the {key} asked about ({want})")
+        checked = block.get("checked")
+        checked = [str(c).strip() for c in checked] if isinstance(checked, list) else []
+        out["checked"] = checked
+        if sorted(checked) != sorted(CHECKED):
+            reasons.append(f"`checked` must list exactly {', '.join(CHECKED)}, each once")
+    n = 0
+    for block in every:                       # every blocker of every verdict object, nested ones included
+        for entry in block.get("blockers") if isinstance(block.get("blockers"), list) else []:
+            n += 1
+            bad = blocker_problems(ctx, receipt, names, entry, n)
+            reasons += bad
+            item = entry if isinstance(entry, dict) else {"problem": str(entry)}
+            out["blockers"].append({**{key: str(item.get(key, ""))[:600] for key in ("kind", "location", "problem", "fix")},
+                                    "verified": not bad})
+    if effort == "low":
+        reasons.append("the verdict ran at low effort: it is asked at medium or the agent's default")
+    if blocks_merge(every):
+        out["result"] = "BLOCK"                   # never lost to a format error or an exit code: fix it, ask again
+        return out, 1 if reasons else 0
+    out["result"] = "MALFORMED" if reasons else "APPROVE_MERGE"
+    return out, 1 if reasons else 0
+
+
 def json_any(text):
     """The first adjudication or rebuttal object in the text, or None."""
     found = json_objects(text, {"adjudication", "rebuttal_response"})
@@ -1421,8 +1822,16 @@ def main(argv):
                        help="the UI-VISUAL `no` describes what the images do not show: the seat counts as unable_to_view")
     check.add_argument("--ext-pay-requested", metavar="SENTENCE",
                        help="the request's sentence asking for an external payment link: a STORE-EXT-PAY `yes` goes to a human")
-    check.add_argument("--plan", metavar="FILE", help="the converged plan contract")
-    check.add_argument("--signatures", metavar="FILE", help="the plan's changed public signatures, one per line")
+    check.add_argument("--plan", metavar="FILE",
+                       help="the converged plan contract (required unless the receipt's tier is S or XS); its "
+                            "changed_signatures are the signatures to search for")
+    check.add_argument("--signatures", metavar="FILE",
+                       help="$EV/signatures.txt: must hold the plan's changed_signatures, one per line")
+    check.add_argument("--derived-signatures", metavar="FILE",
+                       help="$EV/signatures-derived.txt, the signatures the gate derived from the diff (required when "
+                            "the receipt's `signatures:` line names any)")
+    check.add_argument("--prompt", metavar="FILE",
+                       help="the prompt file build_prompt.py wrote: its sha256 must be the one the run recorded")
     check.add_argument("--prior", type=int, default=0, metavar="N", help="number of PRIOR_FINDINGS entries sent (F1..FN)")
     check.add_argument("--prior-severity", action="append", default=[], metavar="F<n>=P0|P1|P2",
                        help="the severity prior finding F<n> was raised at; required once for each of F1..FN")
@@ -1458,6 +1867,22 @@ def main(argv):
     merge.add_argument("--numbered-diff", metavar="FILE",
                        help="the numbered diff the reviewers saw; required with --adjudication, to verify a rebuttal's citation")
     merge.add_argument("--repo", metavar="DIR", help="a checkout that holds --head; required with --adjudication")
+    verdict = sub.add_parser("verdict", help="check the independent merge verdict (handover.md, closing step 5)")
+    for flag, text in (("--answer", "$EV/merge-r<k>-<agent>[-retry].out, the untouched answer"),
+                       ("--run-dir", "its run directory: out.log is --answer byte for byte, exit 0"),
+                       ("--receipt", "the full-mode gate receipt of the PR head (or its trial merge)"),
+                       ("--head", "the PR head sha: the receipt's head (or `trial merge of:`)"),
+                       ("--diff", "the 64-hex diff fingerprint: the receipt's `diff:`"),
+                       ("--numbered-diff", "the numbered diff sent as the DIFF block"),
+                       ("--ci-file", "$EV/ci-checks.json, sent as the CI_CHECKS block")):
+        verdict.add_argument(flag, required=True, help=text)
+    verdict.add_argument("--repo", metavar="DIR", help="a checkout holding the receipt's base and head: --numbered-diff "
+                         "must be their numbered diff")
+    verdict.add_argument("--prompt", required=True, metavar="FILE",
+                         help="the prompt file build_prompt.py wrote for the call: the run recorded its sha256, and it "
+                              "holds the DIFF, RECEIPT and CI_CHECKS blocks of --numbered-diff, --receipt, --ci-file")
+    verdict.add_argument("--first", metavar="FILE", help="the verdict output of the first answer; required for, and only "
+                         "for, a `-retry` answer")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
@@ -1466,7 +1891,7 @@ def main(argv):
         parser.print_usage(sys.stderr)
         return 2
     try:
-        out, code = run_check(args) if args.command == "check" else run_merge(args)
+        out, code = {"check": run_check, "merge": run_merge, "verdict": run_verdict}[args.command](args)
     except BadInput as err:
         print(json.dumps({"verdict": None, "errors": [str(err)]}))
         print(f"error: {err}", file=sys.stderr)

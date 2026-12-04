@@ -2,10 +2,21 @@
 """The budget of a root task and the digest of its newest failure (unblock.md).
 
 Usage:
-  budget.py <journal> [--subtasks N] [--now <iso time>] [--gate-dir G | --log FILE]
+  budget.py <root journal> [--subtask-journal FILE]... [--subtasks N] [--now <iso time>]
+            [--gate-dir G | --log FILE]
 
-<journal> is `$ROOT/.aas/tasks/<slug>.md`; the register of detached runs is
-read from `<slug>.runs` beside it (it may not exist yet).
+<root journal> is `$ROOT/.aas/tasks/<slug>.md` of the root task; the register
+of detached runs is read from `<slug>.runs` beside it (it may not exist yet).
+
+Subtasks spend the root's budget (unblock.md, T4). Their journals are the
+`<sub slug>.md` beside the root journal that its `split: <sub slug> …` lines
+name, plus every --subtask-journal FILE; a `split:` line whose journal does
+not exist yet is printed and not counted. A subtask journal's first
+`request:` line must read `request: subtask of <root slug> — <title>`; the
+root journal's must not (give the root journal instead). Each subtask's
+unblock steps and active minutes (with its own `<sub slug>.runs`) are added
+to the root's, each counted from its own origin but never from before the
+root's; spans that overlap across journals count once.
 
 Counts from the `request:` line, or from the newest `unblocked:` line that
 carries the user's words (any `unblocked:` line except the resume forms
@@ -34,8 +45,9 @@ Active minutes, computed twice; the larger counts:
 Two calls that ran in parallel are taken away once. Partial minutes are
 rounded up. A run outside every session interval is printed.
 
---subtasks N   the number of subtasks the task was split into; the minute
-               limit 180 is multiplied by 1 + min(N-1, 3)/2 (unblock.md).
+--subtasks N   optional check: the number of subtask journals found must
+               be N. The minute limit 180 is multiplied by
+               1 + min(n-1, 3)/2, n = the subtask journals found (unblock.md).
 --gate-dir G   the gate directory `$EV/gate-<short head>` of a gate that is
                not CLEAR: prints `digest: <12 hex>`, the sha256 of the
                receipt's reasons plus the last 20 lines of every command run
@@ -52,9 +64,10 @@ which is the text a `budget_exceeded:` line copies.
 
 Exit codes: 0 one more step fits (a < 10 and m < limit); 1 the budget is
 spent: write `budget_exceeded:` and go to T5; 3 the budget fits but
---gate-dir shows the same failure 3 times in a row (unblock.md, T1 row 14);
+--gate-dir shows the same failure 3 times in a row (unblock.md, T1 row 15);
 2 usage error, a journal not named `<slug>.md` or that cannot be read, no
-`request:` line, a line that carries a journal prefix (SKILL.md's journal
+`request:` line, a root journal that is a subtask's, a subtask journal that
+does not name this root, --subtasks that differs from the journals found, a line that carries a journal prefix (SKILL.md's journal
 table) but no readable time before it, an
 unreadable register line, or a --gate-dir with no receipt, a CLEAR receipt,
 or a newer receipt beside it.
@@ -79,11 +92,15 @@ PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:",
             "steer:", "snapshot:", "gate:", "review:", "call:", "vote_self:", "repro:", "CI:", "exited:",
             "worktree_files:", "red_seen:", "guard_pinned:", "red_signal_amended:", "tmp:", "reviewer_down:",
             "root_cause:", "narrowed:", "audit_rework:", "unblock[T", "gate_diagnostic:", "ladder reset:",
-            "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:")
+            "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:",
+            "reviewer_up:", "rebased:", "split:", "merge_verdict:", "land_queue:", "land_item:", "pr:")
 # A journal line gone wrong: up to two tokens holding a digit (a time in another form), then a prefix.
 UNTIMED = re.compile(r"^\s*(?:[-*]\s+)?(?:\S*\d\S*\s+){0,2}(" + "|".join(re.escape(p) for p in PREFIXES) + ")")
 CLASS = re.compile(r"^\]\s*([A-Za-z][A-Za-z_-]*)(?=\s|:|$)")
 RUN_DIR = re.compile(r"\brun=(\S+)")
+SLUG = r"[a-z0-9][a-z0-9-]{0,39}"
+SPLIT = re.compile(rf"^split:\s*({SLUG})(?=\s|$)")
+SUBTASK_OF = re.compile(rf"^request:\s*subtask of\s+({SLUG})(?=\s|$)")
 NORMALISE = [
     (re.compile(r"(?<![\w.~-])(?:/[^\s/:'\"()\[\],;]+){2,}/?"), "<path>"),
     (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<uuid>"),
@@ -321,20 +338,12 @@ def unblock_steps(entries):
     return found
 
 
-def compute(lines, subtasks, now, runs):
-    entries = parse(lines)
-    first = origin_index(entries)
-    origin, origin_text = entries[first]
-    out = [f"counted from {fmt(origin)}: {origin_text[:100]}"]
+def clip(spans, origin):
+    return [(max(a, origin), b) for a, b in spans if b > max(a, origin)]
 
-    steps = 0
-    for stamp, text, _, cls, counted in unblock_steps(entries[first + 1:]):
-        if not counted:
-            out.append(f"step not counted ({cls}): {text[:100]}")
-            continue
-        steps += 1
-        out.append(f"step {steps}: {text[:100]}")
 
+def journal_spans(entries, now, runs, out, tag):
+    """(sessions, call-line waits, run-directory waits, call dirs) of one journal."""
     sessions, open_at, last = [], None, None
     for stamp, text in entries:
         if text.startswith("session:"):
@@ -367,7 +376,7 @@ def compute(lines, subtasks, now, runs):
         call_dirs.add(work)
         run = runs.get(work)
         if run is None:
-            out.append(f"call run not in the register, no wait taken off: {r.group(1)}")
+            out.append(f"{tag}call run not in the register, no wait taken off: {r.group(1)}")
             continue
         registered, started, ended, gone = run
         if not gone and ended is not None:
@@ -376,21 +385,60 @@ def compute(lines, subtasks, now, runs):
                 and (span[1] - span[0]).total_seconds() <= CALL_CAP:
             run_waits.append(span)
         else:
-            out.append(f"call wait not verifiable, none taken off: {r.group(1)}")
+            out.append(f"{tag}call wait not verifiable, none taken off: {r.group(1)}")
+    return sessions, line_waits, run_waits, call_dirs
 
-    for a, b in sessions:
-        a2 = max(a, origin)
-        if b > a2:
-            out.append(f"session {fmt(a2)} → {fmt(b)}: {(b - a2).total_seconds() / 60:.1f} min, of which "
-                       f"{overlap(union(line_waits), a2, b) / 60:.1f} min waiting on calls (call: lines)")
+
+def compute(lines, subtasks, now, runs, subs=()):
+    """The budget of a root task. `subs`: (slug, journal lines, register runs) of each subtask journal."""
+    entries = parse(lines)
+    first = origin_index(entries)
+    origin, origin_text = entries[first]
+    out = [f"counted from {fmt(origin)}: {origin_text[:100]}"]
+    journals = [("", entries, first, origin, runs)]
+    for slug, sub_lines, sub_runs in subs:
+        sub_entries = parse(sub_lines)
+        sub_first = origin_index(sub_entries)
+        sub_origin = max(origin, sub_entries[sub_first][0])
+        out.append(f"subtask {slug}: counted from {fmt(sub_origin)}")
+        journals.append((f"[{slug}] ", sub_entries, sub_first, sub_origin, sub_runs))
+
+    steps = 0
+    for tag, ents, idx, o, _ in journals:
+        for stamp, text, _, cls, counted in unblock_steps(ents[idx + 1:]):
+            if tag and stamp < o:      # a subtask's step from before the root's origin
+                continue
+            if not counted:
+                out.append(f"step not counted ({cls}): {tag}{text[:100]}")
+                continue
+            steps += 1
+            out.append(f"step {steps}: {tag}{text[:100]}")
+
+    sessions, line_waits, run_waits, call_dirs, per_journal = [], [], [], set(), []
+    for tag, ents, idx, o, jruns in journals:
+        js, lw, rw, cd = journal_spans(ents, now, jruns, out, tag)
+        per_journal.append((tag, o, js, jruns))
+        sessions += clip(js, o)
+        line_waits += lw
+        run_waits += rw
+        call_dirs |= cd
+    all_sessions = [s for _, _, js, _ in per_journal for s in js]
+
+    for tag, o, js, _ in per_journal:
+        for a, b in js:
+            a2 = max(a, o)
+            if b > a2:
+                out.append(f"{tag}session {fmt(a2)} → {fmt(b)}: {(b - a2).total_seconds() / 60:.1f} min, of which "
+                           f"{overlap(union(line_waits), a2, b) / 60:.1f} min waiting on calls (call: lines)")
     own_runs = []
-    for work, (registered, started, ended, gone) in sorted(runs.items()):
-        if work in call_dirs:
-            continue
-        end = ended if ended is not None else started
-        own_runs.append((started, end))
-        if end > origin and not any(a <= started and end <= b for a, b in sessions):
-            out.append(f"run outside every session: {work} {fmt(started)} → {fmt(end)}")
+    for tag, o, _, jruns in per_journal:
+        for work, (registered, started, ended, gone) in sorted(jruns.items()):
+            if work in call_dirs:
+                continue
+            end = ended if ended is not None else started
+            own_runs += clip([(started, end)], o)
+            if end > o and not any(a <= started and end <= b for a, b in all_sessions):
+                out.append(f"{tag}run outside every session: {work} {fmt(started)} → {fmt(end)}")
 
     by_journal = clipped_seconds(sessions, origin, union(line_waits))
     by_runs = clipped_seconds(sessions + own_runs, origin, union(run_waits))
@@ -403,16 +451,76 @@ def compute(lines, subtasks, now, runs):
     return out, steps < STEPS_LIMIT and minutes < limit, origin
 
 
+def read_journal(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read().splitlines()
+    except OSError as err:
+        raise BadInput(f"cannot read the journal {path}: {err.strerror}")
+
+
+def first_request(entries):
+    return next((text for _, text in entries if text.startswith("request:")), None)
+
+
+def subtask_journals(path, lines, explicit, now):
+    """[(slug, lines, runs)] of the subtask journals of the root journal `path`, and the lines to print."""
+    root_slug = os.path.basename(path)[:-3]
+    try:
+        request = first_request(parse(lines))
+    except BadInput as err:
+        raise BadInput(f"{path}: {err}")
+    parent = SUBTASK_OF.match(request or "")
+    if parent:
+        raise BadInput(f"{path} is the journal of a subtask of {parent.group(1)}: "
+                       f"give the root journal {parent.group(1)}.md (unblock.md, Budget)")
+    folder = os.path.dirname(path)
+    wanted, notes = [], []
+    for _, text in parse(lines):
+        m = SPLIT.match(text)
+        if m:
+            sub = os.path.join(folder, m.group(1) + ".md")
+            if os.path.isfile(sub):
+                wanted.append(sub)
+            else:
+                notes.append(f"subtask {m.group(1)}: no journal yet, not counted")
+    for sub in explicit:
+        if not sub.endswith(".md") or not os.path.isfile(sub):
+            raise BadInput(f"--subtask-journal {sub}: not a journal file `<sub slug>.md`")
+        wanted.append(sub)
+    found, seen = [], {os.path.realpath(path)}
+    for sub in wanted:
+        real = os.path.realpath(sub)
+        if real in seen:
+            if real == os.path.realpath(path):
+                raise BadInput(f"{sub} is the root journal itself, not a subtask")
+            continue
+        seen.add(real)
+        sub_lines = read_journal(sub)
+        try:
+            request = first_request(parse(sub_lines))
+        except BadInput as err:
+            raise BadInput(f"{sub}: {err}")
+        m = SUBTASK_OF.match(request or "")
+        if not m or m.group(1) != root_slug:
+            raise BadInput(f"{sub}: its first `request:` line must read `request: subtask of {root_slug} — <title>`")
+        found.append((os.path.basename(sub)[:-3], sub_lines, read_register(sub[:-3] + ".runs", now)))
+    return found, notes
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 2
-    path, rest, subtasks, now = argv[0], argv[1:], 0, datetime.now(timezone.utc)
+    path, rest, subtasks, now = argv[0], argv[1:], None, datetime.now(timezone.utc)
     gate = log = None
+    explicit = []
     while rest:
         flag = rest.pop(0)
-        if flag == "--subtasks" and rest and rest[0].isdigit():
+        if flag == "--subtasks" and rest and rest[0].isdigit() and subtasks is None:
             subtasks = int(rest.pop(0))
+        elif flag == "--subtask-journal" and rest:
+            explicit.append(rest.pop(0))
         elif flag == "--now" and rest:
             now = when(rest.pop(0))
         elif flag == "--gate-dir" and rest and gate is None and log is None:
@@ -423,13 +531,14 @@ def main(argv):
             raise BadInput(f"unexpected argument {flag}")
     if not path.endswith(".md"):
         raise BadInput(f"{path}: the journal is `<slug>.md`, beside its register `<slug>.runs`")
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError as err:
-        raise BadInput(f"cannot read the journal {path}: {err.strerror}")
+    lines = read_journal(path)
     runs = read_register(path[:-3] + ".runs", now)
-    out, fits, origin = compute(lines, subtasks, now, runs)
+    subs, notes = subtask_journals(path, lines, explicit, now)
+    if subtasks is not None and subtasks != len(subs):
+        raise BadInput(f"--subtasks {subtasks}, but {len(subs)} subtask journals were found "
+                       f"(`split:` lines and --subtask-journal)")
+    out, fits, origin = compute(lines, len(subs), now, runs, subs)
+    out[1:1] = notes
     repeated = False
     if gate is not None:
         digest = gate_digest(gate)

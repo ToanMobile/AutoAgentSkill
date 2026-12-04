@@ -101,11 +101,11 @@ This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measu
 - **one right-to-left capture** when the app supports RTL (it ships an RTL locale, or sets `supportsRtl`): Android `ar-XB` or a shipped RTL locale, iOS a right-to-left pseudo-language or a shipped RTL locale, web `dir="rtl"` with a shipped RTL locale.
 <!-- /rules:ui-images-required -->
 
-A state that cannot be staged in this environment goes into the report's "Open gaps / not verified" section with the reason. No image at all is `BLOCKED: proof required`.
+A required state that cannot be staged in this environment gets the journal line `needs_human: capture <state> of <screen> — <why>`, the same line in the `PROOF` block, and a row in the report's "Open gaps / not verified" section. A required state with neither an image nor that line keeps the gate `BLOCKED` (`gate.md` step 6); a reason in prose does not stand in for the line. No image at all is `BLOCKED: proof required`.
 
-**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. On Android every `adb` call names its device, `adb -s <serial>`: the one `gate.md` step 6 allows. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png` (the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
+**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. On Android every `adb` call names its device, `adb -s <serial>`: the one `gate.md` step 6 allows. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png`, `<state>` one of `with-data`, `loading`, `empty`, `error` (the base build's twin ends in `-before.png`; the gate finds the required states by these names; the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
 
-**Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row `labels` below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently.
+**Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row `labels` below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently, and `check_review.py` checks each reviewer's quoted visible text against it. An image with no rendering beside it counts as not viewed.
 
 | Platform | Capture command |
 |---|---|
@@ -122,6 +122,16 @@ Put back every device setting you changed (night mode, font scale, appearance) b
 - **At the gate and in CI:** only the saved flow runs, with the command of `gate.md` step 7. That run has no LLM in it (no `--analyze`, no `--api-key`, no `cloud`) and no key under `--clean-env`. The flow only brings the app to each state; the images and the measures still come from the commands of these tables.
 
 Robolectric with Roborazzi (Compose on the JVM) is welcome for fast layout and snapshot tests. It does not replace the on-device images: Canvas, PDF and WebView screens above all need a real render on an emulator or through a Maestro flow.
+
+**Every measure ends the same way.** The command or snippet of each item prints what failed, then, as its last line, `ui-measure: pass 0` or `ui-measure: fail <n>` (`<n>` the failing elements or pairs), and exits non-zero on `fail`. A tool that prints no such line (an axe run, an XCUITest audit, a `uiautomator dump`) is followed by a script that reads its output and prints the line. `gate_receipt.py` reads it from each `ui-measure-*.log`: `fail` or no line is `BLOCKED`. The web snippets below end with this helper; inside a test runner, assert `failing` is empty after the line instead of setting the exit code:
+
+```js
+function report(failing) {                      // the end of every measure: what failed, the line, the exit code
+  for (const f of failing) console.log(JSON.stringify(f));
+  console.log(`ui-measure: ${failing.length ? 'fail' : 'pass'} ${failing.length}`);
+  if (failing.length) process.exitCode = 1;
+}
+```
 
 **What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`, Flutter tests…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it. The stacks of the table: web (a headless browser; an Electron or Tauri app through Playwright), Android (an emulator, `adb -s <serial>`), iOS (a simulator, an XCUITest run by `xcodebuild test`), Flutter (`flutter test`, widget or `integration_test`; images from `flutter test --update-goldens` are proof images, not measures) and native desktop (the repo's UI tests over the platform's accessibility tree; macOS: XCUITest as for iOS). On Android and iOS, `maestro --device <id> hierarchy` is another source of nodes (`bounds`, `text`, `accessibilityText`) for `clipping` and `labels`, checked like the `uiautomator dump` nodes. The first four rows are the required measures of §3.
 
@@ -152,15 +162,70 @@ const result = await page.$$eval('a,button,input,select,textarea,[role=button],[
   }
   return { small, close };          // small: under 44 px; close: closer than 8 px (a negative gap is an overlap)
 });
+report([...result.small.map(s => ['small', ...s]), ...result.close.map(c => ['close', ...c])]);
 ```
 
 Both lists go into the measurement log. A pair you judge harmless (two links in one sentence) is still listed; say why in the report rather than removing it from the log.
 
-**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio.
+**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio. On the web without axe, this snippet does it for every visible element with its own text (large text: at least 24 px, or 18.66 px and bold):
+
+```js
+const pairs = await page.$$eval('body *', els => {
+  const lin = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const rgba = s => { const v = (s.match(/[\d.]+/g) || []).map(Number); return [v[0], v[1], v[2], v[3] ?? 1]; };
+  const over = (f, b) => [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3]));     // blend a colour over the one behind
+  const back = e => { const layers = [];
+    for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor);
+      if (c[3] > 0) layers.push(c); if (c[3] === 1) break; }
+    return layers.reverse().reduce((b, c) => over(c, b), [255, 255, 255]); };
+  const L = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  return els.filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
+                         && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden')
+    .map(e => { const s = getComputedStyle(e), b = back(e), f = over(rgba(s.color), b);
+      const [L1, L2] = [L(f), L(b)].sort((x, y) => y - x), px = parseFloat(s.fontSize);
+      return { text: e.textContent.trim().slice(0, 40), fg: f, bg: b, lin: [...f, ...b].map(lin), L1, L2,
+               ratio: (L1 + 0.05) / (L2 + 0.05), min: px >= 24 || (px >= 18.66 && +s.fontWeight >= 700) ? 3 : 4.5 }; });
+});
+pairs.forEach(p => console.log(JSON.stringify(p)));
+report(pairs.filter(p => p.ratio < p.min));
+```
+
+**A limit, said plainly: contrast is never measured from pixels.** Every route above reads colours: computed styles, an audit of the accessibility tree, or the theme's tokens (Android and desktop). Text drawn over an image or a gradient, a colour a canvas, a WebView or a custom-drawn view paints, and anti-aliasing are not measured. For those the proof image is the only evidence: the reviewers judge them under `UI-VISUAL`, and the report's "Open gaps / not verified" section names each such text as `contrast: not measured (drawn over <image|gradient|canvas>)`.
+
+**Android, from the `uiautomator dump`.** The dump itself prints no verdict; this script reads it for `hit-targets` or `labels` (a node counts as labelled when it or a node inside it has `text` or `content-desc`, as TalkBack reads it):
+
+```sh
+python3 - "$EV/ui.xml" "$(adb -s <serial> shell wm density | grep -o '[0-9]*$')" hit-targets <<'EOF'
+import re, sys, xml.etree.ElementTree as ET
+dump, density, item = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+box = lambda n: [int(v) for v in re.findall(r"-?\d+", n.get("bounds", ""))]
+nodes = [n for n in ET.parse(dump).iter("node") if n.get("clickable") == "true" and len(box(n)) == 4
+         and box(n)[2] > box(n)[0] and box(n)[3] > box(n)[1]]
+dp, name = lambda px: px * 160 / density, lambda n: n.get("resource-id") or n.get("class")
+fail = []
+if item == "labels":
+    fail = [name(n) for n in nodes if not any(m.get("text") or m.get("content-desc") for m in n.iter("node"))]
+else:
+    fail = [("small", name(n), dp(b[2] - b[0]), dp(b[3] - b[1])) for n in nodes for b in [box(n)]
+            if dp(b[2] - b[0]) < 48 or dp(b[3] - b[1]) < 48]
+    for i, a in enumerate(nodes):
+        for c in nodes[i + 1:]:
+            if a in c.iter("node") or c in a.iter("node"):
+                continue
+            x, y = box(a), box(c)
+            gap = dp(max(x[0] - y[2], y[0] - x[2], x[1] - y[3], y[1] - x[3]))
+            if gap < 8:
+                fail.append(("close", name(a), name(c), gap))
+for f in fail:
+    print(f)
+print("ui-measure: %s %d" % ("fail" if fail else "pass", len(fail)))
+sys.exit(1 if fail else 0)
+EOF
+```
 
 **Labels on the numbers — strict.**
 
-- A measurement is `[ran]` only when its command ran during this gate through the run command of `gate.md` step 10, with its output in `$EV/ui-measure-<item>[-<screen>].log`. For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping` (`ui-measure-contrast-cart.log`). `gate_receipt.py` checks each log (run_logged's `exit=0` and `env=clean` lines, written after the gate started) and writes `ui measures: <item>=ok|…` on the receipt; `done_check.py` reads that line. The report's "Source" column names the log.
+- A measurement is `[ran]` only when its command ran during this gate through the run command of `gate.md` step 10, with its output in `$EV/ui-measure-<item>[-<screen>].log`. For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping` (`ui-measure-contrast-cart.log`). `gate_receipt.py` checks each log (run_logged's `exit=0` and `env=clean` lines, written after the gate started, and the last `ui-measure:` line, which must say `pass`) and writes `ui measures: <item>=ok|…` on the receipt; `done_check.py` reads that line. The report's "Source" column names the log.
 - **Nothing here can take a measure** (no browser, emulator, simulator or display on this machine, or the repo has no runner for its stack): save the failed attempt, command and output, as `$EV/ui-measure-unavailable.log` and write `needs_human: UI measures for <screen> — <reason>` (one item only: `needs_human: measure <item> on <screen> — <reason>`). The gate shows `<item>=unavailable`, the review runs, the report stays `NOT DONE` and the task is never auto-merged until a human closes that line by its id (`done_check.py`). A standard of §3 outside the four is written `not measured`, with the reason.
 - A value you read off an image or estimated from the code is `[agent-reported]`, never `[ran]`, and never counts as the evidence this section asks for.
 
@@ -192,7 +257,7 @@ These are **blocking items**, severity P1. The evidence is `file:line` in the di
 | `UI-COPY` | Does the diff leave placeholder text, a vague label, or an error message that does not tell the user what to do? |
 | `UI-L10N` | In a repo that has a localisation mechanism: does the diff add a user-facing string as a literal outside it, or add a key that is missing from a shipped locale with no `needs_human: translate <keys> — <locale>` line for that locale? (A repo with none, which the `l10n: not applicable — <reason>` record in the `PROOF` block shows: answer `no`, citing a diff line that adds the string.) |
 | `UI-VISUAL` | Open each proof image: is there any overflow, clipping, overlap, misalignment, hard-to-read text, a state in the image that does not match the diff's change, or a difference from its `-before` image that the diff does not explain? |
-| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by the minimum image set above, or the `-before` image of a screen that exists on the base, with no reason given in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
+| `UI-PROOF` | Does the image set in the `PROOF` block lack a state or viewport required by the minimum image set above, or the `-before` image of a screen that exists on the base, with no `needs_human: capture <state> of <screen> — <why>` line for it in that block; or does its measurement table label a UI number `[ran]` with no measuring log named beside it or listed on the receipt? |
 
 <!-- /rules:ui-items -->
 
@@ -200,7 +265,7 @@ These are **blocking items**, severity P1. The evidence is `file:line` in the di
 
 - A reviewer that cannot open the images answers `unable_to_view` and lists the files it could not open. It never answers `no` for an image it did not see. A reviewer whose preflight says `images=no` gets the text renderings of §5 instead and answers the other `UI-*` items from them; its `UI-VISUAL` is `unable_to_view`.
 - A reviewer that answers `yes` or `no` lists every image it opened as `image:<file name>` with one line saying what that image shows (the screen, the state, one visible text). You check each line against the image.
-  - **A `no`** whose description does not match the image proves nothing: record it with `check_review.py check --visual-mismatch "<what the image shows>"` (`review.md` §8); that reviewer then counts as `unable_to_view` for every image.
+  - **A `no`** whose description does not match the image proves nothing; that reviewer then counts as `unable_to_view` for every image. `check_review.py check` records it by itself when the quoted visible text is not in the image's text rendering (`visual_mismatch: auto — …`, `review.md` §8); an unquoted description makes the `no` inconclusive. `--visual-mismatch "<what the image shows>"` remains for a screen whose rendering is `text rendering: none` and for a mismatch you see yourself.
   - **A `yes` is never downgraded by you.** You may not turn a reported defect into `unable_to_view`, however doubtful its description looks. Ask that reviewer once more, with the image-only call of `reviewers.md` (route 2). Record its answer with `check_review.py check --images-answer` (`reviewers.md`); without that the review's own `UI-VISUAL` entry stands. If the answer is still `yes`, the finding stands and the verdict is `REWORK`; if it is now `no` with a matching description, it is a `no`.
 - **When your own CLI cannot open an image**, you cannot check a description against it. Say so in the `call:` line of that review, after its fields: `— author could not open <files>`, and let the reviewers check each other: an image then counts as viewed only when **both** independent reviewers list it and their two descriptions agree on the screen, the state and one visible text. Where they disagree, ask both once more by route 2; still no agreement → the image was not viewed. With a stand-in in one seat there is nobody to cross-check, and the image was not viewed.
 - An image is **viewed** when at least one independent reviewer (a different provider from the author; a stand-in does not count) gave a `yes` or `no` that lists it with a matching description.

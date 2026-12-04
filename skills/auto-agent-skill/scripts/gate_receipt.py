@@ -7,7 +7,7 @@ Usage:
                   [--gate-file PATH]... [--scope-add PATH]... [--dep-advisories N]
                   [--proof-not-needed WHY] [--visual-pair BEFORE=AFTER]... [--coverage TEXT]
                   [--trial-merge-of SHA] [--sec001-confirmed PATH:LINE=N<k>]...
-                  [--sec002-confirmed PATH:LINE=N<k>]...
+                  [--sec002-confirmed PATH:LINE=N<k>]... [--runs <G>] [--ci-run $EV/ci-run-<id>.json]...
 
 Run it from the root of the checkout under gate, with the tree committed, or
 pass that checkout as --repo DIR (relative <G>, --journal, --plan and --ev are
@@ -19,7 +19,8 @@ prints the receipt. "This gate" below means written after <G>/static.txt.
 
 Computed, never declared:
   base, head, clean tree, and HEAD unchanged since <G> was named; `check_plan.py
-  selfcheck` of the plan, which must PASS (plan.md §4); hidden files
+  selfcheck` of the plan, which must PASS (plan.md §4); `check_plan.py
+  verify-approved`, for every kind and tier (not exit 0: UNVERIFIED); hidden files
   (skip-worktree, assume-unchanged); the diff fingerprint (diff_fingerprint.py);
   the change set against the scope of the newest `spec:` journal line
   (`scope=<path>[,<path>…]`, no path with a space; `kind=`, `priority=P<n>` and the `AC-<n>:` ids
@@ -27,13 +28,31 @@ Computed, never declared:
   and a `decision:` line naming `scope=<it>`;
   the risk areas: the plan's `risk_areas` plus the areas a changed path or an
   added production line shows (production.md §1; AREA_CONTENT: SQL, routes,
-  payment SDKs, SwiftUI/Compose/Flutter views); one the plan does not declare
-  active is `BLOCKED: plan: undeclared risk area`;
+  payment SDKs, SwiftUI/Compose/Flutter views; auth code on added or removed
+  lines for SEC); one the plan does not declare active is `BLOCKED: plan:
+  undeclared risk area`;
+  the merge risk per area SEC, DATA, API, ROLLOUT: `found <path:line> (<what>)`,
+  `none` or `cannot tell` (gate.md step 2), on the receipt and as `merge_risk`
+  in receipt.json; it never blocks the gate (done_check.py blocks the merge);
+  the changed public symbols, written to $EV/signatures-derived.txt
+  (`<name> — <added|removed|changed> <path>:<line>`), and how many removed or
+  changed ones the plan's changed_signatures does not name;
+  SAST runs <G>/sast-<tool> (semgrep with a repo config, bandit, gosec,
+  brakeman) over the changed files, every config flag naming the base's
+  config copied to <G>/sast-config/ (gate.md step 3);
   the tier, by the rules of plan.md §3: L, XS, S or M (see TIER);
   static.txt and locked.txt, each checked against a fresh run of
   static_check.py and locked_files.py on the same diff, with the plan's
   `production_paths` passed as --production-path; store.txt, required when
   store_check.mobile_kind() finds a mobile project;
+  the HOME of every run directory (its `home` file: a real HOME needs
+  `gate_home: real` in .aas/config; a linked credential path a big
+  `decision:` with `home_allow=<path>`); each --ci-run file (gate.md step 7:
+  a read-only token, local actions checked too, an artifact commit of test
+  or golden data only);
+  a command's duration against gate_total_minutes of .aas/config (default 30);
+  in scoped mode, every test file of the dependants output run by the scoped
+  test command;
   the secret scanners: gitleaks and trufflehog when installed, whether or not
   the repo configures them, and every scanner the base configures (a
   configured one that did not run blocks; not installed here, a fresh
@@ -66,22 +85,29 @@ Computed, never declared:
   ORACLE.json against `check_plan.py oracle-spec` (a refusal is `oracle spec
   refused — <its message>`); the oracle run directory
   <G>/oracle[-r<k>], which must be this skill's `oracle.py <base> --spec
-  <G>/ORACLE.json [--head HEAD] [--compile-red <oracle_compile_red>]` (its
+  <G>/ORACLE.json [--head HEAD] [--compile-red <oracle_compile_red>]` (no flag
+  runs as block, oracle.py's default; its
   exit code and result lines become <G>/oracle.txt);
   for kind behaviour, a `red_seen:` line of this wave and a non-empty
   $EV/red-<test>.log per red→green test (characters outside A-Za-z0-9._-
-  written `_`), and a `red_signal_amended:` line
+  written `_`), bound to its run (the out.log of $EV/red-<test>[-r<k>]/, or a
+  run_logged.py run log with its head=/cmd=/exit lines) of the plan's cmd at
+  the red_seen: commit (with --trial-merge-of: in merge-base..PR head;
+  `rebased: <old> -> <new>` lines followed), or `red_seen: adopted <sha>` with
+  <sha> the PR head and red_green=proven; and a `red_signal_amended:` line
   written before the wave's first `gate:` line that quotes a line of that log;
   the `guard_pinned:` blobs against HEAD and, per pinned guard, a green
   <G>/char-<n> and <G>/char-<n>-head pair whose logs name it, each run of
   the test runner of a --source line or of a plan entry (its program, leading
   options and subcommand), with no shell operator; each existing_unchanged
   test named in a green test log;
-  the mutation runs <G>/mutation-AC-<n> (`oracle.py mutate --base <base>
-  --spec <G>/ORACLE.json --ac AC-<n> --patch $EV/mutation-AC-<n>.diff`, exit
-  0 with `mutation: AC-<n> killed by <test>`, only after red_green=proven;
-  tier L: every AC with a plan red→green entry, tier M of kind behaviour: at
-  least one);
+  the mutation runs, only after red_green=proven, tier L and tier M of kind
+  behaviour, every AC with a plan red→green entry: <G>/mutation-auto
+  (`oracle.py mutate --auto … --out $EV/mutation-auto.json`; kills counted
+  from its out.log `mutant i/n …` lines, the JSON bound by the `mutation: auto
+  json sha256` line and agreeing), in which the AC kills at least one mutant, else <G>/mutation-AC-<n> (`oracle.py mutate
+  --base <base> --spec <G>/ORACLE.json --ac AC-<n> --patch
+  $EV/mutation-AC-<n>.diff`, exit 0 with `mutation: AC-<n> killed by <test>`);
   area evidence $EV/prod-<AREA>-<n>.log of this gate with run_logged.py's
   exit and clean-env lines in it (PERF: p50=, p95=, p99= or count=, and
   data_size= or concurrency=; `indicative` prints `PERF: indicative`), or
@@ -91,7 +117,9 @@ Computed, never declared:
   the result, its reasons, and the "only blocking reason" line.
 
 Declared (printed with `(declared)`): --mode (a tier L task must be full),
---role (lint, full-lint, build, test, format), --gate-file (the same paths
+--role (lint, full-lint, build, test, format; with --runs <G>, each run
+directory's own `role` and `source` files count, and a flag that says
+otherwise is UNVERIFIED), --gate-file (the same paths
 given to locked_files.py; every repo script a command runs directly must be
 one), --scope-add (a path a big decision added: a `decision:` line with
 `class: big` names it as a whole word; never the root, a glob or `..`),
@@ -99,7 +127,8 @@ one), --scope-add (a path a big decision added: a `decision:` line with
 or upgrades; needed when the audit exits non-zero), --proof-not-needed
 (refused when UI is active), --visual-pair (the before and after capture of a
 visual-only change, refused when the plan has a red→green test that is not
-visual; $G/visual.txt holds one `AC-<n>: <measurement> before
+visual or no visual entry, and needed for a visual-only plan; a `proof:<name>`
+entry needs proof/<name>-before.png=proof/<name>.png; $G/visual.txt holds one `AC-<n>: <measurement> before
 <value> after <value>` line per AC), --coverage, --trial-merge-of (checked:
 HEAD is a merge of BASE and that commit), and --sec001-confirmed /
 --sec002-confirmed (a SEC-001 or SEC-002 hit of static.txt that a human
@@ -228,7 +257,96 @@ AREA_CONTENT = {
                          r"\bcom\.android\.billingclient\b")],
     "UI": [re.compile(r"^\s*import\s+SwiftUI\b|:\s*View\s*\{|\bsome\s+View\b|@Composable\b|"
                       r"\bextends\s+(?:StatelessWidget|StatefulWidget)\b|\bWidget\s+build\(")],
+    # Authentication and authorisation (merge risk SEC): read on added AND removed production lines.
+    "SEC": [re.compile(r"(?i)authori[sz]|authenticat|permission|jwt|jsonwebtoken|(?<![a-z])sessions?(?![a-z])|"
+                       r"csrf|xsrf|\bbcrypt\b|\bscrypt\b|\bargon2\w*|\bpbkdf2\w*|password_?hash|hash_?password|"
+                       r"(?:check|verify)_?password|\bpasswordEncoder\b|\blogin_required\b|\bpermission_required\b|"
+                       r"\bjwt_required\b|\bpassport\.\w+|\bapp\.use\(\s*\w*auth|\b(?:create|alter|drop)\s+policy\b|"
+                       r"\brow\s+level\s+security\b"),
+            re.compile(r"(?<=[a-z_])Sessions?(?![a-z])|@PreAuthorize\b|@PostAuthorize\b|@Secured\b|@RolesAllowed\b|\brequireAuth\w*|\bisAdmin\b|"
+                       r"\bis_admin\b|\bis_superuser\b|\bisSuperuser\b|\bcanActivate\b|\bhasRole\(|\bhasAnyRole\(|"
+                       r"\bhasAuthority\(|\b(?:check|require|has|is)_?(?:any_?)?[Rr]oles?\b|"
+                       r"\brole\s*(?:==|!=|===|!==)|\.roles?\s*(?:==|!=|===|!==|\.includes\(|\.contains\()")],
 }
+# Merge risk (J1): what makes a change unsafe to merge without a human, read from the diff itself.
+DATA_RISK = [
+    (re.compile(r"(?is)\bdrop\s+(?:table|column|index|view|schema|database|constraint|type|sequence|trigger|"
+                r"materialized\s+view)\b"), "DROP"),
+    (re.compile(r"(?is)\btruncate\b"), "TRUNCATE"),
+    (re.compile(r"(?is)\balter\s+table\b.*\b(?:drop|rename)\b"), "ALTER … DROP|RENAME"),
+    (re.compile(r"(?is)\brename\s+(?:table|column)\b|\brename_(?:column|table)\b|\bRenameField\b|\bRemoveField\b|"
+                r"\bDeleteModel\b|\bop\.drop_(?:column|table)\(|\bremove_column\b|\bdrop_table\b|\.dropTable\("),
+     "RENAME/DROP"),
+    (re.compile(r"(?is)\bdelete\s+from\s+[\w.\"`\[\]]+(?!.*\bwhere\b)"), "DELETE without WHERE"),
+    (re.compile(r"(?is)\bupdate\s+[\w.\"`\[\]]+\s+set\b(?!.*\bwhere\b)"), "UPDATE without WHERE"),
+    (re.compile(r"(?is)^(?=.*\badd\b)(?=.*\bnot\s+null\b)(?!.*\bdefault\b)"), "NOT NULL column with no default"),
+    (re.compile(r"(?is)^(?=.*\badd_column\b)(?=.*\bnull:\s*false\b)(?!.*\bdefault:)"), "NOT NULL column with no default"),
+    (re.compile(r"(?is)^(?=.*\bop\.add_column\()(?=.*\bnullable\s*=\s*False\b)(?!.*\bserver_default\b)"),
+     "NOT NULL column with no default"),
+    (re.compile(r"\bfallbackToDestructiveMigration\w*\b"), "fallbackToDestructiveMigration"),
+]
+MIGRATION_WORDS = {"migration", "migrations", "migrate", "alembic", "flyway", "liquibase"}
+# Changed public symbols (J7h) and exported symbols (J1 API): (pattern, top-level only).
+SIGNATURES = [
+    (re.compile(r"^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?"
+                r"(?:function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)"), False),
+    (re.compile(r"^\s*pub\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|const|static|mod|union)\s+(\w+)"),
+     False),
+    (re.compile(r"^\s*(?:@\w+\s+)*(?:public|open)\s+(?:(?:static|final|abstract|override|async|sealed|"
+                r"synchronized|virtual|partial|readonly|class|struct|func|fun|var|let|enum|interface|protocol|"
+                r"record|default|suspend|inline|data|const|extension)\s+)*(?:[\w<>\[\],.?]+\s+)??(\w+)\s*[(<:{=]"),
+     False),
+    (re.compile(r"^(?:async\s+)?def\s+([A-Za-z]\w*)\s*\("), True),
+    (re.compile(r"^class\s+([A-Za-z]\w*)"), True),
+    (re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w*)"), True),
+    (re.compile(r"^type\s+([A-Z]\w*)\s+(?:struct|interface|func|\w)"), True),
+    (re.compile(r"^(?:(?:public|open|override|suspend|inline|data|sealed|abstract|enum|internal)\s+)*"
+                r"(?:fun|class|interface|object)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)"), True),
+    (re.compile(r"^(?:abstract\s+|final\s+)?(?:interface|protocol|struct|enum)\s+([A-Za-z]\w*)"), True),
+]
+PROTO_DECL = re.compile(r"^\s*(?:(?:repeated|optional|required)\s+)?([\w.<>, ]+?)\s+(\w+)\s*=\s*(\d+)|"
+                        r"^\s*(rpc|message|enum|service)\s+(\w+)")
+GQL_FIELD = re.compile(r"^\s*(\w+)\s*(?:\([^)]*\))?\s*:\s*[\w\[\]!]+|^\s*(?:type|enum|input|interface)\s+(\w+)|"
+                       r"^\s*([A-Z][A-Z0-9_]+)\s*$")
+YAML_KEY = re.compile(r"^(\s*)(?:-\s+)?[\"']?([^\"'\s:#][^\"':#]*?)[\"']?\s*:(?:\s|$)")
+YAML_ITEM = re.compile(r"^(\s*)-\s+[\"']?([^\"'#:{}\[\]]+?)[\"']?\s*$")
+# A store or deployment step in a CI workflow (P6): never allowed in a CI-only run.
+WORKFLOW_DEPLOY = re.compile(
+    r"(?i)\b(?:npm|yarn|pnpm|bun|cargo|gem|twine|poetry|flit|hatch|dotnet\s+nuget|mvn|gradlew?|\./gradlew)\b[^\n#]*"
+    r"\b(?:publish|deploy|upload|push)\w*\b|\bdocker\s+(?:push|buildx\s+build\s[^\n]*--push)|\bgh\s+release\b|"
+    r"\bfastlane\b|\baltool\b|\bnotarytool\b|\btestflight\b|\bsemantic-release\b|\bgoreleaser\b|"
+    r"\bfirebase\s+(?:deploy|appdistribution)|\bvercel\b|\bnetlify\s+deploy|\bkubectl\s+(?:apply|rollout|set)\b|"
+    r"\bterraform\s+apply\b|\bhelm\s+(?:upgrade|install)\b|\baws\s+s3\s+(?:cp|sync)\b|\bgsutil\s+(?:cp|rsync)\b|"
+    r"\bflyctl\s+deploy\b|\bheroku\b|\bwrangler\s+(?:deploy|publish)\b|\bserverless\s+deploy\b|\bsls\s+deploy\b")
+WORKFLOW_USES_DENY = {"deploy", "deployment", "publish", "release", "releases", "pages", "testflight", "appstore",
+                      "playstore", "firebase", "pypi", "distribution", "upload", "store", "signing", "notarize"}
+WORKFLOW_USES_DENY_PREFIX = ("aws-actions/", "azure/", "google-github-actions/", "docker/login-action",
+                             "hashicorp/setup-terraform", "pulumi/", "superfly/", "cloudflare/", "amondnet/vercel")
+WORKFLOW_USES_ALLOW = ("actions/upload-artifact", "actions/download-artifact")
+# SAST (J8d): tool -> (exit code meaning findings, files of the base that configure it).
+SAST = {
+    "semgrep": (1, [".semgrep.yml", ".semgrep.yaml", ".semgrep"]),
+    "bandit": (1, [".bandit", "bandit.yml", "bandit.yaml"]),
+    "gosec": (1, [".gosec.json", ".gosec.yml"]),
+    "brakeman": (3, ["config/brakeman.yml", "config/brakeman.ignore"]),
+}
+# M6: the config flags of each SAST tool and the base files they may name, copied to <G>/sast-config/<same path>
+SAST_CONFIG = {
+    "semgrep": [(("--config", "-c", "-f"), (".semgrep.yml", ".semgrep.yaml", ".semgrep"))],
+    "bandit": [(("-c", "--configfile"), ("bandit.yml", "bandit.yaml", "pyproject.toml")), (("--ini",), (".bandit",))],
+    "gosec": [(("-conf",), (".gosec.json", ".gosec.yml"))],
+    "brakeman": [(("-c", "--config-file"), ("config/brakeman.yml",)),
+                 (("-i", "--ignore-config"), ("config/brakeman.ignore",))],
+}
+CREDENTIAL_HOME = (".npmrc", ".netrc", ".aws", ".ssh", ".docker", ".config/gh", ".git-credentials", ".pypirc",
+                   ".gem/credentials", ".kube")
+UI_STATES = ("with-data", "loading", "empty", "error")
+STATE_WORDS = {"loading": re.compile(r"(?i)\bloading\b|\bisLoading\b|\bskeleton\b|\bspinner\b|"
+                                     r"CircularProgress|ProgressView|ActivityIndicator"),
+               "empty": re.compile(r"(?i)\bempty\s*state\b|EmptyState|EmptyView|\bisEmpty\b|\bno results\b|"
+                                   r"\bnothing here\b"),
+               "error": re.compile(r"(?i)\berror\s*state\b|ErrorState|ErrorView|\bonError\b|\bshowError\b|"
+                                   r"\berrorMessage\b|\bretry\b")}
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")      # ui.md §3, the required measures
 ROOT_SCOPES = {".", "*", "**"}
 VERBOSE_FLAGS = {"--verbose", "-v", "-vv", "--info", "--debug", "--console=plain", "--nocapture", "--progress"}
@@ -276,7 +394,7 @@ SCANNERS = {  # tool: (binary, exit code meaning findings, base files that confi
 STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)\s*$",
                    re.M)
 JOURNAL = re.compile(r"^(?:\S+\s+)?(spec|request|decision|guard_pinned|red_signal_amended|needs_human|unblocked|"
-                     r"plan_approved|red_seen|gate):\s*(.*)$")
+                     r"plan_approved|red_seen|gate|rebased):\s*(.*)$")
 PERF_NUMBERS = (re.compile(r"\bp50=\S"), re.compile(r"\bp95=\S"), re.compile(r"\bp99=\S"))
 BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S")      # unblocked: N<k>[, N<k>…] — <words>
 
@@ -361,6 +479,36 @@ def is_production(path, production_paths):
         return True
     name = os.path.basename(path).lower()
     return not (lf.is_test(path) or is_doc(path) or is_lockfile(path) or name in NEUTRAL)
+
+
+def yaml_code(text):
+    """YAML text without comments: a `#` at the line start or after whitespace, outside quotes (m4)."""
+    out = []
+    for line in text.splitlines():
+        quote, cut = None, len(line)
+        for i, ch in enumerate(line):
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                cut = i
+                break
+        out.append(line[:cut])
+    return "\n".join(out)
+
+
+def flag_values(args, flags):
+    """The values of each flag in `flags`, given as `<flag> <value>` or `<flag>=<value>`."""
+    out = []
+    for i, a in enumerate(args):
+        for flag in flags:
+            if a == flag and i + 1 < len(args):
+                out.append(args[i + 1])
+            elif a.startswith(flag + "="):
+                out.append(a.split("=", 1)[1])
+    return out
 
 
 def command_argv(cmd):
@@ -727,11 +875,24 @@ class Gate:
             if p == "red_signal_amended":
                 parts = t.split(" | ")
                 self.amended[parts[0].strip()] = (parts[-1].strip() if len(parts) >= 3 else "", i < first_gate)
-        self.red_seen = {}
-        for p, t in wave:
+        self.red_seen, self.adopted, seen_at = {}, None, {}
+        for i, (p, t) in enumerate(wave):
             m = re.match(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", t) if p == "red_seen" else None
-            if m:
+            adopted = re.match(r"^adopted\s+([0-9a-fA-F]{7,40})\s*$", t) if p == "red_seen" else None
+            if adopted:
+                self.adopted = adopted.group(1)
+            elif m:
                 self.red_seen[m.group(1)] = (m.group(2), int(m.group(3)))
+                seen_at[m.group(1)] = i
+        # A pre-push rebase: `rebased: <old sha> -> <new sha>` lines written after a red_seen: line map its commit.
+        self.rebased = {}                # test -> [sha, mapped sha, …]
+        for name, (sha, _) in self.red_seen.items():
+            chain = [sha]
+            for p, t in wave[seen_at[name] + 1:]:
+                m = re.match(r"^([0-9a-fA-F]{7,40})\s*(?:->|→)\s*([0-9a-fA-F]{7,40})\b", t) if p == "rebased" else None
+                if m and (m.group(1).startswith(chain[-1]) or chain[-1].startswith(m.group(1))):
+                    chain.append(m.group(2))
+            self.rebased[name] = chain
         asked = []                      # needs_human lines in journal order: N<k> is asked[k-1]; [text, closed]
         for p, t in journal:
             if p == "needs_human":
@@ -740,6 +901,7 @@ class Gate:
                 for k in re.findall(r"N(\d+)", BY_ID.match(t).group(1)):
                     if 1 <= int(k) <= len(asked):
                         asked[int(k) - 1][1] = True
+        self.asked = asked
         self.sec_ok = {}                # (rule, path:line) -> N<k>: a SEC-001/SEC-002 hit a human confirmed
         for rule, items in (("SEC-001", a.sec001_confirmed), ("SEC-002", a.sec002_confirmed)):
             flag = f"--{rule.lower().replace('-', '')}-confirmed"
@@ -805,6 +967,27 @@ class Gate:
         else:
             why = (p.stderr.strip().splitlines() or ["no message"])[-1]
             self.reason("BLOCKED", f"plan: check_plan.py selfcheck did not run (exit {p.returncode}: {why})", 1)
+
+    def verify_approved(self):
+        """J6j: `check_plan.py verify-approved` for every kind and tier: plan_approved: sha256 equals the plan file, not
+        voided, and a CONVERGED plan round (tier XS/S: a PASS self-check). Anything but exit 0 is UNVERIFIED."""
+        tool = os.path.join(HERE, "check_plan.py")
+        p = subprocess.run([sys.executable, "-B", tool, "verify-approved", "--journal", self.args.journal, "--plan",
+                            self.args.plan, "--ev", self.ev], capture_output=True, text=True)
+        if p.returncode == 0:
+            self.approval_line = "plan approval: verified (check_plan.py verify-approved)"
+            return
+        text = (p.stderr.strip() or p.stdout.strip()).splitlines() or ["no message"]
+        why = re.sub(r"^check_plan\.py(?: verify-approved)?:\s*", "", text[-1])
+        try:
+            data = json.loads(p.stdout)
+            if isinstance(data, dict) and (data.get("reasons") or data.get("reason")):
+                why = "; ".join(map(str, data.get("reasons") or [data.get("reason")]))
+        except ValueError:
+            pass
+        self.approval_line = f"plan approval: not verified (exit {p.returncode})"
+        self.reason("UNVERIFIED", f"plan: approval not verified by check_plan.py verify-approved (exit {p.returncode}: "
+                                  f"{why[:300]})", 1)
 
     def declared_areas(self):
         """(active areas, areas answered N/A) from the plan's risk_areas, whatever its shape."""
@@ -915,27 +1098,291 @@ class Gate:
                     found.setdefault(area, path)
         return found
 
-    def content_areas(self):
-        """{area: '<path>:<line>'}: the first added production line whose content shows the area (AREA_CONTENT)."""
-        found, path, line, hunk = {}, None, 0, False
+    def diff_lines(self):
+        """[(path, old path, '+'|'-', line, text, hunk)] of every added and removed line of BASE..HEAD (renames
+        followed); `line` counts on the new side for '+', on the base side for '-'; `hunk` numbers the hunks."""
+        if getattr(self, "_diff_lines", None) is not None:
+            return self._diff_lines
+        out, path, old, new_line, old_line, hunk, n = [], None, None, 0, 0, False, 0
         diff = git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/",
                    "--dst-prefix=b/", "-M", self.base, self.head, "--")
         for text in diff.splitlines():
             if text.startswith("diff --git "):
-                path, hunk = None, False
+                path, old, hunk = None, None, False
+            elif not hunk and text.startswith("--- "):
+                old = text[6:] if text.startswith("--- a/") else None
             elif not hunk and text.startswith("+++ "):
                 path = text[6:] if text.startswith("+++ b/") else None
-                if path and not is_production(path, self.production_paths):
-                    path = None
             elif text.startswith("@@"):
-                m = re.match(r"^@@ -\S+ \+(\d+)", text)
-                line, hunk = (int(m.group(1)) if m else 0), True
-            elif hunk and text.startswith("+") and path:
-                for area, patterns in AREA_CONTENT.items():
-                    if area not in found and any(p.search(text[1:]) for p in patterns):
-                        found[area] = f"{path}:{line}"
-                line += 1
+                m = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)", text)
+                old_line, new_line, hunk, n = (int(m.group(1)) if m else 0), (int(m.group(2)) if m else 0), True, n + 1
+            elif hunk and text.startswith("+"):
+                out.append((path or old, old or path, "+", new_line, text[1:], n))
+                new_line += 1
+            elif hunk and text.startswith("-"):
+                out.append((path or old, old or path, "-", old_line, text[1:], n))
+                old_line += 1
+        self._diff_lines = out
+        return out
+
+    def content_areas(self):
+        """{area: '<path>:<line>'}: the first added production line whose content shows the area (AREA_CONTENT); for
+        SEC a removed production line counts too (`<path>:<base line> (removed)`)."""
+        found, self.content_match = {}, {}
+        for path, old, side, line, text, _ in self.diff_lines():
+            where = path if side == "+" else old
+            if not where or not is_production(where, self.production_paths):
+                continue
+            for area, patterns in AREA_CONTENT.items():
+                if area in found or (side == "-" and area != "SEC"):
+                    continue
+                hit = next((m for m in (p.search(text) for p in patterns) if m), None)
+                if hit:
+                    found[area] = f"{where}:{line}" + (" (removed)" if side == "-" else "")
+                    self.content_match[area] = hit.group(0).strip()
         return found
+
+    # ---- J1: merge risk from the diff ------------------------------------------------------------
+    def statements(self, side, prod_only=True):
+        """[(path, first line, text)]: in a .sql file, the `side` lines of one hunk joined and split into statements
+        at `;`; in any other file, each line (a statement split over lines there is read line by line: stricter)."""
+        out, groups = [], {}
+        for path, old, s, line, text, n in self.diff_lines():
+            where = path if s == "+" else old
+            if s != side or not where or (prod_only and not is_production(where, self.production_paths)):
+                continue
+            groups.setdefault((where, n if where.lower().endswith(".sql") else (n, line)), []).append((line, text))
+        for (where, _), lines in groups.items():
+            start, buf = lines[0][0], []
+            for line, text in lines:
+                if not buf:
+                    start = line
+                for i, part in enumerate(text.split(";")):
+                    if i:
+                        out.append((where, start, " ".join(buf)))
+                        buf, start = [], line
+                    if part.strip():
+                        buf.append(part)
+            if buf:
+                out.append((where, start, " ".join(buf)))
+        return out
+
+    def symbol_lines(self, side):
+        """{path: {name: (line, text)}} of public declarations on `side` lines (SIGNATURES) of production files."""
+        found = {}
+        for path, old, s, line, text, _ in self.diff_lines():
+            where = path if s == "+" else old
+            if s != side or not where or not is_production(where, self.production_paths) or is_doc(where):
+                continue
+            for pattern, top in SIGNATURES:
+                m = pattern.match(text)
+                if m and not (top and text[:1].isspace()):
+                    name = next(g for g in m.groups() if g)
+                    if name not in ("if", "for", "while", "return", "new", "else", "switch", "catch"):
+                        found.setdefault(where, {}).setdefault(name, (line, text.strip()))
+                    break
+        return found
+
+    def public_package(self, path):
+        """True when `path` belongs to a package others can import: a package.json without "private": true, a lib
+        crate that publishes, a Go module outside internal/ and main, a Python project, a Swift library product,
+        a Gradle or Maven build that publishes. None when nothing says."""
+        parts = path.split("/")
+        for i in range(len(parts) - 1, -1, -1):
+            d = "/".join(parts[:i])
+            pre = d + "/" if d else ""
+            pkg = git("show", f"{self.base}:{pre}package.json", check=False)
+            if pkg:
+                return not re.search(r'"private"\s*:\s*true', pkg)
+            cargo = git("show", f"{self.base}:{pre}Cargo.toml", check=False)
+            if cargo:
+                return not re.search(r"(?m)^\s*publish\s*=\s*false", cargo)
+            if git("show", f"{self.base}:{pre}go.mod", check=False):
+                return "internal" not in parts and not re.search(
+                    r"(?m)^package\s+main\b", git("show", f"{self.base}:{path}", check=False))
+            if any(git("show", f"{self.base}:{pre}{f}", check=False) for f in ("pyproject.toml", "setup.py", "setup.cfg")):
+                return not any(p.startswith("_") and p != "__init__.py" for p in parts)
+            swift = git("show", f"{self.base}:{pre}Package.swift", check=False)
+            if swift:
+                return ".library(" in swift
+            gradle = "".join(git("show", f"{self.base}:{pre}{f}", check=False)
+                             for f in ("build.gradle", "build.gradle.kts", "pom.xml"))
+            if gradle:
+                return bool(re.search(r"maven-publish|\bpublishing\s*\{|<distributionManagement>", gradle))
+        return None
+
+    def merge_risk(self):
+        """J1: per area SEC, DATA, API, ROLLOUT `found <evidence>` | `none` | `cannot tell`, never declared."""
+        risk = {}
+        sec = self.content_areas().get("SEC")
+        if sec:     # L6: name the matched pattern, as DATA does
+            removed = sec.endswith(" (removed)")
+            sec = f"{sec[:-len(' (removed)')] if removed else sec} ({'removed line, ' if removed else ''}auth pattern " \
+                  f"`{self.content_match['SEC'][:40]}`)"
+        risk["SEC"] = ("found", sec) if sec else ("cannot tell", "SEC is active and no auth pattern was found") \
+            if "SEC" in self.active else ("none", "")
+        # DATA
+        data = None
+        for r in self.rows:
+            status, path = r[3], r[5]
+            if status in "AMRC" and path and is_production(path, self.production_paths) and not is_doc(path) and (
+                    words(path) & MIGRATION_WORDS or re.match(r"^V\d+(?:[._]\d+)*__\w+\.sql$", os.path.basename(path))
+                    or re.search(r"(?i)(?:^|/)db[./_-]changelog", path)):
+                data = f"{path} (migration file {'added' if status == 'A' else 'changed'})"
+                break
+        if not data:
+            for where, line, text in self.statements("+"):
+                hit = next((why for pattern, why in DATA_RISK if pattern.search(text)), None)
+                sqlish = re.search(r"(?i)\b(?:select|insert|update|delete|create|alter|drop|truncate|rename|table|"
+                                   r"column|add_column|op\.|fallbackToDestructiveMigration)", text)
+                if hit and sqlish:
+                    data = f"{where}:{line} ({hit})"
+                    break
+        risk["DATA"] = ("found", data) if data else ("none", "")
+        self._api_unsure = None
+        api = self.api_break()
+        risk["API"] = ("found", api) if api else ("cannot tell", self._api_unsure) if self._api_unsure else ("none", "")
+        # ROLLOUT
+        if "ROLLOUT" not in self.active:
+            risk["ROLLOUT"] = ("none", "")
+        else:
+            flag = self.plan_flag()
+            added = "\n".join(t for _, _, s, _, t, _ in self.diff_lines() if s == "+")
+            if not flag:
+                risk["ROLLOUT"] = ("cannot tell", "the plan's ROLLOUT entry names no flag")
+            elif re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", added):
+                risk["ROLLOUT"] = ("none", f"flag {flag} in the diff")
+            else:
+                risk["ROLLOUT"] = ("found", f"the plan's flag {flag} is not in the diff")
+        risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in risk.items()}     # one line, `;` between areas
+        self.risk = risk
+        shown = []
+        for area in ("SEC", "DATA", "API", "ROLLOUT"):
+            result, evidence = risk[area]
+            shown.append(f"{area} {result}" + (f" {evidence}" if result == "found" else ""))
+        self.risk_line = "merge risk: " + "; ".join(shown)
+
+    def plan_flag(self):
+        """The flag the plan's ROLLOUT entry names: `"flag": "<name>"` (or flag_name, feature_flag), or `flag=<name>`
+        / `flag: <name>` in its text. None when it names none."""
+        raw = self.plan.get("risk_areas", [])
+        items = list(raw.items()) if isinstance(raw, dict) else \
+            [((i.get("area") or i.get("name") or i.get("id") or "") if isinstance(i, dict) else str(i).partition(":")[0],
+              i if isinstance(i, dict) else str(i).partition(":")[2]) for i in (raw if isinstance(raw, list) else [])]
+        for name, value in items:
+            if re.sub(r"[^A-Z]", "", str(name).strip().upper().split()[0] if str(name).strip() else "") != "ROLLOUT":
+                continue
+            if isinstance(value, dict):
+                for key in ("flag", "flag_name", "feature_flag"):
+                    if isinstance(value.get(key), str) and value[key].strip():
+                        return value[key].strip()
+                value = " ".join(v for v in value.values() if isinstance(v, str))
+            m = re.search(r"\bflag\s*[=:]\s*[`\"']?([\w.\-/]+)", str(value))
+            if m:
+                return m.group(1)
+        return None
+
+    def api_break(self):
+        """The first breaking API change the diff shows (J1), or None. Sets _api_unsure when an exported symbol is
+        removed from a package that nothing marks as public or private."""
+        added_lines, removed_lines = {}, {}
+        for path, old, s, line, text, _ in self.diff_lines():
+            (added_lines if s == "+" else removed_lines).setdefault(path if s == "+" else old, []).append((line, text))
+        for path in list(removed_lines) + [p for p in added_lines if p not in removed_lines]:
+            lines = removed_lines.get(path, [])
+            name = os.path.basename(path).lower()
+            new_side = added_lines.get(path, [])
+            if not new_side:       # a renamed file: its added lines sit under the new path
+                new_side = [x for p, o, s, l, t, _ in self.diff_lines() if s == "+" and o == path for x in [(l, t)]]
+            if name.endswith(".proto"):
+                kept = {self.proto_key(t) for _, t in new_side} - {None}
+                for line, text in lines:
+                    key = self.proto_key(text)
+                    if key and key not in kept:
+                        return f"{path}:{line} (removed or renumbered {key[0]} {key[1]} in .proto)"
+            elif name.endswith((".graphql", ".gql", ".graphqls")):
+                kept = {m.group(1) or m.group(2) or m.group(3) for _, t in new_side for m in [GQL_FIELD.match(t)] if m}
+                for line, text in lines:
+                    m = GQL_FIELD.match(text)
+                    if m and (m.group(1) or m.group(2) or m.group(3)) not in kept:
+                        return f"{path}:{line} (removed field {m.group(1) or m.group(2) or m.group(3)} in a GraphQL schema)"
+            elif re.match(r"^(?:openapi|swagger)", name) or name.endswith((".yaml", ".yml", ".json")) and re.search(
+                    r"(?m)^\s*[\"']?(?:openapi|swagger)[\"']?\s*:", git("show", f"{self.base}:{path}", check=False)):
+                def keys(src):
+                    out = []
+                    for _, t in src:
+                        m = YAML_KEY.match(t) or YAML_ITEM.match(t)
+                        if m:
+                            out.append((len(m.group(1)), m.group(2).strip()))
+                    return out
+                kept = keys(new_side)
+                for line, text in lines:
+                    for key in keys([(line, text)]):
+                        if key in kept:
+                            kept.remove(key)
+                        else:
+                            return f"{path}:{line} (removed path, property or enum value {key[1]} in an OpenAPI file)"
+                for line, text in new_side:
+                    if re.search(r"\brequired\b", text) and not any(
+                            re.search(r"\brequired\b", t) and t.strip() == text.strip() for _, t in lines):
+                        return f"{path}:{line} (added `required` in an OpenAPI file)"
+        # a removed route
+        added_text = {" ".join(t.split()) for ts in added_lines.values() for _, t in ts}
+        for path, lines in removed_lines.items():
+            if not is_production(path, self.production_paths):
+                continue
+            for line, text in lines:
+                if any(p.search(text) for p in AREA_CONTENT["API"]) and " ".join(text.split()) not in added_text and \
+                        re.search(r"[\"'`]/", text):
+                    return f"{path}:{line} (removed route)"
+        # a removed or renamed exported symbol of a public package
+        removed, added = self.symbol_lines("-"), self.symbol_lines("+")
+        still = {n for names in added.values() for n in names}
+        for path, names in removed.items():
+            gone = [(n, v) for n, v in names.items() if n not in still]
+            if not gone:
+                continue
+            public = self.public_package(path)
+            if public:
+                name, (line, _) = gone[0]
+                return f"{path}:{line} (removed or renamed exported symbol {name})"
+            if public is None and re.match(r"^\s*(?:export|pub|public|open)\b", gone[0][1][1]):
+                self._api_unsure = f"{path}:{gone[0][1][0]} removes exported {gone[0][0]}; no manifest says " \
+                                   "whether its package is published"
+        return None
+
+    @staticmethod
+    def proto_key(text):
+        m = PROTO_DECL.match(text)
+        if not m:
+            return None
+        if m.group(4):
+            return (m.group(4), m.group(5))
+        return ("field", f"{m.group(2)} = {m.group(3)} ({' '.join(m.group(1).split())})")
+
+    # ---- J7h: changed public symbols --------------------------------------------------------------
+    def signatures(self):
+        """Derive the changed public symbols from the diff into $EV/signatures-derived.txt (`<name> — <added|removed|
+        changed> <path>:<line>` per line: check_review.py reads the name before ` — `) and count the removed or
+        changed ones the plan's changed_signatures does not name."""
+        removed, added = self.symbol_lines("-"), self.symbol_lines("+")
+        rows = []
+        for path in sorted(set(removed) | set(added)):
+            for name in sorted(set(removed.get(path, {})) | set(added.get(path, {}))):
+                r, a = removed.get(path, {}).get(name), added.get(path, {}).get(name)
+                if r and a and r[1] == a[1]:
+                    continue               # the same declaration moved: no change of signature
+                how = "changed" if r and a else "added" if a else "removed"
+                rows.append((name, how, f"{path}:{(a or r)[0]}"))
+        declared = json.dumps(self.plan.get("changed_signatures") or [], ensure_ascii=False)
+        missing = [r for r in rows if r[1] != "added" and not re.search(
+            r"(?<![\w$])" + re.escape(r[0]) + r"(?![\w$])", declared)]
+        path = os.path.join(self.ev, "signatures-derived.txt")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("".join(f"{n} — {how} {where}\n" for n, how, where in rows))
+        self.source(path)
+        self.signatures_line = f"signatures: {len(rows)} derived, {len(missing)} not in plan" + (
+            f" ({', '.join(n for n, _, _ in missing[:8])}{', …' if len(missing) > 8 else ''})" if missing else "")
 
     def areas(self):
         declared, na = self.declared_areas()
@@ -1243,6 +1690,169 @@ class Gate:
                 self.reason("UNVERIFIED", f"secret scanner {tool} is installed but was not run over BASE..HEAD", 3)
         self.scanner_line = "secret scanner: " + (" · ".join(parts) if parts else "not configured, none installed")
 
+    def sast_files(self, tool):
+        """The changed production files a SAST tool reads, [] when it has none to read (J8d)."""
+        prod = [p for r in self.rows if r[3] != "D" for p in [r[5]] if is_production(p, self.production_paths)]
+        if tool == "semgrep":
+            return prod
+        if tool == "bandit":
+            return [p for p in prod if p.endswith(".py")]
+        if tool == "gosec":
+            return [p for p in prod if p.endswith(".go")]
+        rails = "rails" in git("show", f"{self.base}:Gemfile", check=False).lower() and self.exists(
+            "config/application.rb", (self.base,))
+        return [p for p in prod if p.endswith((".rb", ".erb", ".haml", ".slim"))] if rails else []
+
+    def sast_configured(self, tool):
+        files = SAST[tool][1]
+        if any(self.exists(f, (self.base,)) for f in files) or (tool == "semgrep" and git(
+                "ls-tree", "--name-only", self.base, ".semgrep/", check=False).strip()):
+            return True
+        if tool == "bandit" and re.search(r"(?m)^\[tool\.bandit\]", git("show", f"{self.base}:pyproject.toml",
+                                                                         check=False)):
+            return True
+        hooks = "".join(git("show", f"{self.base}:{n}", check=False)
+                        for n in (".pre-commit-config.yaml", ".pre-commit-config.yml"))
+        lint = "".join(git("show", f"{self.base}:{n}", check=False)
+                       for n in (".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"))
+        return bool(re.search(rf"\b{tool}\b", hooks)) or (tool == "gosec" and bool(re.search(r"\bgosec\b", lint)))
+
+    def sast_problem(self, tool, cmd, files):
+        """Why a SAST run is not the command of gate.md step 3 (None when it is)."""
+        try:
+            argv = shlex.split(cmd or "")
+        except ValueError:
+            return "its command line does not parse"
+        found = shutil.which(tool)
+        if not argv or not (argv[0] == tool or (found and os.path.realpath(argv[0]) == os.path.realpath(found))):
+            return f"its program is not the installed {tool}"
+        args = argv[1:]
+        joined = " ".join(args)
+        if tool == "semgrep":
+            if "--metrics=off" not in args and not any(a == "--metrics" and args[i + 1:i + 2] == ["off"]
+                                                       for i, a in enumerate(args)):
+                return "no `--metrics off` (semgrep must send nothing out)"
+            if not flag_values(args, ("--config", "-c", "-f")):
+                return "no --config: the base's .semgrep.yml or .semgrep/ (no registry rules: they download)"
+            if "--error" not in args:
+                return "no --error (findings would exit 0)"
+        elif tool == "bandit" and not re.search(r"(?:^|\s)(?:-lll|--severity-level[ =]high)(?:\s|$)", joined):
+            return "not `--severity-level high`"
+        elif tool == "gosec" and not re.search(r"(?:^|\s)-severity[ =]high(?:\s|$)", joined):
+            return "not `-severity high`"
+        elif tool == "brakeman" and not re.search(r"(?:^|\s)-w3(?:\s|$)", joined):
+            return "not `-w3`"
+        problem = self.sast_config_problem(tool, args)
+        if problem:
+            return problem
+        named = {re.sub(r"^\./", "", a).rstrip("/") for a in args}
+        for path in files:
+            d = os.path.dirname(path)
+            if tool == "gosec":
+                ok = "..." in named or d in named or (d + "/...") in named or any(
+                    n.endswith("/...") and (d + "/").startswith(n[:-3]) for n in named)
+            else:
+                ok = path in named
+            if not ok:
+                return f"it does not read the changed file {path}"
+        return None
+
+    def base_config(self, path, tool):
+        """True when the base holds this SAST config (pyproject.toml only with a [tool.bandit] table)."""
+        if path == ".semgrep":
+            return bool(git("ls-tree", "--name-only", self.base, ".semgrep/", check=False).strip())
+        if path == "pyproject.toml":
+            return bool(re.search(r"(?m)^\[tool\.bandit\]", git("show", f"{self.base}:pyproject.toml", check=False)))
+        return self.exists(path, (self.base,))
+
+    def sast_config_problem(self, tool, args):
+        """M6: a SAST run reads the base's config, never the branch's: every config flag names
+        <G>/sast-config/<base path>, byte for byte the base's file (or `.semgrep/` tree), and a config the base has
+        must be passed. Brakeman reads config/brakeman.* on its own, so a branch change to them needs the flag."""
+        root = os.path.realpath(os.path.join(self.g, "sast-config"))
+        changed = set(git("diff", "--name-only", "--no-renames", self.base, "HEAD", check=False).split())
+        if tool == "bandit" and any(a in ("-r", "--recursive") for a in args):
+            return "-r reads the branch's own .bandit: name the files"
+        for flags, names in SAST_CONFIG[tool]:
+            given = []
+            for value in flag_values(args, flags):
+                real = os.path.realpath(value)
+                rel = os.path.relpath(real, root)
+                if not os.path.isabs(value) or rel.startswith("..") or rel not in names:
+                    return (f"its {flags[0]} {value} is not a copy of the base's config in $G/sast-config/ "
+                            f"({' or '.join(names)})")
+                if not self.base_config(rel, tool):
+                    return f"its {flags[0]} names {rel}, which the base does not have"
+                if os.path.isdir(real):
+                    want = sorted(git("ls-tree", "-r", "--name-only", self.base, rel + "/", check=False).split())
+                    have = sorted(os.path.relpath(os.path.join(d, f), os.path.dirname(real))
+                                  for d, _, fs in os.walk(real) for f in fs)
+                    same = want == have and all(git("show", f"{self.base}:{f}", check=False) ==
+                                                read(os.path.join(os.path.dirname(real), f)) for f in want)
+                else:
+                    same = os.path.isfile(real) and git("show", f"{self.base}:{rel}", check=False) == read(real)
+                if not same:
+                    return f"$G/sast-config/{rel} is not the base's {rel}"
+                if os.path.isfile(real):
+                    self.source(real)
+                given.append(rel)
+            on_base = [n for n in names if self.base_config(n, tool)]
+            if on_base and not given:
+                return (f"it does not pass the base's {on_base[0]} ({flags[0]} \"$G/sast-config/{on_base[0]}\", "
+                        f"copied with git show)")
+            if tool == "brakeman" and not given and changed & set(names):
+                return f"the branch changes {sorted(changed & set(names))[0]}, which brakeman reads on its own"
+        return None
+
+    def sast(self):
+        """J8d: semgrep (with a repo config), bandit (Python), gosec (Go), brakeman (Rails) over the changed files, each
+        in <G>/sast-<tool>; a high or critical finding blocks, and so does a configured tool that did not run."""
+        parts, installed_any = [], False
+        for tool, (finding_code, _) in SAST.items():
+            installed = shutil.which(tool) is not None
+            installed_any |= installed
+            configured = self.sast_configured(tool)
+            files = self.sast_files(tool)
+            run = self.newest_run(f"sast-{tool}")
+            unavailable = os.path.join(self.ev, f"sast-{tool}-unavailable.log")
+            if not files and not run:
+                if configured and tool == "semgrep":
+                    parts.append(f"{tool} not applicable (no changed production file)")
+                continue
+            if tool == "semgrep" and not configured and not run:
+                continue                    # semgrep runs only with the repo's own rules
+            if run:
+                code, _, cmd = self.run_facts(run)
+                self.env_check(f"sast {tool}", run)
+                for earlier in self.earlier_runs(f"sast-{tool}", (finding_code,)):
+                    self.reason("BLOCKED", f"sast: {tool} reported a high or critical finding in {earlier}", 3)
+                problem = self.sast_problem(tool, cmd, files)
+                if problem:
+                    parts.append(f"{tool} not counted")
+                    self.reason("BLOCKED" if configured else "UNVERIFIED",
+                                f"sast: {os.path.basename(run)} is not the {tool} run of gate.md step 3: {problem}", 3)
+                elif code == 0:
+                    parts.append(f"{tool} exit 0")
+                elif code == finding_code:
+                    parts.append(f"{tool} exit {code} (findings)")
+                    self.reason("BLOCKED", f"sast: {tool} reported a high or critical finding", 3)
+                else:
+                    parts.append(f"{tool} exit {code}")
+                    self.reason("BLOCKED" if configured else "UNVERIFIED",
+                                f"sast: {tool} did not run (exit {code})", 3)
+            elif configured and not installed and os.path.isfile(unavailable) and self.fresh(unavailable):
+                self.source(unavailable)
+                parts.append(f"{tool} unavailable here (awaiting a human)")
+                self.reason("WAIT_AREA", f"sast: {tool} unavailable here", 3)
+            elif configured:
+                parts.append(f"{tool} configured, not run")
+                self.reason("BLOCKED", f"sast: {tool} configured but not run", 3)
+            elif installed:
+                parts.append(f"{tool} installed, not run")
+                self.reason("UNVERIFIED", f"sast: {tool} is installed but was not run over the changed files", 3)
+        self.sast_line = "sast: " + (" · ".join(parts) if parts else
+                                     "none installed" if not installed_any else "not applicable")
+
     # ---- step 4: locked files ----------------------------------------------------------------
     def locked_check(self):
         cmd = [sys.executable, "-B", os.path.join(HERE, "locked_files.py"), self.base, "HEAD",
@@ -1417,12 +2027,15 @@ class Gate:
                 self.reason("BLOCKED", f"env: {label} was passed {name} without a big `decision:` line holding "
                                        f"`pass_env={name} target=local`", 7)
 
-    def outcome(self, label, code, step):
+    def outcome(self, label, code, step, elapsed=None):
         if code is None:
             self.reason("UNVERIFIED", f"{label} did not finish (no exit code: call `wait` again)", step)
         elif code == 0:
             return True
-        elif code in (124, 125):
+        elif code == 124:
+            minutes = f" after {max(1, round(elapsed / 60))} min" if elapsed is not None else ""
+            self.reason("BLOCKED", f"{label} timed out{minutes}", step)
+        elif code == 125:
             self.reason("BLOCKED", f"{label} timed out", step)
         elif code > 128:
             self.reason("BLOCKED", f"{label} was killed by a signal", step)
@@ -1431,6 +2044,53 @@ class Gate:
         return False
 
     # ---- step 7: commands ------------------------------------------------------------------------
+    def run_file(self, run, name):
+        """The stripped text of a one-line file run_logged.py wrote into a run directory, or None."""
+        path = os.path.join(run, name)
+        if not os.path.isfile(path):
+            return None
+        self.source(path)
+        return read(path).strip()
+
+    def discover_runs(self, roles, names):
+        """J8g: with --runs, the role and source each run directory records (run_logged.py --role, --source). A flag
+        that says otherwise is a conflict: UNVERIFIED. Returns {name: source} for the recorded sources."""
+        recorded = {}
+        if not self.args.runs:
+            return recorded
+        if os.path.realpath(self.args.runs) != os.path.realpath(self.g):
+            raise BadInput(f"--runs {self.args.runs}: give the gate directory <G> itself")
+        for name in names:
+            for _, run in self.all_runs(name):
+                role = self.run_file(run, "role")
+                if role is not None and role not in ROLES:
+                    raise BadInput(f"{os.path.basename(run)}/role: `{role}` is not one of {', '.join(sorted(ROLES))}")
+                if role and name in roles and roles[name] != role:
+                    self.reason("UNVERIFIED", f"--runs: {os.path.basename(run)} records role {role}, the flags say "
+                                              f"{roles[name]}", 7)
+                elif role:
+                    roles.setdefault(name, role)
+                src = (self.run_file(run, "source") or "").split("\n")[0].strip()
+                if src:
+                    if name in recorded and recorded[name] != src:
+                        self.reason("UNVERIFIED", f"--runs: the runs of {name} record different sources "
+                                                  f"({recorded[name]}, {src})", 7)
+                    recorded.setdefault(name, src)
+        given = set(self.args.source)
+        for name, src in sorted(recorded.items()):
+            if given and src not in given:
+                self.reason("UNVERIFIED", f"--runs: {name} records source {src}, which no --source flag names", 7)
+        return recorded
+
+    def total_limit(self):
+        """gate_total_minutes of .aas/config (default 30): the longest a gate command may run."""
+        values = self.config_list("gate_total_minutes")
+        if not values:
+            return 30
+        if len(values) != 1 or not re.fullmatch(r"[1-9]\d{0,3}", values[0]):
+            raise BadInput(f".aas/config: gate_total_minutes must be a whole number of minutes, not {', '.join(values)}")
+        return int(values[0])
+
     def commands(self):
         roles = {}
         for value in self.args.role:
@@ -1438,10 +2098,14 @@ class Gate:
             if role not in ROLES or not re.fullmatch(r"cmd-\d+", name):
                 raise BadInput(f"--role {value}: give cmd-<n>=<{'|'.join(sorted(ROLES))}>")
             roles[name] = role
-        sources = self.cmd_sources = self.source_lines()
         names = sorted({re.sub(r"-r\d+$", "", os.path.basename(p))
                         for p in glob.glob(os.path.join(glob.escape(self.g), "cmd-*")) if os.path.isdir(p)},
                        key=lambda s: int(re.sub(r"\D", "", s) or 0))
+        recorded = self.discover_runs(roles, names)
+        if recorded:
+            self.args.source = list(self.args.source) + sorted(set(recorded.values()) - set(self.args.source))
+        sources = self.cmd_sources = self.source_lines()
+        limit = self.limit_minutes = self.total_limit()
         for name in names:
             if name not in roles:
                 raise BadInput(f"{name}: give its role with --role {name}=<{'|'.join(sorted(ROLES))}>")
@@ -1501,10 +2165,18 @@ class Gate:
                 else:
                     tests_ran.append((name, cmd))
                     self.green_logs.append(out)
-            if not cmd or not self.from_source(cmd, sources, roles[name]):
+            own = {recorded[name]: sources[recorded[name]]} if name in recorded else sources
+            if not cmd or not self.from_source(cmd, own, roles[name]):
                 self.reason("UNVERIFIED", f"{label}: not the command of a --source line read at the base "
-                                          f"({', '.join(sources) or 'no --source given'})", 7)
-            self.outcome(label, code, 7)
+                                          f"({', '.join(own) or 'no --source given'})", 7)
+            total = self.run_file(run, "total")
+            if total and re.fullmatch(r"\d+", total) and int(total) > limit * 60:
+                self.reason("UNVERIFIED", f"{label}: waited with --total {total}, more than gate_total_minutes "
+                                          f"({limit} min)", 7)
+            elif elapsed is not None and code not in (124, 125) and elapsed > limit * 60 + 60:
+                self.reason("UNVERIFIED", f"{label}: ran {elapsed // 60} min, longer than gate_total_minutes "
+                                          f"({limit} min) allows", 7)
+            self.outcome(label, code, 7, elapsed)
             if cmd:
                 executables |= self.script_paths(cmd)
             text = cmd if cmd else "(command line not recorded)"
@@ -1540,11 +2212,255 @@ class Gate:
                 self.outcome("dependants command", code, 7)
                 self.scoped_line = f"scoped tests: {tests_ran[0][1] or tests_ran[0][0]} · dependants from: " \
                                    f"{cmd or '(command line not recorded)'} exit {code}"
+                log = os.path.join(dep, "out.log")
+                uncovered = self.uncovered_dependants(read(log) if os.path.isfile(log) else "",
+                                                      [c for _, c in tests_ran if c])
+                if uncovered:
+                    self.reason("UNVERIFIED", f"scoped mode: the dependants output names {len(uncovered)} test file(s) "
+                                              f"the scoped test command does not run ({', '.join(uncovered[:5])}"
+                                              f"{', …' if len(uncovered) > 5 else ''}): run full mode", 7)
             elif self_computing:
                 self.scoped_line = f"scoped tests: {self_computing[0]} · dependants from: the runner itself"
             else:
                 self.reason("UNVERIFIED", "scoped mode: no record of how the dependant set was computed "
                                           f"({os.path.join(os.path.basename(self.g), 'dependants')} missing)", 7)
+
+    def home_check(self):
+        """J3: the HOME of every run directory of this gate, from the `home` file run_logged.py --clean-env writes
+        (`private` or `real`, then optional `allowed: <relpath>[, …]`). A real HOME needs `gate_home: real` in
+        .aas/config; a credential-like allowed path needs a big `decision:` line holding `home_allow=<path>`."""
+        config = self.config_list("gate_home")
+        if config and config != ["real"] and config != ["private"]:
+            raise BadInput(f".aas/config: gate_home must be real or private, not {', '.join(config)}")
+        real_ok = config == ["real"]
+        private, real, allowed, credentials = [], [], [], set()
+        for path in sorted(glob.glob(os.path.join(glob.escape(self.g), "*", "cmdline"))):
+            run = os.path.dirname(path)
+            name = os.path.basename(run)
+            text = self.run_file(run, "home")
+            kind = text.split()[0].rstrip(",;").lower() if text else None
+            # run_logged.py: `private allowed=<paths|none> credential=<paths|none> missing=<paths|none>`, then
+            # `path: <dir>`; `allowed: …` / `credential: …` on lines of their own are read the same way
+            header = "\n".join(x for x in (text or "").split("\n") if not re.match(r"\s*path\b", x))
+            for m in re.finditer(r"\b(?:allowed|credential)[=:][ \t]*([^\s,]+(?:,[ \t]*[^\s,]+)*)", header):
+                for item in re.split(r"[,\s]+", m.group(1)):
+                    item = item.strip().strip("~/").rstrip("/")
+                    if item and item != "none" and item not in allowed:
+                        allowed.append(item)
+            for m in re.finditer(r"\bcredential[=:][ \t]*([^\s,]+(?:,[ \t]*[^\s,]+)*)", header):
+                credentials |= {c.strip().strip("~/").rstrip("/") for c in m.group(1).split(",") if c.strip() != "none"}
+            if kind == "private":
+                private.append(name)
+            elif kind == "real":
+                real.append(name)
+                if not real_ok:
+                    self.reason("UNVERIFIED", f"home: {name} ran with the real HOME, and .aas/config has no "
+                                              "`gate_home: real`", 7)
+            else:
+                real.append(name)
+                self.reason("UNVERIFIED", f"home: {name} records no private HOME (no `home` file from "
+                                          "run_logged.py --clean-env)", 7)
+        for item in allowed:
+            credential = item in credentials or any(item == c or item.startswith(c + "/") or c.startswith(item + "/")
+                                                    for c in CREDENTIAL_HOME)
+            if credential and not any(re.search(r"\bclass:\s*big\b", d) and re.search(
+                    r"\bhome_allow=~?/?" + re.escape(item) + r"(?![\w./-])", d) for d in self.decisions):
+                self.reason("BLOCKED", f"home: the private HOME links {item}, a credential path, without a big "
+                                       f"`decision:` line holding `home_allow={item}`", 7)
+        if not private and not real:
+            self.home_line = None
+            return
+        kind = "real" if real else "private"
+        shown = f" ({', '.join(real)})" if real and private else ""
+        self.home_line = f"home: {kind}{shown}" + (" (gate_home: real)" if real and real_ok else "") + \
+            (f", allowed: {', '.join(allowed)}" if allowed else "")
+
+    def workflow_problem(self, path, seen=None):
+        """Why a workflow may not serve a CI-only run (P6), read from the base: None when it may. Its token must be
+        read-only; a local action or reusable workflow it uses (`uses: ./…`) is checked the same way."""
+        if not path or not re.match(r"^\.github/workflows/[^/]+\.ya?ml$", path):
+            return f"`{path}` is not a workflow file under .github/workflows/"
+        proc = subprocess.run(["git", "show", f"{self.base}:{path}"], capture_output=True)
+        if proc.returncode:
+            return f"{path} is not on the base"
+        if path in self.paths:
+            return f"{path} is changed in the diff"
+        text = yaml_code(proc.stdout.decode("utf-8", "replace"))
+        if not re.search(r"\bworkflow_dispatch\b", text) and seen is None:
+            return f"{path} has no workflow_dispatch trigger"
+        problem = self.permissions_problem(path, text, top=seen is None) or self.steps_problem(path, text, seen)
+        return problem
+
+    def permissions_problem(self, path, text, top):
+        """m3: the token is read-only: every `permissions:` is read-all, {} or keys of read/none; the top-level
+        workflow must say so itself (the repo default is unknown here)."""
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            m = re.match(r"^(\s*)permissions\s*:\s*(.*?)\s*$", line)
+            if not m:
+                continue
+            inline, indent = m.group(2), len(m.group(1))
+            if inline:
+                values = re.findall(r"[\w-]+\s*:\s*([\w-]+)", inline) if inline.startswith("{") else [inline]
+                if inline not in ("{}", "read-all") and not all(v in ("read", "none") for v in values):
+                    return f"{path} gives the token `permissions: {inline}`, not read-only"
+                continue
+            for nxt in lines[i + 1:]:
+                if not nxt.strip():
+                    continue
+                if len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+                v = re.match(r"^\s*[\w-]+\s*:\s*([\w-]+)", nxt)
+                if not v or v.group(1) not in ("read", "none"):
+                    return f"{path} gives the token `{nxt.strip()}`, not read-only"
+        if top and not re.search(r"(?m)^permissions\s*:", text):
+            self.ci_unknown = f"{path} has no top-level `permissions:`, so the token's rights are the repo default, " \
+                              "unknown here"
+        return None
+
+    def steps_problem(self, path, text, seen):
+        if re.search(r"(?m)^\s+environment\s*:", text):
+            return f"{path} has a job with `environment:`"
+        other = sorted({m for m in re.findall(r"\bsecrets\s*\.\s*(\w+)", text) if m != "GITHUB_TOKEN"})
+        if other or re.search(r"\bsecrets\s*\[|\bsecrets\s*:\s*inherit\b|\btoJSON\(\s*secrets\s*\)", text):
+            return f"{path} uses secrets other than GITHUB_TOKEN ({', '.join(other) or 'secrets: inherit or a lookup'})"
+        deploy = WORKFLOW_DEPLOY.search(text)
+        if deploy:
+            return f"{path} has a step that deploys, publishes, releases or uploads (`{deploy.group(0).strip()[:60]}`)"
+        seen = set(seen or ()) | {path}
+        for action in re.findall(r"\buses:\s*[\"']?([^\s\"'#]+)", text):
+            low = action.lower()
+            if action.startswith("./"):
+                problem = self.local_action_problem(path, action[2:].rstrip("/"), seen)
+                if problem:
+                    return problem
+                continue
+            if low.startswith(WORKFLOW_USES_ALLOW):
+                continue
+            if low.startswith(WORKFLOW_USES_DENY_PREFIX) or set(re.split(r"[/_.@-]", low)) & WORKFLOW_USES_DENY:
+                return f"{path} uses `{action}`, an action that deploys, publishes, signs or uploads"
+        return None
+
+    def local_action_problem(self, path, rel, seen):
+        """m3: a local action (`./dir` with action.yml) or reusable workflow (`./.github/workflows/x.yml`): on the
+        base, nothing under it changed in the diff, and its text passes the same checks."""
+        if rel in seen:
+            return None
+        if any(p == rel or p.startswith(rel + "/") for p in self.paths):
+            return f"{path} uses ./{rel}, which the diff changes"
+        if re.search(r"\.ya?ml$", rel):
+            return self.workflow_problem(rel, seen | {path}) if rel.startswith(".github/workflows/") else \
+                f"{path} uses ./{rel}, not a workflow under .github/workflows/"
+        for name in ("action.yml", "action.yaml"):
+            proc = subprocess.run(["git", "show", f"{self.base}:{rel}/{name}"], capture_output=True)
+            if proc.returncode == 0:
+                return self.steps_problem(f"{rel}/{name}", yaml_code(proc.stdout.decode("utf-8", "replace")),
+                                          seen | {path})
+        return f"{path} uses ./{rel}, which has no action.yml on the base"
+
+    def ci_runs(self):
+        """P6: each --ci-run $EV/ci-run-<id>.json (`gh run view <id> --json databaseId,headSha,conclusion,workflowName,
+        path,url,event`): an allowed workflow, dispatched on this head (or on the parent of one commit that holds only
+        files of its artifact, $EV/ci-run-<id>/, byte for byte), and successful."""
+        self.ci_lines = []
+        for value in self.args.ci_run:
+            path = value if os.path.isabs(value) else os.path.join(self.ev, value) \
+                if not os.path.isfile(value) else value
+            name = os.path.basename(path)
+            try:
+                data = json.loads(read(path))
+            except (OSError, ValueError):
+                self.reason("UNVERIFIED", f"ci run: {name} is missing or does not parse", 7)
+                continue
+            self.source(path)
+            if not isinstance(data, dict) or not all(k in data for k in ("databaseId", "headSha", "conclusion",
+                                                                         "workflowName", "path", "event")):
+                self.reason("UNVERIFIED", f"ci run: {name} lacks the fields of `gh run view --json databaseId,headSha,"
+                                          "conclusion,workflowName,path,url,event`", 7)
+                continue
+            rid, head = str(data["databaseId"]), str(data["headSha"])
+            if name != f"ci-run-{rid}.json":
+                self.reason("UNVERIFIED", f"ci run: {name} holds run {rid} (write it as $EV/ci-run-{rid}.json)", 7)
+            self.ci_unknown = None
+            problem = self.workflow_problem(str(data["path"]).split("@")[0])
+            if problem:
+                self.reason("BLOCKED", f"ci run #{rid}: workflow not allowed for a CI-only run — {problem}", 7)
+            elif self.ci_unknown:
+                self.reason("UNVERIFIED", f"ci run #{rid}: {self.ci_unknown}", 7)
+            if data["event"] != "workflow_dispatch":
+                self.reason("UNVERIFIED", f"ci run #{rid}: event {data['event']}, not workflow_dispatch", 7)
+            tips = [self.head] + ([self.trial] if getattr(self, "trial", None) else [])
+            committed = 0
+            if head not in tips:
+                tip = next((t for t in tips if git("rev-list", "--parents", "-n", "1", t).split()[1:] == [head]), None)
+                if not tip:
+                    self.reason("UNVERIFIED", f"ci run #{rid}: ran on {head[:12]}, neither HEAD nor the parent of HEAD",
+                                7)
+                else:
+                    files, why = self.artifact_commit(tip, os.path.join(os.path.dirname(path), f"ci-run-{rid}"))
+                    if why:
+                        self.reason("UNVERIFIED", f"ci run #{rid}: ran on the parent of HEAD, but {why}", 7)
+                    committed = files
+            if data["conclusion"] != "success":
+                self.reason("BLOCKED", f"ci run #{rid}: conclusion {data['conclusion']}", 7)
+            self.ci_lines.append(f"ci run: {data['workflowName']} #{rid} {data['conclusion']} on {head}" +
+                                 (f", {committed} files committed from its artifact" if committed else ""))
+
+    def artifact_commit(self, tip, folder):
+        """(n, None) when commit `tip` (one parent) holds only files of the downloaded artifact `folder`, each byte for
+        byte the same as a file of that name there; (0, why) otherwise."""
+        if not os.path.isdir(folder):
+            return 0, f"its artifact was not downloaded to {folder}"
+        parent = git("rev-parse", f"{tip}^").strip()
+        rows = list(lf.changes(parent, tip))
+        if not rows:
+            return 0, "HEAD changes nothing"
+        found = {}
+        for dirpath, _, names in os.walk(folder):
+            for n in names:
+                full = os.path.join(dirpath, n)
+                found.setdefault(n, []).append(full)
+        for r in rows:
+            status, path = r[3], r[5]
+            if status not in "AM":
+                return 0, f"HEAD {'deletes' if status == 'D' else 'renames'} {r[4]}, not a file of the artifact"
+            if not lf.is_test(path, frozenset(self.plan.get("production_paths") or [])):
+                return 0, f"{path} is not test or golden data (only those may come from a CI artifact)"
+            blob = subprocess.run(["git", "cat-file", "blob", f"{tip}:{path}"], capture_output=True).stdout
+            cands = [f for f in found.get(os.path.basename(path), []) if read(f, binary=True) == blob]
+            rel = [f for f in cands if path.endswith(os.path.relpath(f, folder).split(os.sep, 1)[-1].replace(os.sep, "/"))
+                   or os.path.relpath(f, folder).replace(os.sep, "/").endswith(path)]
+            if not (rel or cands):
+                return 0, f"{path} is not byte for byte a file of the artifact"
+            self.source((rel or cands)[0])
+        return len(rows), None
+
+    def uncovered_dependants(self, text, cmds):
+        """J8f: the test files the dependants output names that no scoped test command runs: a command covers a file
+        when it names the file, its module (`tests.test_x`, `tests/test_x`), or a directory or package holding it
+        (`tests`, `./pkg/...`, `./...`)."""
+        tokens = set()
+        for cmd in cmds:
+            for word in command_argv(cmd):
+                for part in re.split(r"::|[=,]", word):
+                    part = part.strip().strip("'\"")
+                    if part:
+                        tokens.add(re.sub(r"^\./", "", part).rstrip("/") or ".")
+        tree = set(git("ls-tree", "-r", "--name-only", "HEAD").splitlines())
+        out = []
+        for word in re.findall(r"[\w./\-]+", text):
+            path = re.sub(r"^\./", "", word)
+            if path not in tree or not lf.is_test(path) or path in out:
+                continue
+            stem = os.path.splitext(path)[0]
+            dotted = stem.replace("/", ".")
+            dirs = [path.rsplit("/", i)[0] for i in range(1, path.count("/") + 1)]
+            covered = {path, stem, dotted} | set(dirs) | {d.replace("/", ".") for d in dirs}
+            if "..." in tokens or any(t in covered or t.startswith(dotted + ".") or
+                                      (t.endswith("/...") and t[:-4] in dirs) for t in tokens):
+                continue
+            out.append(path)
+        return out
 
     def source_lines(self):
         """{'<file>:<line>' | 'standard': [token lists a command may begin with]}, each line read at --base."""
@@ -1771,6 +2687,52 @@ class Gate:
             detail = "; ".join(problems) if problems else "no image in proof/"
             self.reason("BLOCKED", f"proof required ({detail})", 6)
         self.ui_line = self.ui_measures() if "UI" in self.active else None
+        if "UI" in self.active and images:
+            self.required_states(images)
+
+    def required_states(self, images):
+        """J7c: every screen captured as `ui-<screen>-<state>-<viewport>.png` needs its with-data image, and each
+        loading, empty or error state that the added lines of a file naming that screen show (or that the plan's UI
+        entry lists as `"states": ["<screen>:<state>"]`); a missing one is BLOCKED unless a `needs_human: capture
+        <state> of <screen> — <why>` line stands for it."""
+        captured = {}
+        for path in images:
+            name = os.path.basename(path)
+            m = re.match(r"^ui-(.+?)-(with-data|data|loading|empty|error)(?:-.+)?\.png$", name)
+            if m and not name.endswith("-before.png"):
+                captured.setdefault(m.group(1), set()).add("with-data" if m.group(2) == "data" else m.group(2))
+        if not captured:
+            self.reason("BLOCKED", "ui: no proof image is named ui-<screen>-<state>-<viewport>.png (ui.md §5), so the "
+                                   "required states cannot be checked", 6)
+            return
+        required = {s: {"with-data"} for s in captured}
+        for path, old, side, _, text, _ in self.diff_lines():
+            if side != "+" or not path or not is_production(path, self.production_paths):
+                continue
+            flat = re.sub(r"[-_\s]", "", path.lower())
+            for screen in captured:
+                if re.sub(r"[-_\s]", "", screen.lower()) in flat:
+                    required[screen] |= {s for s, p in STATE_WORDS.items() if p.search(text)}
+        raw = self.plan.get("risk_areas", [])
+        entries = [v for k, v in raw.items() if str(k).strip().upper().startswith("UI")] if isinstance(raw, dict) else \
+            [i for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict) and
+             str(i.get("area") or i.get("name") or i.get("id") or "").strip().upper().startswith("UI")]
+        for entry in entries:
+            for item in (entry.get("states") if isinstance(entry, dict) and isinstance(entry.get("states"), list) else []):
+                screen, _, state = str(item).rpartition(":")
+                if screen and state in UI_STATES:
+                    required.setdefault(screen.strip(), {"with-data"}).add(state)
+        asked = [t for t, _ in getattr(self, "asked", [])]
+        missing = []
+        for screen in sorted(required):
+            for state in [s for s in UI_STATES if s in required[screen] - captured.get(screen, set())]:
+                if any(re.match(rf"capture\s+{re.escape(state)}\b", t, re.I) and screen.lower() in t.lower()
+                       for t in asked):
+                    continue
+                missing.append(f"ui-{screen}-{state}-<viewport>.png")
+        for name in missing:
+            self.reason("BLOCKED", f"ui: required state image missing: {name} (or `needs_human: capture <state> of "
+                                   "<screen> — <why>`)", 6)
 
     def ui_measures(self):
         """ui.md §3: one log per required measure, `$EV/ui-measure-<item>[-<screen>].log`, written like area evidence;
@@ -1785,7 +2747,17 @@ class Gate:
                 problems = [f"{os.path.basename(p)} {why}" for p in logs for why in [self.log_problem(p, "ui")] if why]
                 for problem in problems:
                     self.reason("UNVERIFIED", f"ui: measure log {problem}", 6)
-                state[item] = "unverified" if problems else "ok"
+                failed = []
+                for p in logs:          # ui.md §5: every measure ends with `ui-measure: pass|fail <n>`; the last one counts
+                    said = re.findall(r"^ui-measure:\s*(pass|fail)\b(.*)$", read(p), re.M)
+                    if not said:
+                        failed.append(p)
+                        self.reason("BLOCKED", f"ui: measure log {os.path.basename(p)} has no `ui-measure: pass` line", 6)
+                    elif said[-1][0] != "pass":
+                        failed.append(p)
+                        self.reason("BLOCKED", f"ui: measure log {os.path.basename(p)} says ui-measure: fail"
+                                               f"{said[-1][1].rstrip()}", 6)
+                state[item] = "fail" if failed else "unverified" if problems else "ok"
             elif os.path.isfile(unavailable) and self.fresh(unavailable):
                 state[item] = "unavailable"
             else:
@@ -1846,6 +2818,23 @@ class Gate:
         if visual and self.red_green_tests():
             self.reason("BLOCKED", "oracle: --visual-pair stands in only for visual ACs; the oracle must run the "
                                    "plan's red→green test(s) " + ", ".join(t["name"] for t in self.red_green_tests()), 8)
+        visual_entries = [t for t in self.plan_tests() if t.get("visual")]
+        if visual and not visual_entries:
+            self.reason("BLOCKED", "oracle: --visual-pair given, but the plan has no visual entry", 8)
+        if self.kind == "behaviour" and visual_entries and not self.red_green_tests() and not visual:
+            self.reason("UNVERIFIED", "oracle: visual-only plan needs --visual-pair", 8)
+        pairs = {(os.path.realpath(b if os.path.isabs(b) else os.path.join(self.ev, b)),
+                  os.path.realpath(a if os.path.isabs(a) else os.path.join(self.ev, a)))
+                 for b, _, a in (v.partition("=") for v in self.args.visual_pair)}
+        for t in visual_entries:
+            # D/J6b: `test_path: proof:<name>` binds the entry to $EV/proof/<name>-before.png = $EV/proof/<name>.png
+            m = re.fullmatch(r"proof:([A-Za-z0-9._-]+)", str(t.get("test_path", "")))
+            if m and visual:
+                want = tuple(os.path.realpath(os.path.join(self.ev, "proof", m.group(1) + suffix))
+                             for suffix in ("-before.png", ".png"))
+                if want not in pairs:
+                    self.reason("UNVERIFIED", f"oracle: visual entry {t.get('name') or m.group(0)} needs --visual-pair "
+                                              f"proof/{m.group(1)}-before.png=proof/{m.group(1)}.png", 8)
         if visual:
             # $G/visual.txt: one line per AC, `AC-<n>: <measurement> before <value> after <value>`
             measured = {}
@@ -1992,11 +2981,27 @@ class Gate:
     def test_first(self):
         """J19: each red→green test was seen red in this wave (`red_seen:` + a non-empty $EV/red-<test>.log), and a
         `red_signal_amended:` line came before this wave's first `gate:` line and quotes a line of that log."""
+        self.test_first_line = None
         if self.kind != "behaviour" or self.fast_path:
             return
+        adopted = [t["name"] for t in self.red_green_tests() if t["name"] not in self.red_seen] if self.adopted else []
+        if adopted:
+            # P1: `red_seen: adopted <head sha>` stands for every red→green test with no line of its own; the oracle's
+            # red on the base is then the only proof accepted.
+            commit = self.commit_of(self.adopted)
+            tip = getattr(self, "trial", None) or self.head
+            if not commit or commit != self.commit_of(tip):
+                self.reason("BLOCKED", f"oracle: red_seen: adopted {self.adopted} is not the PR head", 8)
+            if not self.proven:
+                self.reason("BLOCKED", "oracle: red_seen: adopted needs the oracle to prove red on the base for every "
+                                       f"red→green test ({', '.join(adopted)})", 8)
+            self.test_first_line = "test-first: not shown (adopted PR)"
         for test in self.red_green_tests():
             name = test["name"]
-            log = os.path.join(self.ev, "red-" + re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".log")
+            if name in adopted:
+                continue
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+            log = os.path.join(self.ev, "red-" + safe + ".log")
             text = read(log) if os.path.isfile(log) else ""
             if os.path.isfile(log):
                 self.source(log)
@@ -2007,14 +3012,25 @@ class Gate:
                 self.reason("BLOCKED", f"oracle: no red_seen: line for {name} in this wave", 8)
             else:
                 sha, code = self.red_seen[name]
-                commit = git("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False).strip()
-                inside = commit and all(subprocess.run(["git", "merge-base", "--is-ancestor", a, b]).returncode == 0
-                                        for a, b in ((self.base, commit), (commit, self.head)))
+                chain = self.rebased.get(name, [sha])
+                commit = self.commit_of(chain[-1])
+                mapped = f" (rebased to {chain[-1]})" if len(chain) > 1 else ""
+                if getattr(self, "trial", None):
+                    # J6a: on a trial merge the red commit belongs to the PR head, after its merge-base with the base
+                    mb = git("merge-base", self.base, self.trial, check=False).strip()
+                    inside = commit and self.is_ancestor(commit, self.trial) and (
+                        commit == mb or not self.is_ancestor(commit, mb))
+                    where = "between the merge-base and the PR head"
+                else:
+                    inside = commit and self.is_ancestor(self.base, commit) and self.is_ancestor(commit, self.head)
+                    where = "between the base and HEAD"
                 if not inside:
-                    self.reason("BLOCKED", f"oracle: red_seen: {name} at {sha}, which is not a commit between the "
-                                           "base and HEAD", 8)
+                    self.reason("BLOCKED", f"oracle: red_seen: {name} at {sha}{mapped}, which is not a commit {where}",
+                                8)
                 elif code == 0:
                     self.reason("BLOCKED", f"oracle: red_seen: {name} exit 0 — the test was not seen red", 8)
+                if text.strip():
+                    self.red_run_check(test, safe, text, sha, code)
             if name in self.amended:
                 observed, before_gate = self.amended[name]
                 if not before_gate:
@@ -2023,6 +3039,54 @@ class Gate:
                 if not observed or not any(observed in line for line in text.splitlines()):
                     self.reason("BLOCKED", f"oracle: red_signal_amended for {name} quotes no line of "
                                            f"{os.path.basename(log)}", 8)
+
+    def commit_of(self, sha):
+        return git("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False).strip() or None
+
+    @staticmethod
+    def is_ancestor(a, b):
+        return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+
+    def red_run_check(self, test, safe, text, sha, code):
+        """J8a: $EV/red-<test>.log is bound to the run that wrote it: byte for byte the out.log of a run directory
+        $EV/red-<test>[-r<k>] (`run_logged.py start`), or a `run_logged.py run` log carrying that run's own
+        `run_logged: head=`, `run_logged: cmd=` and exit lines. Its command is the plan entry's cmd, its head the
+        red_seen: commit, its exit red_seen:'s."""
+        name = test["name"]
+        log = os.path.join(self.ev, "red-" + safe + ".log")
+        data = read(log, binary=True)
+        runs = [p for p in glob.glob(os.path.join(glob.escape(self.ev), "red-" + safe + "*"))
+                if os.path.isdir(p) and re.fullmatch(re.escape("red-" + safe) + r"(?:-r\d+)?", os.path.basename(p))]
+        bound = [r for r in sorted(runs) if os.path.isfile(os.path.join(r, "out.log")) and
+                 read(os.path.join(r, "out.log"), binary=True) == data]
+        if bound:
+            run = bound[-1]
+            where = os.path.basename(run)
+            rcode, _, cmd = self.run_facts(run)
+            if cmd is None:
+                cmd = self.run_file(run, "cmd")
+            head = self.run_file(run, "head")
+        else:
+            heads = re.findall(r"^run_logged: head=(\S+)", text, re.M)
+            cmds = re.findall(r"^run_logged: cmd=(.*)$", text, re.M)
+            codes = EXIT_LINE.findall(text)
+            if not (heads and cmds and codes):
+                self.reason("BLOCKED", f"oracle: red-{safe}.log is not bound to its run: neither the out.log of a run "
+                                       f"directory $EV/red-{safe}/ nor a run_logged.py run log with its head=, cmd= "
+                                       "and exit lines (station 3)", 8)
+                return
+            where, head, rcode = f"red-{safe}.log", heads[-1], int(codes[-1][1])
+            cmd = re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), cmds[-1])
+        if not cmd or command_argv(cmd) != command_argv(str(test.get("cmd") or "")):
+            self.reason("BLOCKED", f"oracle: {where} ran `{(cmd or '(no command line)')[:200]}`, not the plan's cmd "
+                                   f"for {name}", 8)
+        want = self.commit_of(sha)
+        if not head or head == "none":
+            self.reason("BLOCKED", f"oracle: {where} records no head (run_logged.py writes it)", 8)
+        elif not ((want and self.commit_of(head) == want) or head.lower().startswith(sha.lower())):
+            self.reason("BLOCKED", f"oracle: {where} ran at {head[:12]}, not at the red_seen: commit {sha}", 8)
+        if rcode != code:
+            self.reason("BLOCKED", f"oracle: {where} exited {rcode}, red_seen: says exit {code}", 8)
 
     def fresh_spec(self, tool):
         """Run check_plan.py oracle-spec on the plan; its refusal (exit 2) becomes a BLOCKED reason with its message."""
@@ -2079,9 +3143,20 @@ class Gate:
             if rest[:1] != ["mutate"]:
                 return "it is not `oracle.py mutate`"
             rest = rest[1:]
-        parsed = tool_args(rest, {"--spec", "--head", "--pass-env"} | ({"--base", "--ac", "--patch"} if ac else
-                                                                         {"--compile-red"}),
-                           {"--allow-credential-env"})
+        if ac == "auto":
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out"},
+                               {"--allow-credential-env", "--auto"})
+            if parsed is None or "--auto" not in parsed[1]:
+                return "it is not `oracle.py mutate --auto` with the options of gate.md step 8"
+            if os.path.realpath(parsed[1].get("--out", [""])[0] or "/nonexistent") != \
+                    os.path.realpath(os.path.join(self.ev, "mutation-auto.json")):
+                return "its --out is not $EV/mutation-auto.json"
+            parsed[1].pop("--auto")
+            parsed[1].pop("--out")
+        else:
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env"} | ({"--base", "--ac", "--patch"} if ac else
+                                                                             {"--compile-red"}),
+                               {"--allow-credential-env"})
         if parsed is None:
             return "an option it does not know, or a missing value"
         pos, opts = parsed
@@ -2095,6 +3170,8 @@ class Gate:
             return "its --spec is not $G/ORACLE.json"
         if "--head" in opts and not self.same_commit(opts["--head"][0], self.head):
             return "its --head is not HEAD"
+        if ac == "auto":
+            return None
         if ac:
             if opts.get("--ac") != [ac]:
                 return f"its --ac is not {ac}"
@@ -2102,23 +3179,27 @@ class Gate:
             if os.path.realpath(opts.get("--patch", [""])[0] or "/nonexistent") != os.path.realpath(patch):
                 return f"its --patch is not $EV/mutation-{ac}.diff"
         else:
-            want = self.config_list("oracle_compile_red") or ["warn"]
+            # J7b: block by default; warn only when .aas/config says so. oracle.py's own default is block too, so a
+            # run without --compile-red runs as block.
+            want = self.config_list("oracle_compile_red") or ["block"]
             if len(want) != 1 or want[0] not in ("warn", "block"):
                 raise BadInput(f".aas/config: oracle_compile_red must be warn or block, not {', '.join(want)}")
-            if opts.get("--compile-red", ["warn"])[0] != want[0]:
-                return f"its --compile-red is not {want[0]} (oracle_compile_red of .aas/config)"
+            if opts.get("--compile-red", ["block"])[0] != want[0]:
+                return f"its --compile-red is not {want[0]} (oracle_compile_red of .aas/config, default block)"
         return None
 
     def mutation(self):
-        """J9: `oracle.py mutate` runs in <G>/mutation-AC-<n>, on the patch $EV/mutation-AC-<n>.diff. Tier L (P0
-        included): every AC with a red→green entry in the plan; tier M of kind behaviour: at least one."""
+        """J2/J9, tiers M and L (P0 included), kind behaviour: every AC with a red→green entry in the plan kills at
+        least one mechanical mutant of `oracle.py mutate --auto` (<G>/mutation-auto, $EV/mutation-auto.json), else
+        the author's patch of that AC kills (`oracle.py mutate --ac AC-<n> --patch $EV/mutation-AC-<n>.diff` in
+        <G>/mutation-AC-<n>). An AC with neither is UNVERIFIED; a surviving patch is BLOCKED."""
         ac_tests = {}
         for t in self.red_green_tests():
             ac = re.fullmatch(r"\s*AC-(\d+)\s*", str(t.get("ac_ref", "")))
             if ac:
                 ac_tests.setdefault(f"AC-{ac.group(1)}", []).append(t["name"])
-        every = self.tier_value == "L" or self.priority == "P0"
-        if not (every or (self.tier_value == "M" and self.kind == "behaviour")) or not ac_tests:
+        needed = self.tier_value == "L" or self.priority == "P0" or (self.tier_value == "M" and self.kind == "behaviour")
+        if not needed or not ac_tests:
             self.mutation_line = "mutation: not required" + ("" if ac_tests else " (no AC has a red→green entry)")
             return
         if not self.proven:
@@ -2126,14 +3207,16 @@ class Gate:
             self.reason("UNVERIFIED", f"oracle: tier {self.tier_value} needs a mutation check, which runs only after "
                                       f"red_green=proven ({self.oracle_line})", 8)
             return
-        killed, ran = [], 0
-        for ac in sorted(ac_tests, key=lambda a: int(a[3:])):
+        acs = sorted(ac_tests, key=lambda a: int(a[3:]))
+        auto, auto_part = self.auto_mutants(acs)
+        patched, patch_parts = [], []
+        for ac in acs:
             run = self.newest_run(f"mutation-{ac}")
             if not run:
-                if every:
-                    self.reason("BLOCKED", f"oracle: mutation check missing for {ac}", 8)
+                if not auto.get(ac):
+                    self.reason("UNVERIFIED", f"oracle: mutation check missing for {ac}: no auto mutant killed by it "
+                                              f"and no $EV/mutation-{ac}.diff run", 8)
                 continue
-            ran += 1
             code, _, cmd = self.run_facts(run)
             self.env_check(f"mutation run {os.path.basename(run)}", run)
             for earlier in self.earlier_runs(f"mutation-{ac}", (1,)):
@@ -2144,21 +3227,85 @@ class Gate:
                 self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --base <base> "
                                           f"--spec $G/ORACLE.json --ac {ac} --patch $EV/mutation-{ac}.diff`: "
                                           f"{problem}", 8)
+                patch_parts.append(f"{ac} not counted")
                 continue
             self.source(patch)
             out = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
             by = re.findall(r"^mutation: " + re.escape(ac) + r" killed by (.+?)\s*$", out, re.M)
             if code == 0 and by and by[-1] in ac_tests[ac]:
-                killed.append(ac)
+                patched.append(ac)
+                patch_parts.append(f"{ac} killed")
             elif code == 1:
+                patch_parts.append(f"{ac} survived")
                 self.reason("BLOCKED", f"oracle: mutation survived — the test for {ac} still passes", 8)
             else:
+                patch_parts.append(f"{ac} inconclusive")
                 self.reason("UNVERIFIED", f"oracle: mutation run for {ac} inconclusive (exit {code}"
                                           f"{'' if code != 0 else ', no `killed by` line naming its test'})", 8)
-        if not every and not ran:
-            self.reason("BLOCKED", "oracle: mutation check missing (tier M, kind behaviour: at least one AC)", 8)
-        self.mutation_line = f"mutation: {len(killed)} of {len(ac_tests) if every else ran or 1} AC(s) killed" + \
-            (f" ({', '.join(killed)})" if killed else "")
+        for ac in acs:
+            if not auto.get(ac) and self.newest_run(f"mutation-{ac}") and ac not in patched:
+                self.reason("UNVERIFIED", f"oracle: {ac} kills no auto mutant and its own mutation patch did not "
+                                          "kill", 8)
+        self.mutation_line = "mutation: " + auto_part + (f"; patch {', '.join(patch_parts)}" if patch_parts else "")
+
+    def auto_mutants(self, acs):
+        """({AC: mutants it killed}, receipt text) from <G>/mutation-auto and $EV/mutation-auto.json (J2)."""
+        run = self.newest_run("mutation-auto")
+        path = os.path.join(self.ev, "mutation-auto.json")
+        if not run:
+            return {}, "auto not run"
+        code, _, cmd = self.run_facts(run)
+        self.env_check(f"mutation run {os.path.basename(run)}", run)
+        problem = self.oracle_call_problem(cmd, "auto")
+        if problem:
+            self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --auto --base <base> "
+                                      f"--spec $G/ORACLE.json --out $EV/mutation-auto.json`: {problem}", 8)
+            return {}, "auto not counted"
+        if code != 0:
+            self.reason("UNVERIFIED", f"oracle: mutation-auto inconclusive (exit {code})", 8)
+            return {}, f"auto inconclusive (exit {code})"
+        try:
+            data = json.loads(read(path))
+        except (OSError, ValueError):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is missing or does not parse", 8)
+            return {}, "auto not counted"
+        self.source(path)
+        # oracle.py's schema: an object with base, head, mutants (a list of objects) and per_ac (an object)
+        missing = [k for k in ("base", "head", "mutants", "per_ac") if k not in data] if isinstance(data, dict) else None
+        if missing is None or missing or not isinstance(data["mutants"], list) or \
+                not all(isinstance(m, dict) for m in data["mutants"]) or not isinstance(data["per_ac"], dict):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not oracle.py's object (base, head, mutants "
+                                      "list, per_ac)" + (f": missing {', '.join(missing)}" if missing else ""), 8)
+            return {}, "auto not counted"
+        mutants = data["mutants"]
+        if not self.fresh(path):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json was written before this gate", 8)
+            return {}, "auto not counted"
+        if not self.same_commit(str(data["head"]), self.head) or not self.same_commit(str(data["base"]), self.base):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is for another base or head", 8)
+            return {}, "auto not counted"
+        # m2: the kills are counted from the run's own out.log, one `mutant <i>/<n> <file>:<line> <op>: killed by
+        # AC-x[,AC-y] | survived | inconclusive` line per mutant, and the JSON is bound to it by the last line
+        # `mutation: auto json sha256 <hex>`; the JSON must agree mutant by mutant.
+        log = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
+        sums = re.findall(r"^mutation: auto json sha256 ([0-9a-f]{64})\s*$", log, re.M)
+        if not sums or sums[-1] != sha256_file(path):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not the file its run wrote (no `mutation: "
+                                      "auto json sha256` line in its out.log, or another sha256)", 8)
+            return {}, "auto not counted"
+        lines = re.findall(r"^mutant (\d+)/(\d+) (\S+):(\d+) .*?: (killed by (\S+)|survived|inconclusive)\s*$",
+                           log, re.M)
+        logged = [(m[2], int(m[3]), sorted(m[5].split(",")) if m[5] else [],
+                   "killed" if m[5] else m[4]) for m in lines]
+        stated = [(str(m.get("file")), m.get("line"), sorted(m.get("killed_by") or []), m.get("result"))
+                  for m in mutants]
+        if logged != stated or any(int(m[0]) != i or int(m[1]) != len(lines) for i, m in enumerate(lines, 1)):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json does not agree with the mutant lines of "
+                                      f"{os.path.basename(run)}/out.log", 8)
+            return {}, "auto not counted"
+        per_ac = {ac: sum(1 for m in logged if m[3] == "killed" and ac in m[2]) for ac in acs}
+        killed = sum(1 for m in logged if m[3] == "killed")
+        return per_ac, f"auto {killed}/{len(logged)} killed; " + ", ".join(f"{ac} {per_ac[ac]}" for ac in acs)
 
     # ---- step 10: area evidence -------------------------------------------------------------------
     def area_evidence(self):
@@ -2246,11 +3393,15 @@ class Gate:
         ]
         if getattr(self, "trial", None):
             lines.append(f"trial merge of: {self.trial} onto {self.base}")
+        lines.append(getattr(self, "approval_line", "plan approval: not checked"))
         lines.append(f"commands (text from {', '.join(a.source)} at {self.base[:12]}):" if a.source else
                      "commands (no --source given):")
         lines += self.cmd_lines + getattr(self, "retried", [])
         if self.scoped_line:
             lines.append(self.scoped_line)
+        if getattr(self, "home_line", None):
+            lines.append(self.home_line)
+        lines += getattr(self, "ci_lines", [])
         lines += [
             "scope: every file in scope" if not self.outside else
             f"scope: {len(self.outside)} file(s) outside the scope ({', '.join(self.outside[:5])})",
@@ -2258,13 +3409,16 @@ class Gate:
         ]
         if self.triggers:
             lines.append("area triggers: " + " · ".join(f"{k.lower()} {v}" for k, v in self.triggers.items()))
-        lines += [self.static_line] + getattr(self, "sec_lines", []) + [self.scanner_line, self.locked_line]
+        lines += [self.risk_line, self.signatures_line]
+        lines += [self.static_line] + getattr(self, "sec_lines", []) + [self.scanner_line, self.sast_line,
+                                                                        self.locked_line]
         if a.gate_file:
             lines.append(f"gate files (declared): {', '.join(a.gate_file)}")
         lines += [self.store_line, self.dep_line, self.area_line] + ([self.perf_line] if self.perf_line else []) + [
                   f"coverage: {a.coverage} (declared)" if a.coverage else "coverage: not measured",
                   self.proof_line] + ([self.ui_line] if self.ui_line else []) + [self.oracle_line,
-                  getattr(self, "spec_line", "oracle spec: no ORACLE.json"),
+                  getattr(self, "spec_line", "oracle spec: no ORACLE.json")] + \
+            ([self.test_first_line] if getattr(self, "test_first_line", None) else []) + [
                   self.mutation_line, f"evidence: {self.g}"]
         if only:
             lines.append(only)
@@ -2297,11 +3451,16 @@ def main(argv):
     parser.add_argument("--trial-merge-of")
     parser.add_argument("--sec001-confirmed", action="append", default=[])
     parser.add_argument("--sec002-confirmed", action="append", default=[])
+    parser.add_argument("--ci-run", action="append", default=[])
+    parser.add_argument("--runs")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 2
     if args.repo:
+        args.ci_run = [os.path.abspath(c) if os.path.exists(c) else c for c in args.ci_run]
+        if args.runs:
+            args.runs = os.path.abspath(args.runs)
         for key in ("gate_dir", "journal", "plan", "ev"):
             if getattr(args, key):
                 setattr(args, key, os.path.abspath(getattr(args, key)))
@@ -2321,15 +3480,21 @@ def main(argv):
         gate.load()
         gate.git_facts()
         gate.selfcheck()
+        gate.verify_approved()
         gate.scope_check()
         gate.areas()
         gate.locked_check()
         gate.tier()
         gate.root_scope_check()
+        gate.merge_risk()
+        gate.signatures()
         gate.static()
         gate.scanners()
+        gate.sast()
         gate.store()
         gate.commands()
+        gate.home_check()
+        gate.ci_runs()
         gate.device_check()
         gate.proof()
         gate.oracle()
@@ -2352,7 +3517,8 @@ def main(argv):
                 if k not in ("gate_dir", "base", "journal", "plan", "ev", "repo") and v not in (None, [], "")}
     with open(os.path.join(gate.g, "receipt.json"), "w", encoding="utf-8") as handle:
         json.dump({"receipt_sha256": sha256_file(path), "sources": dict(sorted(gate.sources.items())),
-                   "declared": declared, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                   "declared": declared, "merge_risk": {k: {"result": r, "evidence": e} for k, (r, e) in gate.risk.items()},
+                   "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                   handle, indent=1)
         handle.write("\n")
     sys.stdout.write(receipt)

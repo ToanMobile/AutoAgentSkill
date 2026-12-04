@@ -23,8 +23,10 @@ score is 0.
 Every added `aaf:allow(` marker is one ALLOW-001 Warn (2 points). A marker
 that validly turns off a Warn rule on its line (`suppresses=<RULE>`) costs
 nothing more: the suppression costs exactly what the suppressed Warn would
-have cost. A marker that suppresses nothing, has no reason, or turns off a
-Critical rule (LAZY-001, ERR-001) is charged the extra point. `info` lines
+have cost. A marker that suppresses nothing, has no reason, turns off a
+Critical rule (LAZY-001, ERR-001, ERR-UNWRAP), or silences a SAST tool
+(`suppresses=sast:<marker>`: nosec, nosemgrep, nolint, a security
+@SuppressWarnings) is charged the extra point. `info` lines
 (LOG-001 on an output call the base file already makes) cost nothing. In
 scoped mode, store Warns the receipt marks `pre-existing` are not counted.
 Every summary on the `store:` line counts: the tracked files' and each
@@ -50,7 +52,7 @@ import os
 import re
 import sys
 
-CRITICAL_RULES = {"LAZY-001", "ERR-001", "SEC-001", "SEC-002"}
+CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002"}
 FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
 SEC_OK = re.compile(r"^(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
@@ -83,7 +85,7 @@ def parse_static(text, errors):
                 counts.setdefault("critical_at", []).append((rule, where))
             if rule == "ALLOW-001":
                 counts["markers"] += 1
-                if key != "suppresses" or value == "none" or value in CRITICAL_RULES:
+                if key != "suppresses" or value == "none" or value in CRITICAL_RULES or value.startswith("sast:"):
                     counts["markers_charged"] += 1
             continue
         found = SUMMARY.search(line)

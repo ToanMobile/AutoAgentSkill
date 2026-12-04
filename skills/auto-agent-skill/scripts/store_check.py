@@ -38,6 +38,12 @@ checkout's .aas/config (found through `git rev-parse --git-common-dir`, so a
 task worktree reads the same file) when set, else the default below (store.md §2 says how it
 moves). The line `floor: …` names the source.
 
+--merged-manifest: the run reports the merged manifests' findings only, and
+counts none of the tracked files' (step 5's run printed those; the receipt
+appends this summary to that one, so nothing is counted twice). A merged
+finding that is the same code and text as a tracked manifest's finding is
+printed with ` [same as a tracked line]` and, when it is a warn or unresolved
+one, not counted again; a critical one is always counted.
 --scoped-base: a critical finding on a tracked line that `git diff <sha> HEAD`
 does not add is lowered to warn and marked [pre-existing]. A --merged-manifest
 finding is never lowered, unless it is the same code and text as a tracked
@@ -285,9 +291,8 @@ def run(a):
 
     for p in android:
         manifest_rules(p, read(p), add)
-    for p in a.merged_manifest:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            manifest_rules(p, f.read(), add)
+    if a.merged_manifest:
+        return merged_only(a, found, scoped, add)
     for p in files:
         if re.search(r"\.gradle(\.kts)?$|libs\.versions\.toml$|(^|/)app(\.config)?\.json$", p):
             text = read(p)
@@ -362,6 +367,39 @@ def run(a):
     crit = sum(1 for f in found if f[1] == "critical")
     warn = sum(1 for f in found if f[1] == "warn")
     unres = sum(1 for f in found if f[1] == "unresolved")
+    print("store: %d critical · %d warn%s · unresolved: %d" % (crit, warn, " (%d pre-existing)" % pre if pre else "",
+                                                               unres))
+    return 2 if crit else 0
+
+
+def merged_only(a, tracked_found, scoped, add):
+    """The --merged-manifest run: the merged manifests' findings only. The tracked manifests' findings (read
+    above, never printed or counted here) decide only what is the same finding: lowered with a lowered tracked
+    one, or not counted again."""
+    lowered, seen = set(), {}
+    for f in tracked_found:
+        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
+            lowered.add((f[0], f[4]))
+        seen.setdefault((f[0], f[4]), f)
+    del tracked_found[:]
+    for p in a.merged_manifest:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            manifest_rules(p, f.read(), add)
+    found, pre, dup = tracked_found, 0, 0
+    for f in found:
+        key = (f[0], f[4])
+        if f[1] == "critical" and key in lowered:
+            f[1], f[5] = "warn", " [pre-existing: same as a tracked line]"
+            pre += 1
+        elif f[1] != "critical" and key in seen:
+            f[5] = " [same as a tracked line %s:%d]" % (seen[key][2], seen[key][3])
+            dup += 1
+    for f in found:
+        print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
+    counted = [f for f in found if not f[5].startswith(" [same as a tracked line ")]
+    crit = sum(1 for f in counted if f[1] == "critical")
+    warn = sum(1 for f in counted if f[1] == "warn")
+    unres = sum(1 for f in counted if f[1] == "unresolved")
     print("store: %d critical · %d warn%s · unresolved: %d" % (crit, warn, " (%d pre-existing)" % pre if pre else "",
                                                                unres))
     return 2 if crit else 0

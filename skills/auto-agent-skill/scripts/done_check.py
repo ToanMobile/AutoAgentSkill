@@ -7,6 +7,7 @@ Usage:
                 --head SHA --fingerprint SHA256
                 (--ci-file FILE --pr-file FILE [--repo DIR] | --no-forge REASON)
                 [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
+                [--verdict $EV/merge-verdict-r<k>.json]...
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
   --merged         $EV/review-merged.json, as `check_review.py merge` printed it
@@ -52,8 +53,77 @@ Usage:
   --bug            the task fixes a bug (also assumed when the journal has
                    a `root_cause:` line)
   --add ITEM       an item only you can see. Items can be added, never removed.
+  --verdict FILE   the independent merge verdict, `check_review.py verdict`'s
+                   output saved as $EV/merge-verdict-r<k>.json (repeatable;
+                   the highest round k counts). See "Merge verdict" below.
 
 The script reads; it never writes the journal.
+
+Merge verdict (handover.md, "The independent merge verdict"). A BLOCK on
+this head blocks the merge on this head for good, whatever its diff, round or
+file (asking another agent never buys an approval; only a new head gets a
+fresh verdict). A BLOCK is read from: every merge-verdict-r*.json of the
+evidence directory and of --verdict; the run directory's out.log of each of
+those files, MALFORMED included (any verdict object saying BLOCK or with a
+blocker); every $EV/merge-r*-*.out; the out.log of every journal
+`call: merge …` line (`run=`); and every journal `merge_verdict: BLOCK …
+head=<sha>` line. An answer file, or a `call: merge` line (not
+transport_failure or discarded), with no verdict file of its bytes
+(`answer_sha256`) is a blocker, and so is a `call: merge` line whose answer
+file is missing. A verdict file in $EV named other than merge-verdict-r<k>.json
+or merge-verdict-r<k>-malformed.json is a blocker, and so is a
+`-malformed.json` that does not say MALFORMED. Without --verdict and with
+no BLOCK, merge_blockers holds `no independent merge verdict on this head`.
+Otherwise the newest round for this head and diff (of --verdict and of the
+evidence directory's merge-verdict-r<k>.json) counts only when, recomputed
+here: its run directory (`run_dir`) holds an out.log whose sha256 is
+`answer_sha256`, an `exit` of 0 and a `cmdline` that runs `preflight.py wrap
+--agent <agent> -- <its CLI>` with the file's agent and provider, not at
+effort `low`; that run directory is the `run=` of the newest journal
+`call: merge <agent> …` line naming its answer file, and lies under a `tmp:`
+directory of the journal; $EV holds that answer as
+merge-r<k>-<agent>[-retry].out; its head and diff are --head and
+--fingerprint; and its provider is none of the author's (the newest spec
+line's `author=`, every `session: start <agent>` line, and $EV/preflight.json's
+`author`; an author that cannot be told is a blocker). An APPROVE_MERGE also
+needs `diff_verified` true (check_review.py verdict --repo), a
+`prompt_sha256` that the run directory's `prompt` or `stdin` record holds
+(check_review.py verdict --prompt), a head equal to the PR head the receipt
+names (its `trial merge of:` sha when present, else its `head:`), and the
+answer itself to hold exactly one verdict JSON object saying APPROVE_MERGE
+with no blockers, `checked` exactly the six items, this head and diff.
+A BLOCK adds `BLOCK: <problem> …` per blocker, a MALFORMED one item. Output:
+`merge_verdict` (APPROVE_MERGE, BLOCK, MALFORMED, or none when no verdict
+counts) and `merge_ok`: true only when missing and merge_blockers are empty
+and merge_verdict is APPROVE_MERGE. Merge only on `merge_ok: true`.
+
+Merge risk. The receipt line `merge risk: SEC <..>; DATA <..>; API <..>;
+ROLLOUT <..>` (gate_receipt.py, from the diff): each area whose value is not
+`none` (`found <path:line>`, `cannot tell`, anything else) is a merge
+blocker `merge risk <AREA>: <value>`, and so is an area missing from the
+line or a receipt without it. An active SEC area is a blocker in every case.
+
+The review seats' check files (agy C5): `diff_verified` true; on tiers M and L
+`plan_sha256` equal to the newest `plan_approved: … sha256=<h>` and to the
+plan file beside the journal (<slug>.plan.md), PLAN-OMISSION and DIFF-SCOPE
+in `ids_asked`, and the plan's `changed_signatures` in `signatures_required`.
+Each seat's `run_dir` is the `run=` of the newest journal `call:` line naming
+its answer file, by that seat's agent, and lies under a `tmp:` directory.
+Each `external_consumers` entry {consumer, contract} of that plan needs a
+`needs_human: confirm consumer <consumer> of <contract>` line, or a merge
+blocker is added.
+
+Evidence after the gate. Every file of receipt.json's `sources` (a path
+relative to --ev, or absolute) must still have its sha256, or `evidence
+changed after the gate: <file>` is an item; the journal only grows, so its
+recorded hash must be that of a prefix of the current journal.
+
+continuous_deploy. The newest spec line must say `continuous_deploy=no
+(<file>|none)`; with --repo the cited file must exist in the receipt's base,
+and no CI definition there may run on a push to the base branch (`base=` of
+the spec line) while it deploys, publishes or releases. Otherwise the merge
+blocker `continuous_deploy unconfirmed: <why>` (`yes` is `the base deploys
+continuously`).
 
 Tiers. The receipt's `diff:` line gives the tier. On `tier: S` or `tier: XS`
 the merged result `PASS (tier S, one reviewer)` or `PASS (tier XS, one
@@ -82,7 +152,8 @@ hit is approved on the receipt: each line `SEC-00<n> confirmed by a human:
 <path>:<line> (N<k>)` needs N<k> to be a closed `confirm SEC-00<n> false
 positive at <path>:<line>`. Each approval is a merge blocker, and so is a `needs_human:`
 line to run an install with package scripts, a legal or design review, or an
-area run.
+area run. An open `needs_human: confirm consumer <x> of <contract>` line (an
+external consumer of a published contract, plan.md) is a merge blocker.
 
 Post-merge watch. When the receipt's risk areas include OBS or ROLLOUT, the
 journal must hold `needs_human: post-merge watch of <signals> for
@@ -102,8 +173,12 @@ PASS` with no stand-in, or the human approval; human-only tier, the human
 approval (the receipt may write `human-only tier` or `human tier`). A
 receipt that waits for area evidence never counts as CLEAR.
 
-Risk areas, read from the receipt's `risk areas:` line: an active area that
-production.md section 2 marks `Always` needs a `prod-<AREA>-<n>.log`; `PERF`
+Other merge blockers also: an active area MONEY, INFRA or SEC on the
+receipt.
+
+Risk areas, read from the receipt's `risk areas:` line: every active area
+except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
+(the latter is an item of its own); `PERF`
 needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs the
 receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok`
 (gate_receipt.py checks the logs; any other value is an item).
@@ -117,7 +192,9 @@ result's `bound` (adjudication and rebuttal answers), and every name of
 Big decisions. A `decision:` line is big when it says `class: big`, or when
 its question or options read as one of SKILL.md's list (an AC dropped,
 deferred, narrowed or changed; the scope widened; a locked path; an open
-question; a T5 step), whatever class word it carries. Its votes:
+question; a T5 step; two product readings or interpretations; user-visible
+behaviour the request did not mention; `pass-env` or
+`allow-credential-env`), whatever class word it carries. Its votes:
   - yours: `vote-Q<n>-w<k>-r<round>-<you>.out`, whose vote equals the newest
     `vote_self: Q<n> <agent> <option>`;
   - another agent's: `vote-Q<n>-w<k>-r<round>-<agent>[-retry].out` (not
@@ -127,8 +204,12 @@ question; a T5 step), whatever class word it carries. Its votes:
     evidence directory with its `answer_sha256` and whose first `call:` line
     comes after the newest `vote_self: Q<n>` and before the decision.
     Either file must be, byte for byte, the `out.log` of the run directory
-    its newest `call:` line names (`run=<dir>`), with `exit` 0 and a
-    `cmdline` that holds `--agent <agent>`.
+    its newest `call:` line names (`run=<dir>`, a line with a token whose
+    basename is the file's name), with `exit` 0 and a `cmdline` that holds
+    `--agent <agent>`. A challenger that raised Q<n> itself (the question
+    is in `raised_questions` of that plan-check file) was called before any
+    `vote_self: Q<n>` could exist: that one in-round vote is exempt from the
+    order and counts for the first vote round; every later call is not.
 A vote is one JSON object {"question": "Q<n>", "vote": <n>, "most_conservative":
 <n>, …} (`option` is read as `vote`); a vote of 0, or not among the line's
 options, is missing, and its file is the recorded reason. The winner: an option with 2 votes; otherwise the
@@ -140,13 +221,15 @@ winner, and its `votes:` must show each counted voter's option.
 two for the same test is an item.
 
 Prints one JSON object: `report` (DONE or NOT DONE), `missing`,
-`merge_blockers`, every needs_human line with its id, and what was read.
+`merge_blockers`, `merge_verdict`, `merge_ok`, every needs_human line with
+its id, and what was read.
 Save it as `$EV/done-check.json`.
 
 Exit codes: 0 the missing list is empty (DONE); 1 at least one item (NOT
 DONE); 2 usage error, or a file that cannot be read or parsed.
 """
 import argparse
+import fnmatch
 import glob
 import hashlib
 import json
@@ -159,7 +242,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import locked_files  # noqa: E402  (the CI definition list, one place)
 
 LINE = re.compile(r"^(?:\S+\s+)?(state|needs_human|unblocked|narrowed|review|vote_self|decision|repro|root_cause|"
-                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec):\s*(.*)$")
+                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict):\s*(.*)$")
 PASSING = ("Consensus PASS", "PASS after adjudication")
 TIER_S = "PASS (tier S, one reviewer)"
 TIER_XS = "PASS (tier XS, one reviewer)"
@@ -188,7 +271,23 @@ NEVER_AUTO = {"install": r"run the install with package scripts\s", "legal": r"l
 SEC_OK = re.compile(r"^\W*(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\((N\d+)\)", re.M)
 AREAS = {"DATA", "API", "PERF", "RELY", "OBS", "SEC", "PRIV", "MONEY", "ROLLOUT", "DEP", "INFRA", "UI"}
 ALWAYS_FLOOR = {"SEC", "MONEY", "DEP", "INFRA"}       # production.md section 2 may add to these, never remove
-NO_AUTO_MERGE_AREAS = ("MONEY", "INFRA")              # the unconditional area lines of production.md section 4
+# The unconditional area lines of production.md section 4; SEC in every case (strict: authorisation is hard to
+# rule out from a diff), DATA, API and ROLLOUT through the receipt's `merge risk:` line.
+NO_AUTO_MERGE_AREAS = ("MONEY", "INFRA", "SEC")
+MERGE_RISK_AREAS = ("SEC", "DATA", "API", "ROLLOUT")
+CONSUMER = re.compile(r"^confirm consumer\s+\S.*\bof\s+\S", re.I)     # plan.md external_consumers, one per consumer
+# The merge verdict: check_review.py verdict's output, and what done_check recomputes from it.
+VERDICT_FILE = re.compile(r"^merge-verdict-r(\d+)\.json$")
+ASIDE_FILE = re.compile(r"^merge-verdict-r(\d+)-malformed\.json$")      # a MALFORMED set aside for the re-ask
+ANSWER_FILE = re.compile(r"^merge-r(\d+)-[a-z]+(?:-retry)?(?:-discarded)?\.out$")
+VERDICT_KEYS = {"result", "reasons", "agent", "provider", "head", "diff", "answer_sha256", "run_dir", "blockers"}
+VERDICTS = ("APPROVE_MERGE", "BLOCK", "MALFORMED")
+CHECKED = ("CI", "RECEIPT", "DIFF", "SECRETS", "NO_AUTO_MERGE", "SCOPE")
+NO_VERDICT = "no independent merge verdict on this head"
+# Agent -> provider; the agents are preflight.py's (its AGENTS table), `agy` is antigravity's CLI name.
+PROVIDER_OF = {"claude": "anthropic", "grok": "xai", "antigravity": "google"}
+AGENT_ALIAS = {"agy": "antigravity"}
+DEPLOY_WORDS = re.compile(r"(?i)\b(?:deploy|publish|release)\w*")
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")   # ui.md section 3, required items
 CI_GREEN, CI_NEUTRAL = {"SUCCESS"}, {"SKIPPED", "NEUTRAL"}
 CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"}
@@ -201,7 +300,15 @@ BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
             ("the scope widened", re.compile(rf"(?i:\bscope\b).*\b{VERB_SCOPE}|\b{VERB_SCOPE}.*(?i:\bscope\b)")),
             ("a locked path", re.compile(r"(?i:\blocked\b|\b(?:hard|soft|human)(?:-only)?[- ]tier\b)")),
             ("an open question", re.compile(r"(?i:\bopen[ _]questions?\b)")),
-            ("a T5 step", re.compile(r"\bT5\b|(?i:\bnarrow(?:s|ed|ing)?\b)")))
+            ("a T5 step", re.compile(r"\bT5\b|(?i:\bnarrow(?:s|ed|ing)?\b)")),
+            ("two product readings", re.compile(
+                r"(?i:\binterpretations?\b|\binterpret(?:s|ed|ing)?\b|\bproduct readings?\b"
+                r"|\b(?:two|2|both|other|second|another)\s+readings?\b|\breadings?\s+(?:of|\(\d)|\breads?\s+as\b)")),
+            ("user-visible behaviour the request did not mention", re.compile(
+                r"(?i:\buser[- ]visible\b|\bvisible to (?:the )?users?\b|\busers? (?:will )?(?:see|notice)s?\b"
+                r"|\b(?:not|never) (?:mentioned|asked for|requested|in the request)\b"
+                r"|\brequest (?:did not|does not|didn't|doesn't) (?:mention|ask|say)\b)")),
+            ("pass-env or allow-credential-env", re.compile(r"(?i:\bpass[-_]env\b|\ballow[-_]credential[-_]env\b)")))
 NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible|class)\s*:", re.I)
 PRODUCTION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "production.md")
 
@@ -393,7 +500,7 @@ def vote_in(path, question, options):
 def bound_to_run(path, agent, journal):
     """None when the evidence file is the out.log of the run its newest `call:` line names, else why not."""
     name = os.path.basename(path)
-    calls = [text for prefix, text in journal if prefix == "call" and name in text.split()]
+    calls = [text for prefix, text in journal if prefix == "call" and names(name, text)]
     run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
     if not run:
         return f"no `call:` line names {name} with `run=<run dir>`"
@@ -407,12 +514,53 @@ def bound_to_run(path, agent, journal):
     return (f"{name} is not byte for byte the out.log of {run.group(1)}" if same != raw(path) else
             f"the run of {name} exited {code}, not 0" if code != "0" else
             f"the run of {name} is not a call of agent {agent} (`--agent {agent}` not in its cmdline)"
-            if not any(a == "--agent" and b.lower() == agent for a, b in zip(cmdline, cmdline[1:])) else None)
+            if not any((a == "--agent" and b.lower() == agent) or a.lower() == f"--agent={agent}"
+                       for a, b in zip(cmdline, cmdline[1:] + [""])) else None)
+
+
+def names(name, text):
+    """True when a token of the journal line is the file `name` or a path ending in it (`$EV/<name>`)."""
+    return any(os.path.basename(token) == name for token in text.split())
 
 
 def raw(path):
     with open(path, "rb") as handle:
         return handle.read()
+
+
+def call_run(journal, run_dir, answer, agent, role=None):
+    """None when run_dir is the `run=` of the newest `call:` line (of `role`, when given) naming the answer file, that
+    line names `agent`, and run_dir lies under a `tmp:` directory of the journal; else why not (e2e L8)."""
+    what = f"`call: {role} …` line" if role else "`call:` line"
+    calls = [text for prefix, text in journal if prefix == "call" and names(answer, text)
+             and (role is None or text.split()[0] == role)]
+    run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
+    if not run:
+        return f"no {what} names {answer} with `run=<run dir>`"
+    real = os.path.realpath(run_dir)
+    if os.path.realpath(run.group(1)) != real:
+        return f"the {what} of {answer} names run {run.group(1)}, not {run_dir}"
+    words = calls[-1].split()
+    if len(words) < 2 or agent_of(words[1]) != agent_of(agent):
+        return f"the {what} of {answer} is not a call of {agent}"
+    tmps = [os.path.realpath(text.split()[0]) for prefix, text in journal if prefix == "tmp" and text.split()]
+    if not any(real.startswith(t.rstrip(os.sep) + os.sep) for t in tmps):
+        return f"its run directory {run_dir} is not under a `tmp:` directory of the journal"
+    return None
+
+
+def prompt_bound(run_dir, digest):
+    """None when the run directory's `prompt` or `stdin` record (run_logged.py) holds digest, else why not."""
+    if not re.fullmatch(r"[0-9a-f]{64}", str(digest or "")):
+        return "it has no `prompt_sha256`: check_review.py verdict ran without --prompt"
+    recorded = []
+    for name in ("prompt", "stdin"):
+        try:
+            recorded += [line.split()[0] for line in read(os.path.join(run_dir, name), "prompt record").splitlines()
+                         if line.split()]
+        except BadInput:
+            pass
+    return None if digest in recorded else f"its `prompt_sha256` is not a prompt its run read ({run_dir}/prompt, /stdin)"
 
 
 # What `check_review.py check` prints and merge copies onto each seat of review-merged.json.
@@ -468,6 +616,69 @@ def derived_pass(checks, merged, tier):
     if "author_search" in coverage and "own" not in coverage:
         result = "PASS (one independent reviewer)"
     return result, seat
+
+
+def approved_plan(journal_path, journal):
+    """(plan dict or None, the plan file's path, the newest plan_approved: sha256 or None, why the plan is unreadable)."""
+    path = os.path.splitext(os.path.abspath(journal_path))[0] + ".plan.md"     # $ROOT/.aas/tasks/<slug>.plan.md
+    approved = [re.search(r"\bsha256=([0-9a-f]{64})\b", text) for prefix, text in journal if prefix == "plan_approved"]
+    digest = approved[-1].group(1) if approved and approved[-1] else None
+    try:
+        text = raw(path).decode("utf-8", "replace")
+    except OSError:
+        return None, path, digest, f"the plan {path} is not readable"
+    blocks = list(re.finditer(r"^```json[ \t]*\r?\n(.*?)^```[ \t]*$", text, re.M | re.S))
+    try:
+        plan = json.loads(blocks[0].group(1)) if len(blocks) == 1 else None
+    except ValueError:
+        plan = None
+    if not isinstance(plan, dict):
+        return None, path, digest, f"the plan {path} does not hold exactly one fenced json object"
+    return plan, path, digest, None
+
+
+def seat_inputs(checks, tier, plan_facts):
+    """Items where a seat's check was not made from the approved plan and a verified diff (agy C5): `diff_verified`
+    true; on tiers M and L also `plan_sha256` = the approved plan, PLAN-OMISSION and DIFF-SCOPE among `ids_asked`, and
+    every changed_signatures entry of the plan among `signatures_required`."""
+    plan, path, digest, why = plan_facts
+    items = []
+    for i, check in enumerate(checks):
+        who = check.get("agent") or f"seat {i + 1}"
+        if check.get("diff_verified") is not True:
+            items.append(f"the check of {who} did not verify its numbered diff against the repo (`diff_verified` is not "
+                         "true: check_review.py check --repo)")
+        if tier in ("S", "XS"):
+            continue
+        if why:
+            items.append(f"the check of {who} cannot be compared with the approved plan: {why}")
+        elif not digest or sha256(path) != digest:
+            items.append(f"the plan {os.path.basename(path)} is not the one the newest plan_approved: line hashes")
+        elif check.get("plan_sha256") != digest:
+            items.append(f"the check of {who} was made against another plan than the approved one (`plan_sha256`)")
+        asked = set(map(str, check.get("ids_asked") or []))
+        for need in ("PLAN-OMISSION", "DIFF-SCOPE"):
+            if need not in asked:
+                items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier {tier or '?'}")
+        signatures = plan.get("changed_signatures") if isinstance(plan, dict) else None
+        required = set(map(str, check.get("signatures_required") or []))
+        left = [str(x) for x in signatures if str(x) not in required] if isinstance(signatures, list) else []
+        if left:
+            items.append(f"the check of {who} did not require caller searches for the plan's changed_signatures: "
+                         + ", ".join(left[:5]))
+    return items
+
+
+def seat_runs(checks, journal):
+    """Items where a seat's run directory is not the one its `call:` line names, under a `tmp:` directory (e2e L8)."""
+    items = []
+    for i, check in enumerate(checks):
+        who, run = check.get("agent") or f"seat {i + 1}", str(check.get("run_dir") or "")
+        why = call_run(journal, run, str(check.get("answer_file") or ""), str(check.get("agent") or "")) if run else \
+            "its check names no `run_dir`"
+        if why:
+            items.append(f"the review of {who} is not bound to its call: {why}")
+    return items
 
 
 def merged_unsupported(merged, ev, receipt_sha, tier):
@@ -534,6 +745,378 @@ def merged_unsupported(merged, ev, receipt_sha, tier):
     return items
 
 
+def merge_risk(receipt):
+    """Merge blockers from the receipt's `merge risk:` line, which gate_receipt.py computes from the diff."""
+    line = re.search(r"^merge risk:\s*(.*)$", receipt, re.M)
+    if not line:
+        return ["merge risk: the receipt has no `merge risk:` line (gate_receipt.py computes it from the diff)"]
+    values = {}
+    for part in line.group(1).split(";"):
+        found = re.match(r"\s*([A-Z]+)\s+(\S.*?)\s*$", part)
+        if found:
+            values.setdefault(found.group(1), found.group(2))
+    out = []
+    for area in MERGE_RISK_AREAS:
+        value = values.get(area)
+        if value is None:
+            out.append(f"merge risk {area}: not on the receipt's `merge risk:` line")
+        elif value != "none":
+            out.append(f"merge risk {area}: {value}")
+    return out
+
+
+def journal_grew_from(path, digest):
+    """True when `digest` is the sha256 of a prefix of the journal that ends at a line end: it only grew."""
+    data, running = raw(path), hashlib.sha256()
+    if running.hexdigest() == digest:
+        return True
+    for line in data.splitlines(keepends=True):
+        body = line.rstrip(b"\r\n")
+        if len(body) != len(line):
+            before = running.copy()
+            before.update(body)
+            if before.hexdigest() == digest:          # the gate read the journal before its last newline
+                return True
+        running.update(line)
+        if running.hexdigest() == digest:
+            return True
+    return False
+
+
+def sources_changed(sources, ev, journal):
+    """Items for every file of receipt.json's `sources` that is gone or no longer has its sha256."""
+    if not isinstance(sources, dict) or not all(isinstance(d, str) for d in sources.values()):
+        return ["receipt.json has no `sources` map of sha256 values: it was not built by gate_receipt.py"]
+    items, own = [], os.path.realpath(journal)
+    for name, digest in sorted(sources.items()):
+        path = name if os.path.isabs(name) else os.path.join(ev, name)
+        if os.path.realpath(path) == own and os.path.isfile(path):
+            if not journal_grew_from(path, digest):
+                items.append(f"evidence changed after the gate: {name} (the journal is not the one the gate read, "
+                             "with lines added after it)")
+        elif not os.path.isfile(path) or sha256(path) != digest:
+            items.append(f"evidence changed after the gate: {name}")
+    return items
+
+
+def push_to_base(path, text, base):
+    """True unless the CI definition provably runs on no push to the base branch (fail closed)."""
+    if not path.startswith(".github/workflows/"):
+        # A composite action runs only when a workflow calls it; any other CI system runs on push by default.
+        return not (path.startswith(".github/") or os.path.basename(path) in ("action.yml", "action.yaml"))
+    lines = text.splitlines()
+    on = next((i for i, l in enumerate(lines) if re.match(r"""^['"]?on['"]?\s*:""", l)), None)
+    if on is None:
+        return False                                  # a workflow with no trigger runs on nothing
+    inline = lines[on].split(":", 1)[1].split("#", 1)[0].strip()
+    if inline:
+        return bool(re.search(r"\bpush\b", inline))      # `on: push`, `on: [push, …]`, a flow mapping: not read here
+    block = []
+    for l in lines[on + 1:]:
+        if l.strip() and not l.startswith((" ", "\t", "#")):
+            break
+        block.append(l)
+    push = next((i for i, l in enumerate(block) if re.match(r"""^(\s+)['"]?push['"]?\s*:""", l)), None)
+    if push is None:
+        return False
+    own = len(block[push]) - len(block[push].lstrip())
+    rest = block[push].split(":", 1)[1].split("#", 1)[0].strip()
+    if rest and rest not in ("{}", "null", "~"):
+        return True                                   # a flow mapping: not read here, so it counts as a push
+    body = []
+    for l in block[push + 1:]:
+        if l.strip() and not l.strip().startswith("#") and len(l) - len(l.lstrip()) <= own:
+            break
+        body.append(l)
+    filters = {}
+    key = None
+    for l in body:
+        found = re.match(r"""^\s+['"]?(branches|branches-ignore|tags|tags-ignore|paths|paths-ignore)['"]?\s*:\s*(.*)$""", l)
+        if found:
+            key = found.group(1)
+            value = found.group(2).split("#", 1)[0].strip()
+            filters[key] = [v.strip(" '\"") for v in value.strip("[]").split(",") if v.strip(" '\"")] if value else []
+            continue
+        item = re.match(r"""^\s+-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$""", l)
+        if item and key:
+            filters[key].append(item.group(1).strip())
+    if base is None:
+        return True
+
+    def hit(patterns):
+        return any(fnmatch.fnmatchcase(base, p.replace("**", "*")) for p in patterns)
+    if "branches" in filters:
+        return hit(filters["branches"])
+    if "branches-ignore" in filters:
+        return not hit(filters["branches-ignore"])
+    return not (("tags" in filters or "tags-ignore" in filters))   # only a tags filter: no branch push runs it
+
+
+def deploy_unconfirmed(spec, receipt, repo):
+    """None when `continuous_deploy=no (<file>|none)` holds against the base, otherwise why not."""
+    cited = re.search(r"\bcontinuous_deploy=no\s*\(\s*([^()\s]+)\s*\)", spec)
+    if not cited:
+        return "the spec line says `continuous_deploy=no` without `(<workflow file>|none)`"
+    if not repo:
+        return "no --repo to read the base's CI definitions"
+    sha = re.search(r"^base:\s*([0-9a-f]{7,40})\b", receipt, re.M)
+    if not sha:
+        return "the receipt has no `base: <sha>`"
+    base, branch = sha.group(1), re.search(r"\bbase=(\S+)", spec)
+    git = lambda *a: subprocess.run(["git", "-C", repo] + list(a), capture_output=True, text=True, errors="replace")
+    if cited.group(1) != "none" and git("cat-file", "-e", f"{base}:{cited.group(1)}").returncode != 0:
+        return f"{cited.group(1)} is not in the base {base[:12]}"
+    listed = git("ls-tree", "-r", "--name-only", base)
+    if listed.returncode != 0:
+        return f"the base {base[:12]} is not in --repo {repo}"
+    for path in listed.stdout.splitlines():
+        if not locked_files.matches(path, getattr(locked_files, "CI", [])):
+            continue
+        text = git("show", f"{base}:{path}").stdout
+        if DEPLOY_WORDS.search(text) and push_to_base(path, text, branch.group(1) if branch else None):
+            return f"{path} on the base runs on a push to the base and deploys, publishes or releases"
+    return None
+
+
+def agent_of(word):
+    """The agent (claude, grok, antigravity) a journal or flag word names, or None."""
+    word = AGENT_ALIAS.get(str(word or "").strip().lower(), str(word or "").strip().lower())
+    return next((a for a in PROVIDER_OF if word == a or word.startswith(a + "-")), None)
+
+
+def verdict_call(cmdline):
+    """The agent of a recorded `preflight.py wrap --agent <agent> … -- <CLI> …` command line, or None."""
+    import preflight                                  # its AGENTS table names each agent's CLI binary
+    for i, arg in enumerate(cmdline[:-1]):
+        if os.path.basename(arg) == "preflight.py" and cmdline[i + 1] == "wrap":
+            rest = cmdline[i + 2:]
+            if "--" not in rest:
+                return None
+            own, cli = rest[:rest.index("--")], rest[rest.index("--") + 1:]
+            named = next((v.split("=", 1)[1] if v.startswith("--agent=") else own[k + 1] for k, v in enumerate(own)
+                          if v.startswith("--agent=") or (v == "--agent" and k + 1 < len(own))), None)
+            agent = agent_of(named)
+            spec = preflight.AGENTS.get(agent) or {}
+            return agent if cli and os.path.basename(cli[0]) == spec.get("binary") else None
+    return None
+
+
+def verdict_objects(text):
+    """Every JSON object of an answer that carries a `verdict` key."""
+    decoder, found = json.JSONDecoder(), []
+    for start in [m.start() for m in re.finditer(r"\{", text)]:
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "verdict" in obj:
+            found.append(obj)
+    return found
+
+
+def authors(journal, specs, ev):
+    """(providers of every author of the task, why the author cannot be told or None)."""
+    words = []
+    author = re.search(r"\bauthor=(\S+)", specs[-1]) if specs else None
+    if author:
+        words.append(author.group(1))
+    words += [text.split()[1] for prefix, text in journal
+              if prefix == "session" and len(text.split()) > 1 and text.split()[0] == "start"]
+    try:
+        recorded = json.loads(read(os.path.join(ev, "preflight.json"), "preflight.json")).get("author")
+        if recorded:
+            words.append(recorded)
+    except (BadInput, ValueError, AttributeError):
+        pass
+    if not words:
+        return set(), "the author is not recorded (`author=` on the spec line, or `session: start <agent>`)"
+    unknown = sorted({w for w in words if agent_of(w) is None})
+    if unknown:
+        return set(), f"the author's provider cannot be told from {', '.join(unknown)}"
+    return {PROVIDER_OF[agent_of(w)] for w in words}, None
+
+
+def verdict_binding(args, journal, specs, k, data):
+    """Why the verdict of round k does not count (empty: it counts), recomputed from its run and its answer."""
+    result, named = data["result"], agent_of(data.get("agent"))
+    why, run = [], str(data.get("run_dir") or "")
+    try:
+        out = raw(os.path.join(run, "out.log"))
+        code = read(os.path.join(run, "exit"), "run exit").strip()
+        cmdline = [re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), line)
+                   for line in read(os.path.join(run, "cmdline"), "run cmdline").split("\n") if line]
+    except (OSError, BadInput):
+        return [f"its run directory {run or '(none)'} is gone or incomplete (out.log, exit, cmdline)"]
+    digest = hashlib.sha256(out).hexdigest()
+    if digest != data.get("answer_sha256"):
+        why.append(f"the out.log of {run} does not have the verdict's answer_sha256")
+    if code != "0":
+        why.append(f"its run exited {code}, not 0")
+    agent = verdict_call(cmdline)
+    if agent is None or agent != named:
+        why.append(f"its run is not `preflight.py wrap --agent {data.get('agent')} -- <its CLI>`")
+    elif PROVIDER_OF[agent] != str(data.get("provider") or "").lower():
+        why.append(f"the verdict names provider {data.get('provider')}; agent {agent} is {PROVIDER_OF[agent]}")
+    if any(re.fullmatch(r"--(?:reasoning-)?effort(?:=low)?", a) and (a.endswith("=low") or nxt == "low")
+           for a, nxt in zip(cmdline, cmdline[1:] + [""])):
+        why.append("its run was at low effort: a verdict is asked at medium or the agent's default")
+    bound = call_run(journal, run, str(data.get("answer_file") or ""), str(data.get("agent") or ""), "merge")
+    if bound:
+        why.append(bound)
+    files = [f"merge-r{k}-{a}{s}.out" for a in {named, "agy" if named == "antigravity" else named} if a
+             for s in ("", "-retry")]
+    if not any(os.path.isfile(os.path.join(args.ev, f)) and sha256(os.path.join(args.ev, f)) == digest for f in files):
+        why.append(f"no answer file {' or '.join(sorted(files)) or 'merge-r<k>-<agent>.out'} in the evidence "
+                   "directory with the bytes of its run")
+    providers, unknown = authors(journal, specs, args.ev)
+    if unknown:
+        why.append(unknown)
+    elif named and PROVIDER_OF[named] in providers:
+        why.append(f"{named} is the author's provider ({PROVIDER_OF[named]}): the verdict must be independent")
+    if result == "APPROVE_MERGE":
+        if data.get("diff_verified") is not True:
+            why.append("`diff_verified` is not true: check_review.py verdict ran without --repo")
+        unbound = prompt_bound(run, data.get("prompt_sha256"))
+        if unbound:
+            why.append(unbound)
+        if not same_commit(str(data.get("head") or ""), getattr(args, "pr_head", None) or ""):
+            why.append(f"its head {data.get('head')} is not the PR head the receipt names ({getattr(args, 'pr_head', None)}"
+                       ": its `trial merge of:` sha when present, else its `head:`)")
+        objs = {json.dumps(o, sort_keys=True) for o in verdict_objects(out.decode("utf-8", errors="replace"))}
+        obj = json.loads(objs.pop()) if len(objs) == 1 else None
+        if obj is None:
+            why.append("its answer does not hold exactly one verdict JSON object")
+        elif (obj.get("verdict") != "APPROVE_MERGE" or obj.get("blockers") != [] or data["blockers"]
+              or not isinstance(obj.get("checked"), list) or set(CHECKED) != set(map(str, obj["checked"]))
+              or not same_commit(str(obj.get("head") or ""), args.head) or obj.get("diff") != args.fingerprint):
+            why.append("its answer does not say APPROVE_MERGE with no blockers, `checked` exactly the six items, "
+                       "this head and this diff")
+    return why
+
+
+def answer_blocks(path, fallback_head):
+    """The BLOCK verdict objects of an answer (verdict BLOCK, or any blocker), each with its head: the object's own
+    `head`, else fallback_head (the head of a verdict file of these bytes), else None (cannot tell)."""
+    try:
+        text = raw(path).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [(str(o.get("head") or fallback_head or ""), o) for o in verdict_objects(text)
+            if o.get("verdict") == "BLOCK" or (isinstance(o.get("blockers"), list) and o["blockers"])]
+
+
+def merge_verdict(args, journal, specs):
+    """(merge_verdict, merge blockers, what was read). A BLOCK on this head, whatever its diff, round or file, blocks
+    the merge on this head for good (another agent cannot buy an approval; only a new head can). It is read from every
+    merge-verdict-r*.json of $EV and of --verdict, from the run out.log of each, from every $EV/merge-r*-*.out, from
+    the out.log of every `call: merge` line, and from every `merge_verdict: BLOCK … head=` line. An approval counts
+    only from the newest round for this head and diff, with its binding recomputed."""
+    canonical = {}
+    for path in args.verdict:
+        found = VERDICT_FILE.match(os.path.basename(path))
+        if not found:
+            raise BadInput(f"--verdict takes $EV/merge-verdict-r<k>.json (check_review.py verdict's output), not {path}")
+        k = int(found.group(1))
+        if k in canonical and os.path.realpath(canonical[k]) != os.path.realpath(path):
+            raise BadInput(f"two --verdict files for round {k}")
+        canonical[k] = path
+    every = {os.path.realpath(p): p for p in list(args.verdict) + glob.glob(os.path.join(args.ev, "merge-verdict-r*.json"))}
+    loaded, blockers, blocks = {}, [], []
+    for real, path in sorted(every.items()):
+        name = os.path.basename(path)
+        try:
+            data = json.loads(read(path, "merge verdict"))
+        except (BadInput, ValueError):
+            data = None
+        if not isinstance(data, dict) or not VERDICT_KEYS <= set(data) or data.get("result") not in VERDICTS \
+                or not isinstance(data.get("blockers"), list):
+            if path in args.verdict:
+                raise BadInput(f"{path} is not the output of `check_review.py verdict`")
+            blockers.append(f"{name} in the evidence directory is not the output of `check_review.py verdict`")
+            continue
+        loaded[path] = data
+        if not VERDICT_FILE.match(name) and not ASIDE_FILE.match(name):
+            blockers.append(f"{name}: a verdict file is merge-verdict-r<k>.json, or merge-verdict-r<k>-malformed.json "
+                            "for a MALFORMED set aside before its re-ask")
+        if "-malformed" in name and data["result"] != "MALFORMED":
+            blockers.append(f"{name} says {data['result']}, not MALFORMED: a renamed verdict must be a malformed one")
+        if same_commit(str(data.get("head") or ""), args.head) and data["result"] == "BLOCK":
+            problems = [b for b in data["blockers"] if isinstance(b, dict)] or [{"problem": "(no blocker given)"}]
+            blocks += [f"BLOCK: {b.get('problem')} ({b.get('kind')} at {b.get('location')}; {name}, {data.get('agent')})"
+                       for b in problems]
+    # the answers themselves: a BLOCK stays a BLOCK when its verdict file says MALFORMED, or is gone
+    head_of = {str(d.get("answer_sha256")): str(d.get("head") or "") for d in loaded.values()}
+    answers = {os.path.realpath(os.path.join(str(d.get("run_dir") or ""), "out.log")): f"the run of {os.path.basename(p)}"
+               for p, d in loaded.items() if d.get("run_dir")}
+    answers.update({os.path.realpath(p): os.path.basename(p) for p in glob.glob(os.path.join(args.ev, "merge-r*-*.out"))})
+    merge_calls = [text for prefix, text in journal if prefix == "call" and text.split()[:1] == ["merge"]]
+    for text in merge_calls:
+        run = re.search(r"(?:^|\s)run=(\S+)", text)
+        if run:
+            answers.setdefault(os.path.realpath(os.path.join(run.group(1), "out.log")), f"the run of `call: {text[:60]}`")
+    scanned = {str(d.get("answer_sha256")) for d in loaded.values()     # a BLOCK its verdict file already gave
+               if d["result"] == "BLOCK" and same_commit(str(d.get("head") or ""), args.head)}
+    for real, label in sorted(answers.items(), key=lambda item: (not ANSWER_FILE.match(os.path.basename(item[0])), item)):
+        try:
+            digest = sha256(real)
+        except OSError:
+            continue
+        for head, obj in ([] if digest in scanned else answer_blocks(real, head_of.get(digest))):
+            if not head or same_commit(head, args.head):
+                problems = [b for b in obj.get("blockers") or [] if isinstance(b, dict)] or [{"problem": "(no blocker given)"}]
+                blocks += [f"BLOCK: {b.get('problem')} ({b.get('kind')} at {b.get('location')}; {label}"
+                           + ("" if head else ", names no head") + ")" for b in problems]
+        scanned.add(digest)
+        if ANSWER_FILE.match(os.path.basename(real)) and "-discarded" not in os.path.basename(real) \
+                and digest not in head_of:
+            blockers.append(f"{label}: no verdict file of its bytes (`check_review.py verdict` into "
+                            "$EV/merge-verdict-r<k>.json): an answer is never left unchecked")
+    for text in merge_calls:
+        words = text.split()
+        if len(words) > 3 and re.match(r"(?:transport_failure|discarded)\b", words[3]):
+            continue
+        answer = next((w for w in words if ANSWER_FILE.match(os.path.basename(w))), None)
+        if not answer or not os.path.isfile(os.path.join(args.ev, os.path.basename(answer))):
+            blockers.append(f"`call: {text[:80]}`: its answer file {answer or 'merge-r<k>-<agent>.out'} is not in the "
+                            "evidence directory")
+    for prefix, text in journal:
+        head = re.search(r"\bhead=(\S+)", text) if prefix == "merge_verdict" and text.startswith("BLOCK") else None
+        if head and same_commit(head.group(1), args.head):
+            blocks.append(f"BLOCK: {text} (journal `merge_verdict:` line)")
+    blockers += list(dict.fromkeys(blocks))
+    if not args.verdict:
+        return ("BLOCK" if blocks else "none"), blockers + ([] if blocks else [NO_VERDICT]), None
+    current = {k: p for k, p in canonical.items()
+               if same_commit(str(loaded[p].get("head") or ""), args.head) and loaded[p].get("diff") == args.fingerprint}
+    for path in glob.glob(os.path.join(args.ev, "merge-verdict-r*.json")):     # a newer round in $EV also counts
+        found = VERDICT_FILE.match(os.path.basename(path))
+        data = loaded.get(path)
+        if found and data and same_commit(str(data.get("head") or ""), args.head) and data.get("diff") == args.fingerprint:
+            k = int(found.group(1))
+            if k not in current or os.path.realpath(current[k]) == os.path.realpath(path):
+                current[k] = path
+    if not current:
+        k = max(canonical)
+        data = loaded[canonical[k]]
+        facts = {"round": k, "file": canonical[k], "agent": data.get("agent"), "result": data["result"]}
+        return ("BLOCK" if blocks else "none"), blockers + ([] if blocks else [
+            f"{NO_VERDICT}: round {k} is for head {data.get('head')} diff {str(data.get('diff'))[:12]}"]), facts
+    k = max(current)
+    data = loaded[current[k]]
+    facts = {"round": k, "file": current[k], "agent": data.get("agent"), "provider": data.get("provider"),
+             "result": data["result"], "blocks_this_head": len(set(blocks))}
+    if blocks:
+        return "BLOCK", blockers, facts
+    why = verdict_binding(args, journal, specs, k, data)
+    if why:
+        return "none", blockers + [f"merge verdict r{k} does not count: {w}" for w in why], facts
+    if data["result"] == "MALFORMED":
+        reasons = "; ".join(map(str, data.get("reasons") or [])) or "malformed"
+        return "MALFORMED", blockers + [f"merge verdict r{k} MALFORMED ({data.get('agent')}): {reasons} — re-ask once "
+                                        "(-retry), then the next independent agent as round k+1"], facts
+    return "APPROVE_MERGE", blockers, facts
+
+
 def winner(votes):
     """The option 2 voters chose, else the most_conservative 2 voters named, else None (undecided)."""
     for index in (0, 1):
@@ -591,6 +1174,8 @@ def build(args):
             blockers.append(f"post-merge watch handed to a human {line['id']}: {line['text']}")
         elif line["closed_by"] is None:
             missing.append(f"needs_human open: {line['id']}: {line['text']}")
+            if CONSUMER.match(line["text"]):
+                blockers.append(f"external consumer not confirmed {line['id']}: {line['text']}")
     reviews_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "review"]
     last_review = reviews_at[-1] if reviews_at else len(journal)
 
@@ -625,6 +1210,8 @@ def build(args):
         missing.append("receipt.json does not hold the sha256 of this receipt: it was edited, or is of another receipt")
     else:
         declared = receipt_json.get("declared")
+    if isinstance(receipt_json, dict):
+        missing += sources_changed(receipt_json.get("sources"), args.ev, args.journal)
 
     # gate
     gate = re.search(r"^GATE (\w+) — mode (scoped|full)", receipt, re.M)
@@ -666,6 +1253,7 @@ def build(args):
                            f"`needs_human: confirm {rule} false positive at {where}` line")
     receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,40})", receipt)
     trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,40})", receipt, re.M)
+    args.pr_head = (trial or receipt_head).group(1) if (trial or receipt_head) else None   # the verdict's head echo
     if receipt_head and same_commit(receipt_head.group(1), args.head):
         pass
     elif trial and same_commit(trial.group(1), args.head) and mode == "full":
@@ -682,11 +1270,13 @@ def build(args):
     # forge: CI and the PR
     ci_lines = [text for prefix, text in journal if prefix == "CI"]
     changes, checks, pr = [], [], None
+    checkout = args.repo
     if args.no_forge is not None:
         ci, why_not_shown = "none", f"no forge ({args.no_forge.strip()})"
         blockers.append(f"no pull request to merge: {args.no_forge.strip()}")
         journal_dir = os.path.dirname(os.path.dirname(os.path.abspath(args.journal)))       # <root>/.aas/tasks/x.md
         repo = args.repo or (os.path.dirname(journal_dir) if os.path.basename(journal_dir) == ".aas" else None)
+        checkout = repo
         remotes = subprocess.run(["git", "-C", repo, "remote"], capture_output=True, text=True) if repo else None
         if remotes is None or remotes.returncode != 0:
             raise BadInput("--no-forge: pass --repo, the checkout, so the script can see whether it has a remote")
@@ -723,6 +1313,26 @@ def build(args):
     # review
     seats = merged.get("reviewers") or []
     missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier)
+    plan_facts = approved_plan(args.journal, journal)
+    seat_checks = []
+    for seat in seats:
+        name = str(seat.get("check_file") or "")
+        try:
+            loaded = json.loads(read(os.path.join(args.ev, name), "check file")) if name and "/" not in name else None
+        except (BadInput, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            seat_checks.append(loaded)
+    missing += seat_inputs(seat_checks, receipt_tier, plan_facts)
+    missing += seat_runs(seat_checks, journal)
+    # plan.md external_consumers: each consumer of a published contract needs its own confirmation line
+    consumers = plan_facts[0].get("external_consumers") if isinstance(plan_facts[0], dict) else None
+    for entry in consumers if isinstance(consumers, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        want = f"confirm consumer {entry.get('consumer')} of {entry.get('contract')}"
+        if not any(line["text"].lower().startswith(want.lower()) for line in nh):
+            blockers.append(f"external consumer not confirmed: no `needs_human: {want}` line (plan.md external_consumers)")
     for tier, label in (("S", TIER_S), ("XS", TIER_XS)):
         if merged["result"] == label and receipt_tier != tier:
             missing.append(f"a tier {tier} review (one reviewer, no scores), but the receipt's `diff:` line "
@@ -842,14 +1452,18 @@ def build(args):
     for area in areas:
         numbered = glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log"))
         unavailable = os.path.isfile(os.path.join(args.ev, f"prod-{area}-unavailable.log"))
-        if area in production_always and not numbered and not unavailable:
-            missing.append(f"area {area} is active and always requires a run (production.md §2): "
-                           f"no prod-{area}-<n>.log in the evidence directory")
+        # Every area on the receipt needs its run (production.md §2); UI's evidence is the receipt's measures line.
+        if area != "UI" and not numbered and not unavailable:
+            missing.append(f"area {area} is on the receipt and " + ("always requires a run" if area in production_always
+                                                                     else "needs its run") +
+                           f" (production.md §2): no prod-{area}-<n>.log or prod-{area}-unavailable.log in the "
+                           "evidence directory")
         if area in NO_AUTO_MERGE_AREAS:
             blockers.append(f"area {area} (production.md §4)")
     reasons = re.search(r"^tier reasons:(.*)$", receipt, re.M)
     for area in sorted(set(PROMOTED.findall(reasons.group(1) if reasons else ""))):
         blockers.append(f"area {area}, promoted by the plan (production.md §4)")
+    blockers += merge_risk(receipt)
     if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
         blockers.append("PERF: indicative (production.md §5)")
     if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
@@ -877,6 +1491,10 @@ def build(args):
     if not deploy or deploy.group(1) == "yes":
         blockers.append("the base deploys continuously" if deploy else
                         "continuous_deploy is not recorded on the newest spec: line (undecided counts as yes)")
+    else:
+        why = deploy_unconfirmed(specs[-1], receipt, checkout)
+        if why:
+            blockers.append(f"continuous_deploy unconfirmed: {why}")
 
     # decisions and votes
     vote_selfs = {}
@@ -899,10 +1517,13 @@ def build(args):
                     or check.get("verdict") not in ("CONVERGED", "REVISE", "NEEDS_DECISION")
                     or not os.path.isfile(answer) or sha256(answer) != check.get("answer_sha256")):
                 continue
+            raised = {m.group(1) for q in check.get("raised_questions") or [] if isinstance(q, str)
+                      for m in [re.match(r"\s*(Q\d+)\s*:", q)] if m}
             for vote in check.get("votes") or []:
                 if isinstance(vote, dict) and vote.get("counts") is True and isinstance(check.get("agent"), str):
                     in_round.setdefault(str(vote.get("question")), []).append(
-                        (check["agent"].lower(), answer, vote.get("vote"), vote.get("most_conservative")))
+                        (check["agent"].lower(), answer, vote.get("vote"), vote.get("most_conservative"),
+                         str(vote.get("question")) in raised))
         except (BadInput, ValueError, AttributeError):
             continue
     decided = set()
@@ -961,11 +1582,15 @@ def build(args):
                 failed.add(agent)       # a vote that is not a vote is missing, with its reason on file
             else:
                 counted[agent] = (vote, conservative)
-        for agent, answer, vote, conservative in in_round.get(name, []):
-            calls = [j for j, (p, t) in enumerate(journal) if p == "call" and os.path.basename(answer) in t.split()]
-            if calls and calls[0] < own[0][0]:
+        for agent, answer, vote, conservative, raised in in_round.get(name, []):
+            calls = [j for j, (p, t) in enumerate(journal) if p == "call" and names(os.path.basename(answer), t)]
+            early = bool(calls) and calls[0] < own[0][0]
+            # The challenger that raised Q<n> in its answer was called before any vote_self: Q<n> could exist: its
+            # own in-round vote is exempt from the order, for the first vote round only; no other call is.
+            if early and not raised:
                 missing.append(f"{who}: the in-round vote of {agent} was called before its vote_self: line")
-            elif calls and own[-1][0] < calls[0] < at and agent != author and agent not in counted:
+            elif (calls and calls[0] < at and agent != author and agent not in counted
+                  and ((early and len(own) == 1) or own[-1][0] < calls[0])):
                 why = bound_to_run(answer, agent, journal)
                 if why:
                     missing.append(f"{who}: the in-round vote of {agent} does not count: {why}")
@@ -1012,9 +1637,15 @@ def build(args):
     for test in sorted({t for t in amended if amended.count(t) > 1}):
         missing.append(f"red_signal amended more than once for {test} in this plan wave: the task goes back to the plan")
 
+    # the independent merge verdict, the last gate before the merge command
+    verdict, verdict_blockers, verdict_facts = merge_verdict(args, journal, specs)
+    blockers += verdict_blockers
+
     if missing:
         blockers.insert(0, "the report is NOT DONE")
     return {"report": "NOT DONE" if missing else "DONE", "missing": missing, "merge_blockers": blockers,
+            "merge_verdict": verdict, "merge_ok": not missing and not blockers and verdict == "APPROVE_MERGE",
+            "merge_verdict_read": verdict_facts,
             "head": args.head, "diff": args.fingerprint, "state": state, "gate": f"{result} ({mode})",
             "gate_counts_as_clear": counts_as_clear, "locked_tiers": sorted(tiers), "risk_areas": areas,
             "ci": ci, "ci_checks": [{"name": c["name"], "state": c["state"]} for c in checks],
@@ -1043,6 +1674,7 @@ def main(argv):
     parser.add_argument("--ignore-review", action="append", default=[], metavar="LOGIN=REASON")
     parser.add_argument("--bug", action="store_true")
     parser.add_argument("--add", action="append", default=[], metavar="ITEM")
+    parser.add_argument("--verdict", action="append", default=[], metavar="FILE")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:

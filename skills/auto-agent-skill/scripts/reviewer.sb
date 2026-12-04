@@ -1,31 +1,80 @@
 (version 1)
-; Confines one read-only reviewer CLI call (see references/reviewers.md): what it may read and where it may write.
+; Confines one read-only reviewer CLI call (see references/reviewers.md): what it may read, run, reach and write.
 ; Parameters: AGENT (claude | grok | antigravity | none), AGENT_DIR (real path holding the call's checkouts
-; and its tmp/), HOME, CLAUDE_DIR (Claude's config directory), GROK_DIR (Grok's own directory, ~/.grok),
-; GROK_AUTH (Grok's login file); an unused one gets any value.
+; and its tmp/), HOME, CLI_PREFIX (the install directory of the CLI's real binary, preflight.py cli_prefix()),
+; CLAUDE_DIR (Claude's config directory), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login
+; file); an unused one gets any value.
 (allow default)
+(define (home p) (string-append (param "HOME") p))
+; Reads: system files, the agent directory, the CLI's own install and the runtimes a CLI is installed with.
 (deny file-read-data (subpath "/"))
 (allow file-read-data
   (literal "/")
   (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Apple")
   (subpath "/private/etc") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone")
-  (subpath "/dev")
+  (subpath "/dev") (subpath "/opt/homebrew")
+  (subpath (param "CLI_PREFIX"))
+  (subpath (home "/.nvm")) (subpath (home "/.volta")) (subpath (home "/.bun"))
+  (subpath (home "/.local/bin")) (subpath (home "/.local/lib"))
   (subpath (param "AGENT_DIR")))
-(define (home p) (string-append (param "HOME") p))
 ; Grok: its installed binaries and its login file only; its settings, sessions and MCP servers live in a
 ; fresh GROK_HOME under tmp/ (preflight.py wrap).
 (if (equal? (param "AGENT") "grok")
   (allow file-read-data (subpath (string-append (param "GROK_DIR") "/downloads")) (literal (param "GROK_AUTH"))))
+; Antigravity and Claude: their login and config, never their conversations, transcripts or history.
 (if (equal? (param "AGENT") "antigravity")
-  (allow file-read-data (subpath (home "/.gemini")) (subpath (home "/Library/Keychains"))))
+  (begin
+    (allow file-read-data (subpath (home "/.gemini")) (subpath (home "/Library/Keychains")))
+    (deny file-read-data
+      (subpath (home "/.gemini/tmp")) (subpath (home "/.gemini/history")) (subpath (home "/.gemini/antigravity"))
+      (subpath (home "/.gemini/antigravity-ide"))
+      (subpath (home "/.gemini/antigravity-cli/conversations")) (subpath (home "/.gemini/antigravity-cli/brain"))
+      (subpath (home "/.gemini/antigravity-cli/annotations")) (subpath (home "/.gemini/antigravity-cli/knowledge"))
+      (subpath (home "/.gemini/antigravity-cli/implicit")) (subpath (home "/.gemini/antigravity-cli/scratch"))
+      (subpath (home "/.gemini/antigravity-cli/log")) (subpath (home "/.gemini/antigravity-cli/crashes"))
+      (subpath (home "/.gemini/antigravity-cli/persistent_terminals"))
+      (literal (home "/.gemini/antigravity-cli/cli.log"))
+      (literal (home "/.gemini/antigravity-cli/conversation_summaries.db")))))
 (if (equal? (param "AGENT") "claude")
-  (allow file-read-data (subpath (param "CLAUDE_DIR")) (literal (home "/.claude.json"))
-    (subpath (home "/.local/share/claude")) (subpath (home "/Library/Keychains"))))
+  (begin
+    (allow file-read-data (subpath (param "CLAUDE_DIR")) (literal (home "/.claude.json"))
+      (subpath (home "/.local/share/claude")) (subpath (home "/Library/Keychains")))
+    (deny file-read-data
+      (subpath (string-append (param "CLAUDE_DIR") "/projects")) (subpath (string-append (param "CLAUDE_DIR") "/todos"))
+      (subpath (string-append (param "CLAUDE_DIR") "/shell-snapshots"))
+      (literal (string-append (param "CLAUDE_DIR") "/history.jsonl"))
+      (subpath (string-append (param "CLAUDE_DIR") "/sessions"))
+      (subpath (string-append (param "CLAUDE_DIR") "/session-env"))
+      (subpath (string-append (param "CLAUDE_DIR") "/file-history"))
+      (subpath (string-append (param "CLAUDE_DIR") "/paste-cache"))
+      (subpath (string-append (param "CLAUDE_DIR") "/plans")) (subpath (string-append (param "CLAUDE_DIR") "/tasks"))
+      (subpath (string-append (param "CLAUDE_DIR") "/jobs")) (subpath (string-append (param "CLAUDE_DIR") "/debug"))
+      (subpath (string-append (param "CLAUDE_DIR") "/backups"))
+      (subpath (string-append (param "CLAUDE_DIR") "/agent-memory")))))
+; Programs: only system ones, Homebrew's (/usr/local on Intel), the CLI's own install and the runtimes above
+; (a CLI shim runs node). Never a file of the agent directory.
+(deny process-exec)
+(allow process-exec
+  (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/libexec") (subpath "/System") (subpath "/opt/homebrew")
+  (subpath "/usr/local")
+  (subpath (param "CLI_PREFIX"))
+  (subpath (home "/.nvm")) (subpath (home "/.volta")) (subpath (home "/.bun")) (subpath (home "/.local/bin")))
+; Never a program that opens apps or files (open), drives other apps (osascript) or reads the keychain (security).
+; Claude Code and agy run /usr/bin/security find-generic-password to read their own login from the keychain
+; (both binaries carry that command line), so only those two keep it.
+(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
+(if (not (or (equal? (param "AGENT") "claude") (equal? (param "AGENT") "antigravity")))
+  (deny process-exec (literal "/usr/bin/security")))
+; Network out: HTTPS (tcp 443) and DNS (53) only; local unix sockets (the keychain, mDNSResponder) stay open.
+(deny network-outbound)
+(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket))
 ; Writes: the call's tmp/ (TMPDIR, Claude's CLAUDE_CODE_TMPDIR and Grok's GROK_HOME all point there) and /dev.
 ; No CLI state directory is writable, so a call cannot leave a setting, hook, memory or MCP server behind.
 ; Tested 2026-12-03 (Claude Code 2.1.335, Grok 1.0.100, agy 1.5.23): each CLI answers with only these
 ; writable; Claude's writes to its config directory and agy's to ~/.gemini/antigravity-cli (conversations,
 ; logs, cache) are refused and both go on. Claude and agy keep their logins in the keychain (a service, not
-; a file write); Grok's login file is only read (its tokens last 7 days, then a human runs `grok login`).
+; a file write); Grok's login file is only read, so an expired Grok login cannot be renewed in a call
+; (preflight.py grok_renew() runs `grok models` outside first). Retested 2026-12-04 with the read, exec and
+; network rules above: Claude Code 2.1.336, Grok 1.0.100 and agy 1.5.23 each answered a trivial probe.
 (deny file-write* (subpath "/"))
 (allow file-write* (subpath "/dev") (subpath (string-append (param "AGENT_DIR") "/tmp")))

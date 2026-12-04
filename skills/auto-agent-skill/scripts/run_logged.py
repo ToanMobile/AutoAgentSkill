@@ -5,7 +5,8 @@ Agent hosts cap one tool call (often at 10 minutes) while a build, a test
 suite or a reviewer call may need longer. This script is the one sanctioned
 way to run such a command without losing its exit code.
 
-  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE] [ENV] -- <cmd...>
+  run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE]
+                      [--role ROLE] [--source FILE:LINE] [ENV] -- <cmd...>
       Foreground, in its own process group. When the limit is passed the whole
       group is killed. --out FILE takes stdout only and --err FILE stderr
       only; a stream without its option stays on this script's stdout or
@@ -13,15 +14,31 @@ way to run such a command without losing its exit code.
       path (many test runners report on stderr). Exit: the command's exit code;
             124 killed: ran longer than --timeout;
             125 killed: printed nothing for --idle seconds (only with --idle).
+      Before the command starts, `run` prints on stderr the ENV lines below,
+      `run_logged: head=<git HEAD of the working directory|none> cwd=<dir>`,
+      `run_logged: cmd=<the command, shell-quoted>` (a backslash written `\\`,
+      a line break `\n`), and `run_logged: role=<ROLE>` and
+      `run_logged: source=<FILE:LINE>` when given.
 
-  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [ENV] -- <cmd...>
+  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [--role ROLE] [--source FILE:LINE]
+                      [ENV] -- <cmd...>
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
       The command line is saved as <dir>/cmdline, one argument per line (a
       backslash is written `\\`, a line break inside an argument `\n`);
-      <dir>/env holds the environment line below; with --stdin, <dir>/stdin
-      holds `<sha256> <absolute path>` of that file as it was at the start;
-      <dir>/load holds the machine's 1-minute load average when the command
-      started (`unknown` where the system does not report one).
+      <dir>/cmd the same command on one line, shell-quoted; <dir>/env holds
+      the environment line below; <dir>/home holds `private allowed=<paths|none>
+      credential=<paths|none> missing=<paths|none>` (paths joined by `,`) and
+      then `path: <the private HOME>`, or `real (<why>)`, and without
+      --clean-env `real (inherited environment)`; <dir>/head the git HEAD of the
+      working directory when the command started (`none` outside a
+      repository), <dir>/cwd that directory; with --stdin, <dir>/stdin holds
+      `<sha256> <absolute path>` of that file as it was at the start;
+      <dir>/prompt holds one line `<sha256> <absolute path>` per prompt file
+      the command is given, in this order: --stdin, `--prompt-file <file>`, a
+      file named in a `-p`/`--prompt`/`--print` text (`<sha256> -` of the text
+      when it names no file); <dir>/role holds --role and <dir>/source
+      --source; <dir>/load holds the machine's 1-minute load average when the
+      command started (`unknown` where the system does not report one).
       With --err, stderr goes to that file instead of into out.log (for a
       command whose stdout is an answer to be parsed). With --register, one
       line `<iso time> <dir> <pid>` is appended to that file, so a later
@@ -35,7 +52,8 @@ way to run such a command without losing its exit code.
             64 <dir> already holds a run (nothing was started).
 
   run_logged.py wait  <dir> [--max 540] [--total 1800] [--idle 600] [--touch FILE]
-      Wait up to --max seconds for the command started in <dir>.
+      Wait up to --max seconds for the command started in <dir>. <dir>/total
+      keeps the largest --total any wait on the run was given (seconds).
       Exit: the command's exit code when it has finished;
             75 still running (call `wait` again);
             124 killed: ran longer than --total;
@@ -47,6 +65,11 @@ way to run such a command without losing its exit code.
       Exit: 0 nothing is pending (or the file does not exist);
             75 at least one run is pending: `wait` on each (a dead one ends
                with 127 at once).
+
+--role ROLE: what the command is to the gate (lint, test, build, oracle …):
+letters, digits and `_.:-`, at most 64 characters. --source FILE:LINE: where
+its text comes from; FILE (relative to the working directory) must have that
+line. Both are refused with 64 when malformed.
 
 ENV, for `run` and `start`:
   --clean-env        run the command with an allowlisted environment only:
@@ -67,10 +90,46 @@ ENV, for `run` and `start`:
                      GITHUB_, GH_, DATABASE_URL, _DSN, _URL, _URI,
                      CONNECTION or MAESTRO_CLOUD, in any case) is refused
                      with 64 unless --allow-credential-env is also given.
-  --allow-credential-env  see --pass-env.
+  --allow-credential-env  see --pass-env and --home-allow.
+  --home-allow PATH  also link HOME/PATH into the private HOME (repeatable;
+                     only with --clean-env). A path that is, holds or lies
+                     inside a credential path below is refused with 64
+                     unless --allow-credential-env is also given.
+  With --clean-env, HOME is a private directory (<tmp>/aas-home-<uid>/<key>,
+  stable for one real HOME and one set of allowed paths, so caches and
+  daemons are found again) that holds:
+    - links to the toolchain and cache paths of _secrets.py's HOME_LINKS
+      that exist under the real HOME (.gradle/{caches,wrapper,jdks,native},
+      .m2/repository, .cargo/{registry,git,bin}, .rustup, go/pkg/mod, .cache/…,
+      .npm/_cacache, .pub-cache, .android, .nvm, .pyenv, .local/bin,
+      Library/Developer, Library/Caches, Library/Android/sdk …);
+    - .gradle/gradle.properties copied without the lines whose key matches
+      pass, secret, token, cred, auth, apikey, api_key, signing, key or private
+      (any case) or whose value holds a credential;
+    - .gitconfig with user.name, user.email, init.defaultBranch, the
+      line-ending settings and the git-lfs filter of your configuration;
+    - never a credential path of HOME_CREDENTIALS (.npmrc, .netrc, .aws, .ssh,
+      .docker, .config/gh, .git-credentials, .pypirc, .gem/credentials, .kube,
+      .gitconfig, .m2/settings.xml, .cargo/credentials, .gnupg, the agent
+      CLIs' logins, Library/Keychains …): one a command left there is removed
+      before the next run.
+  GRADLE_USER_HOME is set to its .gradle (a JVM takes user.home from the
+  account, not from HOME); CARGO_HOME, PUB_CACHE, XDG_CONFIG_HOME and
+  XDG_DATA_HOME, when set, point into it, built from the directory each named.
+  git gets an empty credential.helper (GIT_CONFIG_COUNT) and
+  GIT_TERMINAL_PROMPT=0. The private HOME is not a sandbox: a program that
+  reads the account database (ssh, a JVM's user.home) or an absolute path
+  still reaches the real files; it keeps a tool that follows HOME away from
+  your credentials. `gate_home: real` in <root>/.aas/config (root: the main
+  checkout of the repository the command runs in; a human sets it) keeps the
+  real HOME.
   The command's environment is announced on stderr before it starts:
       run_logged: env=clean passed=<names|none>     or     run_logged: env=inherited
-  and `wait` prints that line again, from <dir>/env, before the timing line.
+      run_logged: home=private allowed=<paths|none> credential=<paths|none> missing=<paths|none>
+                                                    or     run_logged: home=real (gate_home: real in <file>)
+  and `wait` prints those lines again, from <dir>/env and <dir>/home, before
+  the timing line (`run_logged: home=real (inherited environment)` without
+  --clean-env).
 
 --touch FILE: while the command runs, the modification time of FILE (the task
 lock) is refreshed every few seconds, so another session can see that this one
@@ -93,6 +152,8 @@ A killed command is a failed command. Never treat 75 as success.
 """
 import hashlib
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -102,7 +163,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _secrets import clean_env  # noqa: E402
+from _secrets import clean_env, private_home  # noqa: E402
 
 USAGE = 64
 NOT_RUN = 127
@@ -140,13 +201,15 @@ def split(argv):
 
 
 ENV_FLAGS = {"--clean-env", "--allow-credential-env"}
+LIST_FLAGS = {"--pass-env", "--home-allow"}
+ROLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 SLEPT = 30  # seconds: a longer gap between two polls means the machine slept
 
 
 def parse(opts, flags, positional, switches=frozenset()):
     """Return (positional values, {flag: value}); anything unexpected is a usage error.
 
-    `--pass-env` collects a list; a name in `switches` takes no value.
+    `--pass-env` and `--home-allow` collect a list; a name in `switches` takes no value.
     """
     values, found, i = [], {}, 0
     while i < len(opts):
@@ -154,7 +217,7 @@ def parse(opts, flags, positional, switches=frozenset()):
         if arg in switches:
             found[arg] = True
             i += 1
-        elif arg == "--pass-env" and arg in flags:
+        elif arg in LIST_FLAGS and arg in flags:
             if i + 1 >= len(opts):
                 raise Usage(f"{arg} needs a value")
             found.setdefault(arg, []).append(opts[i + 1])
@@ -174,18 +237,121 @@ def parse(opts, flags, positional, switches=frozenset()):
     return values, found
 
 
+def config_root():
+    """The main checkout of the repository that holds the working directory (it owns .aas/), or None."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                              capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return os.path.dirname(done.stdout.strip().rstrip("/")) if done.returncode == 0 and done.stdout.strip() else None
+
+
+def gate_home_real():
+    """The config file when <root>/.aas/config says `gate_home: real` (a human's choice), else None."""
+    root = config_root()
+    if not root:
+        return None
+    path = os.path.join(root, ".aas", "config")
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return None
+    values = [m.group(1).strip() for m in (re.match(r"\s*gate_home\s*:(.*)$", line) for line in lines) if m]
+    if len(values) > 1:
+        raise Usage(f"gate_home is given {len(values)} times in {path}")
+    return path if values == ["real"] else None
+
+
 def environment(found):
-    """(environment for the command or None to inherit, the line that announces it)."""
+    """(environment for the command or None to inherit, the lines that announce it, the text of <dir>/home)."""
     if "--clean-env" not in found:
-        if "--pass-env" in found or "--allow-credential-env" in found:
-            raise Usage("--pass-env and --allow-credential-env need --clean-env")
-        return None, "run_logged: env=inherited"
+        if any(flag in found for flag in ("--pass-env", "--allow-credential-env", "--home-allow")):
+            raise Usage("--pass-env, --home-allow and --allow-credential-env need --clean-env")
+        return None, ["run_logged: env=inherited"], "real (inherited environment)\n"
     try:
         env, names = clean_env(found.get("--pass-env", []), "--allow-credential-env" in found)
     except ValueError as err:
         raise Usage(str(err))
     shown = ",".join(name if name in env else f"{name}(unset)" for name in names)
-    return env, f"run_logged: env=clean passed={shown or 'none'}"
+    lines = [f"run_logged: env=clean passed={shown or 'none'}"]
+    config = gate_home_real()
+    if config:
+        lines.append(f"run_logged: home=real (gate_home: real in {config})")
+        return env, lines, f"real (gate_home: real in {config})\n"
+    try:
+        changes, record = private_home(env, found.get("--home-allow", []), "--allow-credential-env" in found)
+    except ValueError as err:
+        raise Usage(str(err))
+    except OSError as err:
+        raise Usage(f"cannot build the private HOME: {err}")
+    env.update(changes)
+    state = " ".join(f"{key}={','.join(record[key]) or 'none'}" for key in ("allowed", "credential", "missing"))
+    lines.append(f"run_logged: home=private {state}")
+    return env, lines, f"private {state}\npath: {record['path']}\n"
+
+
+def git_head():
+    """git HEAD of the working directory, or `none` outside a repository or before its first commit."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, text=True,
+                              timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return "none"
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else "none"
+
+
+def role_source(found):
+    """(role or None, source `FILE:LINE` or None); a bad value is a usage error."""
+    role, source = found.get("--role"), found.get("--source")
+    if role is not None and not ROLE.fullmatch(role):
+        raise Usage(f"--role {role!r}: letters, digits and `_.:-`, at most 64 characters (lint, test, build …)")
+    if source is not None:
+        found_ = re.fullmatch(r"(.+):([1-9][0-9]*)", source)
+        if not found_:
+            raise Usage(f"--source {source!r} is not FILE:LINE")
+        path, number = found_.group(1), int(found_.group(2))
+        try:
+            lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+        except OSError as err:
+            raise Usage(f"--source {source}: cannot read {path} from {os.getcwd()}: {err.strerror}")
+        if number > len(lines):
+            raise Usage(f"--source {source}: {path} has {len(lines)} lines")
+    return role, source
+
+
+PROMPT_TEXT = ("-p", "--prompt", "--print")
+
+
+def prompts(cmd, stdin):
+    """Lines of <dir>/prompt: `<sha256> <absolute path>` for each prompt file the command is given, in this order:
+    --stdin, --prompt-file, a file named in a -p text; `<sha256> -` (of the text) for a -p text that names none."""
+    def digest(path):
+        try:
+            with open(path, "rb") as handle:
+                return hashlib.sha256(handle.read()).hexdigest()
+        except OSError as err:
+            raise Usage(f"cannot read the prompt file {path}: {err.strerror}")
+    out = [f"{digest(stdin)} {os.path.abspath(stdin)}"] if stdin else []
+    for i, arg in enumerate(cmd):
+        flag, eq, value = arg.partition("=")
+        if not eq:
+            value = cmd[i + 1] if i + 1 < len(cmd) else None
+        if flag == "--prompt-file" and value:
+            if os.path.isfile(value):
+                out.append(f"{digest(value)} {os.path.abspath(value)}")
+        elif flag in PROMPT_TEXT and value and (eq or not value.startswith("-")):
+            files = [token for token in (t.strip("\"'.,;:()") for t in [value] + value.split()) if token
+                     and os.path.isfile(token)]
+            for path in dict.fromkeys(files):
+                out.append(f"{digest(path)} {os.path.abspath(path)}")
+            if not files:
+                out.append(f"{hashlib.sha256(value.encode()).hexdigest()} -")
+    return out
+
+
+def one_line(text):
+    return text.replace("\\", "\\\\").replace("\n", "\\n")
 
 
 def clock(state):
@@ -290,10 +456,12 @@ def pump(source, sink, stamp):
 
 def cmd_run(argv):
     opts, cmd = split(argv)
-    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err", "--touch", "--pass-env"}, 0, ENV_FLAGS)
+    _, found = parse(opts, {"--timeout", "--idle", "--stdin", "--out", "--err", "--touch", "--role", "--source"}
+                     | LIST_FLAGS, 0, ENV_FLAGS)
     if not cmd:
         raise Usage("no command after `--`")
-    env, env_line = environment(found)
+    role, source = role_source(found)
+    env, env_lines, _ = environment(found)
     timeout = seconds(found, "--timeout", "900")
     idle = seconds(found, "--idle", None)
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
@@ -306,7 +474,10 @@ def cmd_run(argv):
     # With an idle limit, output that is not going to a file is piped through us so it can be watched.
     watch_out = idle is not None and out is None
     watch_err = idle is not None and err is None
-    print(env_line, file=sys.stderr, flush=True)
+    for line in env_lines + [f"run_logged: head={git_head()} cwd={one_line(os.getcwd())}",
+                             f"run_logged: cmd={one_line(shlex.join(cmd))}"] + \
+            ([f"run_logged: role={role}"] if role else []) + ([f"run_logged: source={source}"] if source else []):
+        print(line, file=sys.stderr, flush=True)
     try:
         proc = subprocess.Popen(
             cmd, stdin=stdin,
@@ -388,10 +559,12 @@ def load_average():
 
 def cmd_start(argv):
     opts, cmd = split(argv)
-    values, found = parse(opts, {"--stdin", "--err", "--register", "--pass-env"}, 1, ENV_FLAGS)
+    values, found = parse(opts, {"--stdin", "--err", "--register", "--role", "--source"} | LIST_FLAGS, 1, ENV_FLAGS)
     if not cmd:
         raise Usage("no command after `--`")
-    env, env_line = environment(found)
+    role, source = role_source(found)
+    env, env_lines, home = environment(found)
+    given = prompts(cmd, found.get("--stdin"))
     work = values[0]
     # A run directory is used once: an earlier run's answer and exit code are never overwritten.
     if any(os.path.exists(os.path.join(work, name)) for name in RUN_FILES):
@@ -410,12 +583,23 @@ def cmd_start(argv):
     err = open_file(found["--err"], "wb", "--err file") if "--err" in found else subprocess.STDOUT
     register = open_file(found["--register"], "a", "--register file") if "--register" in found else None
     write_atomic(os.path.join(work, "cmdline"), "".join(escape(arg) + "\n" for arg in cmd))
-    write_atomic(os.path.join(work, "env"), env_line + "\n")
+    write_atomic(os.path.join(work, "cmd"), shlex.join(cmd) + "\n")
+    write_atomic(os.path.join(work, "env"), env_lines[0] + "\n")
+    write_atomic(os.path.join(work, "home"), home)
+    write_atomic(os.path.join(work, "head"), git_head() + "\n")
+    write_atomic(os.path.join(work, "cwd"), os.getcwd() + "\n")
     write_atomic(os.path.join(work, "load"), load_average() + "\n")
+    if role:
+        write_atomic(os.path.join(work, "role"), role + "\n")
+    if source:
+        write_atomic(os.path.join(work, "source"), source + "\n")
     if "--stdin" in found:
         digest = hashlib.sha256(open(found["--stdin"], "rb").read()).hexdigest()
         write_atomic(os.path.join(work, "stdin"), f"{digest} {os.path.abspath(found['--stdin'])}\n")
-    print(env_line, file=sys.stderr)
+    if given:
+        write_atomic(os.path.join(work, "prompt"), "".join(line + "\n" for line in given))
+    for line in env_lines:
+        print(line, file=sys.stderr)
     log = open(os.path.join(work, "out.log"), "wb")
     if shutil.which(cmd[0], path=(env if env is not None else os.environ).get("PATH")) is None:
         # Fail now instead of leaving a `wait` to find out.
@@ -441,7 +625,8 @@ def cmd_start(argv):
     return 0
 
 
-RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "env", "stdin", "load")
+RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "cmd", "env", "home",
+             "head", "cwd", "role", "source", "stdin", "prompt", "load", "total", "total.tmp")
 
 
 def escape(arg):
@@ -455,6 +640,18 @@ def read_code(path):
         return int(open(path).read().strip())
     except (OSError, ValueError):
         return None
+
+
+def record_total(work, total):
+    """<dir>/total: the largest --total (seconds) any `wait` on this run was given, so the gate can hold it
+    against gate_total_minutes; it only grows."""
+    path = os.path.join(work, "total")
+    old, total = read_code(path), int(-(-total // 1))        # whole seconds, rounded up
+    if old is None or total > old:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            handle.write(f"{total}\n")
+        os.replace(tmp, path)
 
 
 def cmd_wait(argv):
@@ -475,10 +672,11 @@ def cmd_wait(argv):
     def finished(code):
         verdict = read_code(killed)
         final = verdict if verdict is not None else code
-        try:
-            print(open(os.path.join(work, "env")).read().strip(), file=sys.stderr)
-        except OSError:
-            pass
+        for name, prefix in (("env", ""), ("home", "run_logged: home=")):
+            try:
+                print(prefix + open(os.path.join(work, name)).read().splitlines()[0].strip(), file=sys.stderr)
+            except (OSError, IndexError):
+                pass
         slept_note(sleep_state)
         begun = started_at()
         if begun is not None:
@@ -488,6 +686,8 @@ def cmd_wait(argv):
                 pass
         return final
 
+    if os.path.isfile(os.path.join(work, "pid")):
+        record_total(work, total)
     if read_code(exit_file) is not None:
         return finished(read_code(exit_file))
     try:
@@ -567,17 +767,25 @@ def cmd_pending(argv):
     return 75 if pending else 0
 
 
+def help_text():
+    """The docstring and both lists of the private HOME, in full."""
+    from _secrets import HOME_CREDENTIALS, HOME_LINKS
+    return (__doc__ + "\nPrivate HOME, linked when present under the real HOME (HOME_LINKS):\n  "
+            + "\n  ".join(HOME_LINKS) + "\n\nPrivate HOME, never linked or copied (HOME_CREDENTIALS):\n  "
+            + "\n  ".join(HOME_CREDENTIALS) + "\n")
+
+
 def main(argv):
     commands = {"run": cmd_run, "start": cmd_start, "wait": cmd_wait, "pending": cmd_pending}
     if argv and argv[0] in ("-h", "--help"):
-        print(__doc__)
+        print(help_text())
         return 0
     if not argv or argv[0] not in commands:
         print(__doc__, file=sys.stderr)
         return USAGE
     own = argv[1:argv.index("--")] if "--" in argv else argv[1:]
     if any(arg in ("-h", "--help") for arg in own):
-        print(__doc__)
+        print(help_text())
         return 0
     try:
         return commands[argv[0]](argv[1:])

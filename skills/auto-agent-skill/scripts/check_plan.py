@@ -2,12 +2,13 @@
 """Station 1: check the plan contract, each challenger's answer and the round; write ORACLE.json.
 
 Usage:
-  check_plan.py selfcheck <plan> --journal <journal> [--repo <dir>] [--base <rev>]
+  check_plan.py selfcheck <plan> --journal <journal> [--repo <dir>] [--base <rev>] [--head <rev>]
   check_plan.py check <plan> --answer <file> --run-dir <dir> --journal <journal> [--previous <plan-round json>]
                       [--repo <dir>] [--base <rev>] [--no-search-tool --callers <file>] [--stand-in]
   check_plan.py merge --selfcheck <file> --a <check out> [--b <check out> | --single <reason>]
                       [--previous <plan-round json>]
   check_plan.py oracle-spec <plan> --journal <journal> [--ev <dir>] [--timeout <s>] [--setup <cmd>]
+  check_plan.py verify-approved --journal <journal> --plan <plan> [--ev <dir>]
 
 The plan file (`<slug>.plan.draft.md` while it is challenged, `<slug>.plan.md`
 once approved) holds its fields in exactly one fenced ```json block; prose may
@@ -18,12 +19,18 @@ the newest `spec:`, `derived:`, `state:`, `narrowed:`, `plan_round:`,
 `plan_approved:`, `guard_pinned:`, `red_seen:`, `red_signal_amended:`,
 `gate:`, `decision:`, `reviewer_down:`, `reviewer_up:`. The `spec:` line
 carries `kind=… priority=P<n> scope=<path>,<path> base=<branch>` before its
-first AC, `request_ref=<file> sha256=<hash>` anywhere on the line, then
-`AC-<n>: <text> | trace: "<verbatim sentence>"` per AC,
-`AC-NFR-<PERF|RELY|PRIV>: <number or policy "<name>"> | trace: "…"` (or
-`| derived: <source>`) per active area of those three, then
-`not covered: "<sentence>" — <why>` for each sentence of the request no AC
-traces, and `non-goals: …`. One `derived:` line per spec field (scope,
+first AC (then author, the configuration pairs and `continuous_deploy=`;
+`key=value` metadata after the ACs is read as metadata, but kind, priority,
+scope and base there are an error), `request_ref=<file> sha256=<hash>`
+anywhere on the line, then `AC-<n>: <text> | trace: "<verbatim sentence>"`
+per AC (the trace is read to its closing quote: the quote after which only
+metadata comes before the next marker), `AC-NFR-<PERF|RELY|PRIV>: <number or
+policy "<name>"> | trace: "…"` (or `| derived: <source>`) per active area of
+those three, then `not covered: "<sentence>" — <why>` for each sentence of the
+request and of each REQUEST_REF file (fenced code and HTML comments aside)
+no AC traces, `nfr: <targets>` (or `nfr: none stated — production.md
+defaults`; required when PERF, RELY, UI or DATA is active) and
+`non-goals: …`. One `derived:` line per spec field (scope,
 priority, kind, base) reads `derived: <field> = <value> — from "<source sentence>"` or
 `derived: <field> = <value> — default`.
 
@@ -38,7 +45,9 @@ selfcheck  plan.md section 4: every deterministic item, by name. It also
            in $EV. Prints one JSON object (save it as
            $EV/plan-selfcheck-w<wave>-r<round>.json).
            --repo defaults to the root above the journal; --base defaults to
-           origin/<spec base>, else <spec base>.
+           origin/<spec base>, else <spec base>. --head <rev> (an adopted
+           PR): every file of merge-base(base, rev)..rev must be in
+           files_to_change (item `files`).
 check      one challenger answer (plan.md section 5), fail closed (exit 2 on
            a repo-root scope without tier L and its decision line). The answer
            file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
@@ -89,14 +98,26 @@ oracle-spec
            <sha> exit <non-zero>` line since the approval or whose
            $EV/red-<test>.log (characters outside A-Za-z0-9._- as `_`) is
            empty, lacks the red_signal in force or the amendment's observed
-           line, and on a guard test with no pin.
+           line, and on a guard test with no pin. An adopted PR's task
+           (journal pr-<n>.md) may write one `red_seen: adopted <head sha>`
+           instead: it stands for every red->green test with no line of its
+           own, with no red log (the oracle proves red on the base).
            Nothing is printed on stdout when it refuses.
+verify-approved
+           the approval part of oracle-spec, for every kind and tier: the
+           plan's sha256 is on the newest plan_approved: line, no later line
+           voided it, and a CONVERGED plan-round of its contract has its
+           plan_round line in the journal before that approval (tier XS or
+           S: a PASS selfcheck of the contract). Prints one JSON object
+           {result APPROVED|NOT_APPROVED, reasons, plan_sha256, …}.
 
 Exit codes:
   selfcheck    0 PASS, 1 FAIL (failed_checks lists the items), 2 bad input
   check        0 well formed, 1 MALFORMED or TRANSPORT, 2 bad input
   merge        0 a result was computed, 2 bad input
   oracle-spec  0 ORACLE.json printed, 2 refused or bad input
+  verify-approved  0 approved, 1 not approved (an unreadable plan or journal
+               included; the JSON says why), 2 bad arguments
 """
 import argparse
 import fnmatch
@@ -121,6 +142,7 @@ try:  # one definition of each list: the locked files, the oracle's signals, the
     GENERIC_SIGNALS, COMPILE_RED = ORACLE.GENERIC_SIGNALS, ORACLE.COMPILE_RED
     AREA_WORDS, AREA_SUBSTR, AREA_GLOBS, UI_DIRS = GR.AREA_WORDS, GR.AREA_SUBSTR, GR.AREA_GLOBS, GR.UI_DIRS
     LOCKFILES, ALWAYS_PROMOTED = {n.lower() for n in GR.LOCKFILES}, set(GR.PROMOTE_L)
+    UI_STATES = tuple(GR.UI_STATES)
 except (ImportError, AttributeError) as _err:  # fail closed: the lists are the definition
     sys.stderr.write(f"check_plan.py: cannot load the locked-file, oracle or gate definitions: {_err}\n")
     sys.exit(2)
@@ -128,6 +150,7 @@ except (ImportError, AttributeError) as _err:  # fail closed: the lists are the 
 FIELDS = ["summary", "kind", "tier", "tier_reasons", "files_to_change", "invariants_and_edge_cases", "risk_areas",
           "red_green_tests", "unchanged_guards", "production_paths", "changed_signatures", "alternatives_rejected",
           "dispositions", "open_questions"]
+OPTIONAL_FIELDS = ("external_consumers",)   # required when API or DATA is active (section 2)
 NOT_CONTRACT = ("dispositions", "open_questions")
 KINDS = ("behaviour", "refactor", "config", "docs")
 TIERS = ("XS", "S", "M", "L")
@@ -142,12 +165,16 @@ EDGE_NEEDS = {"empty": ({"behaviour"}, {"DATA", "API", "SEC", "PRIV", "UI"}),
               "concurrency": (set(), {"DATA", "RELY", "PERF", "MONEY"}),
               "mid-failure": (set(), {"DATA", "RELY", "MONEY", "PRIV", "ROLLOUT", "INFRA"})}
 NFR_AREAS = ("PERF", "RELY", "PRIV")       # each active one needs an `AC-NFR-<AREA>:` target on the spec line
+NFR_FIELD_AREAS = ("PERF", "RELY", "UI", "DATA")   # each active one needs the spec line's `nfr:` field
+CONSUMER_AREAS = ("API", "DATA")            # each active one needs the plan's `external_consumers`
+PROOF_SPEC = re.compile(r"^proof:[A-Za-z0-9._-]+$")   # a visual entry's test_path may name its proof capture
 NA = re.compile(r"^\s*N/A\s*(?:—|--|-)\s*(\S.*)$", re.S)
 OBLIGATION = re.compile(r"(?i)\b(add|fix|must|should|shall|when|if|ensure)\b")
 OUT_OF_SCOPE = re.compile(r'^out of scope per\s+"(.+)"', re.S)
 POLICY_DOWN = ("not in providers", "file access not confined")   # reviewers.md: a seat empty by policy
 ROOT_SCOPE = re.compile(r"^[./*]*$")
 RED_SEEN = re.compile(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", re.S)
+ADOPTED = re.compile(r"^adopted\s+([0-9a-fA-F]{7,40})$")   # P1: an adopted PR's commits stand as station 3's
 CHECK_IDS = ["PLAN-SPEC", "PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK", "PLAN-FEASIBILITY",
              "PLAN-COMPLETENESS", "PLAN-PROD"]
 SPEC_FIELDS = ("priority", "kind", "scope", "base")
@@ -275,19 +302,68 @@ def replans(state_text):
 
 # ---------------------------------------------------------------- the spec line
 
-MARKER = re.compile(r"(?:^|(?<=[\s|;]))(AC-(\d+):|AC-NFR-([A-Z]+):|not covered:|non-goals:)")
+MARKER = re.compile(r"(?:^|(?<=[\s|;]))(AC-(\d+):|AC-NFR-([A-Z]+):|not covered:|non-goals:|nfr:)")
 
 
 REQUEST_REF = re.compile(r"[|;]?\s*request_ref=([^\s|;,]+)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
+# One `key=value` pair of the line's metadata (author, configuration, continuous_deploy), with an optional
+# `(<note>)`, e.g. `continuous_deploy=no (.github/workflows/ci.yml)` or `providers=claude, grok`.
+META_PAIR = re.compile(r"(?:[|;,]\s*)*([A-Za-z_][\w.-]*)=[^\s|;,\"=]*(?:,\s*(?![A-Za-z_][\w.-]*=)[^\s|;,\"=]+)*"
+                       r"(?:\s*\([^()]*\))?\s*")
+NFR_NONE = re.compile(r"^none stated\s*(?:—|--|-)\s*production\.md defaults\.?$", re.I)
+# an `nfr:` target: a comparison, a number and a unit (`p95 under 200 ms`, `error rate <= 0.1 %`), or a named policy
+NFR_TARGET = re.compile(r"(?i)(?:<=?|>=?|≤|≥|=|\bunder\b|\bbelow\b|\bover\b|\babove\b|\bat most\b|\bat least\b|"
+                        r"\bwithin\b)\s*\d+(?:[.,]\d+)?\s*(?:ms|µs|us|s|sec|seconds?|min|minutes?|h|%|rps|qps|req/s|"
+                        r"MB|GB|KB|TB|users|rows|items|requests)(?![A-Za-z])")
+
+
+def meta_keys(text):
+    """The keys of `text` when it is only separators and `key=value` pairs (possibly none), else None."""
+    pos, keys = 0, []
+    text = text.strip()
+    while pos < len(text):
+        sep = re.match(r"[|;,]\s*", text[pos:])
+        if sep and sep.end():
+            pos += sep.end()
+            continue
+        found = META_PAIR.match(text, pos)
+        if not found or found.end() == pos:
+            return None
+        keys.append(found.group(1))
+        pos = found.end()
+    return keys
+
+
+def strip_meta(seg):
+    """Split a free-text segment into (text, keys of the trailing `key=value` metadata after it)."""
+    for found in re.finditer(r"(?<=\s)[A-Za-z_][\w.-]*=", seg):
+        keys = meta_keys(seg[found.start():])
+        if keys:
+            return seg[:found.start()].strip(), keys
+    return seg, []
+
+
+def closing_quote(text, start):
+    """The index of the quote that closes the trace opened at `start`: the first later `"` after which only
+    separators and `key=value` metadata come before the next marker or the end of the line (a trace may hold
+    quotes and marker-like words of its own, never another `| trace:`)."""
+    q = text.find('"', start + 1)
+    while q != -1 and not re.search(r"\|\s*(?:trace|derived):", text[start:q]):
+        nxt = MARKER.search(text, q + 1)
+        if meta_keys(text[q + 1:nxt.start() if nxt else len(text)]) is not None:
+            return q, nxt
+        q = text.find('"', q + 1)
+    return None, None
 
 
 def parse_spec(text):
     raw = text
     refs = REQUEST_REF.findall(text)  # anywhere on the line: before, between or after the ACs
     text = REQUEST_REF.sub(" ", text)
-    marks = list(MARKER.finditer(text))
-    head = text[:marks[0].start()] if marks else text
-    spec = {"raw": raw, "acs": [], "nfr": [], "not_covered": [], "non_goals": None, "errors": []}
+    mark = MARKER.search(text)
+    head = text[:mark.start()] if mark else text
+    spec = {"raw": raw, "acs": [], "nfr": [], "not_covered": [], "non_goals": None, "nfr_field": [], "errors": [],
+            "trailing_keys": []}
     for key in SPEC_FIELDS:
         tail = r"([^\s|;]+(?:\s*,\s*[^\s|;]+)*)" if key == "scope" else r"([^\s|;]+)"
         found = re.search(r"\b" + key + r"\s*[=:]\s*" + tail, head)
@@ -301,28 +377,44 @@ def parse_spec(text):
             spec["errors"].append(f"request_ref={name} without `sha256=<64 hex>`")
     if "request_ref=" in text:
         spec["errors"].append("request_ref= with no file name")
-    for i, mark in enumerate(marks):
-        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-        seg = text[mark.end():end].strip().rstrip("|;,").strip()
+    while mark:
+        nxt = MARKER.search(text, mark.end())
+        end = nxt.start() if nxt else len(text)
+        seg = text[mark.end():end]
         if mark.group(1).startswith("AC-"):
             nfr = mark.group(3)
-            ac = {"id": f"AC-NFR-{nfr}" if nfr else f"AC-{int(mark.group(2))}", "text": seg, "trace": None,
+            ac = {"id": f"AC-NFR-{nfr}" if nfr else f"AC-{int(mark.group(2))}", "text": seg.strip(), "trace": None,
                   "derived": None}
-            tr = re.search(r"\|\s*(trace|derived):\s*(.*)$", seg, re.S)
+            tr = re.search(r"\|\s*(trace|derived):\s*", seg)
             if tr:
                 ac["text"] = seg[:tr.start()].strip()
-                value = tr.group(2).strip().rstrip("|;,").strip()
+                opening = mark.end() + tr.end()
                 if tr.group(1) == "derived":
+                    value, keys = strip_meta(seg[tr.end():].strip().rstrip("|;,").strip())
+                    spec["trailing_keys"] += keys
                     ac["derived"] = value if nfr and value else None
-                elif len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-                    ac["trace"] = value[1:-1]
+                elif text[opening:opening + 1] == '"':
+                    close, after = closing_quote(text, opening)
+                    if close is not None:          # read to the closing quote; the trace may hold markers
+                        ac["trace"] = text[opening + 1:close]
+                        spec["trailing_keys"] += meta_keys(text[close + 1:after.start() if after else len(text)])
+                        nxt = after
             (spec["nfr"] if nfr else spec["acs"]).append(dict(ac, area=nfr) if nfr else ac)
-        elif mark.group(1) == "not covered:":
-            nc = re.match(r'^"(.*)"\s*(?:—|--|-)\s*(.+)$', seg, re.S)
-            spec["not_covered"].append({"sentence": nc.group(1), "why": nc.group(2).strip()} if nc
-                                       else {"sentence": None, "why": None, "raw": seg})
         else:
-            spec["non_goals"] = seg
+            seg, keys = strip_meta(seg.strip().rstrip("|;,").strip())
+            seg = seg.rstrip("|;,").strip()
+            spec["trailing_keys"] += keys
+            if mark.group(1) == "not covered:":
+                nc = re.match(r'^"(.*)"\s*(?:—|--|-)\s*(.+)$', seg, re.S)
+                spec["not_covered"].append({"sentence": nc.group(1), "why": nc.group(2).strip()} if nc
+                                           else {"sentence": None, "why": None, "raw": seg})
+            elif mark.group(1) == "nfr:":
+                spec["nfr_field"].append(seg)
+            else:
+                spec["non_goals"] = seg
+        mark = nxt
+    for key in sorted(set(spec["trailing_keys"]) & set(SPEC_FIELDS)):
+        spec["errors"].append(f"`{key}=` after the first AC or `nfr:`: kind, priority, scope and base go before both")
     return spec
 
 
@@ -496,6 +588,21 @@ def risk_entries(plan):
         if not (nonempty(entry.get("how")) and nonempty(entry.get("check"))):
             errors.append(f"risk_areas {area}: an active area needs `how` and `check` (or `how`: `N/A — <why>`)")
         active.add(area)
+        if area == "ROLLOUT":   # the gate's `merge risk:` looks for this flag name in the diff (gate_receipt plan_flag)
+            name = entry.get("flag")
+            if name is not None and not (isinstance(name, str) and re.fullmatch(r"[\w.\-/]+", name.strip() or "-")
+                                         and name.strip()):
+                errors.append("risk_areas ROLLOUT: `flag` is the default-off flag's name (letters, digits, `._-/`)")
+            elif name is None and entry.get("promoted") is not True:
+                errors.append("risk_areas ROLLOUT: name the default-off flag as `\"flag\": \"<name>\"`, or say "
+                              "`\"promoted\": true` (a rollout with no default-off flag, section 3)")
+        if area == "UI" and "states" in entry:   # required-state images the gate adds (gate_receipt required_states)
+            states = entry.get("states")
+            if not isinstance(states, list) or not all(
+                    isinstance(x, str) and x.rpartition(":")[0].strip() and x.rpartition(":")[2] in UI_STATES
+                    for x in states):
+                errors.append("risk_areas UI: `states` is a list of `<screen>:<state>`, state one of "
+                              + ", ".join(UI_STATES))
         flag = entry.get("promoted")
         if area in ALWAYS_PROMOTED:
             promoted.add(area)
@@ -596,17 +703,75 @@ def challenger_citations(ev):
     return [norm(t).lower() for t in texts]
 
 
-def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
+def is_proof_spec(test):
+    """A visual entry whose test_path names its proof capture (`proof:<name>`) instead of a file."""
+    return test.get("visual") is True and isinstance(test.get("test_path"), str) and bool(PROOF_SPEC.match(test["test_path"]))
+
+
+def prose(text):
+    """The sentences' text of a REQUEST_REF file: fenced code blocks and HTML comments left out."""
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    return re.sub(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", " ", text)
+
+
+SUBTASK = re.compile(r"^\s*subtask of\s+([A-Za-z0-9._-]+)\s+(?:—|--)\s+\S")
+SPLIT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?split:\s*([A-Za-z0-9._-]+)\b", re.M)
+COVERED_BY = re.compile(r"^covered by subtask\s+([A-Za-z0-9._-]+)\s*$")
+RESTATES = re.compile(r'^restates\s+"(.+)"\s*$', re.S)
+LANDING_WHY = re.compile(r"^the landing request \(steer\)\s*$")
+
+
+def restates_problem(sentence, other, sources, spec):
+    """`not covered: "<s>" — restates "<t>"` (e.g. an issue title restating its body): t is verbatim in a source,
+    a different sentence that an AC traces, and at least half the words of s (3+ characters) appear in t."""
+    if not any(norm(other) in norm(src) for src in sources):
+        return "the restated sentence is not verbatim in the request, a steer: line or REQUEST_REF"
+    if overlaps(other, sentence) and norm(other) == norm(sentence):
+        return "a sentence cannot restate itself"
+    if not any(overlaps(other, a["trace"]) for a in spec["acs"] if a["trace"]):
+        return "the restated sentence is traced by no AC"
+    words = lambda text: re.findall(r"[a-z0-9]{3,}", text.lower())  # noqa: E731
+    mine, theirs = words(sentence), words(other)
+    shared = [w for w in mine if any(t.startswith(w) or w.startswith(t) for t in theirs)]
+    if not mine or 2 * len(shared) < len(mine):
+        return "fewer than half its words are in the restated sentence"
+    return None
+
+
+def split_siblings(request_text, journal):
+    """A subtask journal (`request: subtask of <root> — <title>`, plan.md section 9): (root, its split: slugs other
+    than this one, problem or None). Not a subtask: (None, set(), None)."""
+    found = SUBTASK.match(request_text)
+    if not found:
+        return None, set(), None
+    root, me = found.group(1), os.path.basename(os.path.abspath(journal or ""))[:-3]
+    path = os.path.join(os.path.dirname(os.path.abspath(journal or "")), root + ".md")
+    try:
+        slugs = set(SPLIT.findall(read_text(path, "the root journal")))
+    except BadInput:
+        return root, set(), f"subtask of {root}: no root journal {path}"
+    if me not in slugs:
+        return root, slugs - {me}, f"subtask of {root}: the root journal has no `split: {me}` line"
+    return root, slugs - {me}, None
+
+
+def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, journal=None):
     c = Checks()
     request = newest(entries, "request")
     request_text = request[2] if request else ""
+    root, siblings, sub_problem = split_siblings(request_text, journal)
+    if sub_problem:
+        c.fail("traces", sub_problem)
+    if root and not spec["request_refs"]:
+        c.fail("traces", f"subtask of {root}: the root's request: line is this task's REQUEST_REF "
+               "(`request_ref=<file> sha256=<hash>` on the spec: line)")
     steer_texts = [e[2] for e in entries if e[1] == "steer"]
     if len(raw) > 32 * 1024:
         c.fail("shape", f"the plan file is {len(raw)} bytes; at most 32 KiB")
     for f in FIELDS:
         if f not in plan:
             c.fail("shape", f"field `{f}` is missing")
-    unknown = sorted(set(plan) - set(FIELDS))
+    unknown = sorted(set(plan) - set(FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
         c.fail("shape", "unknown field(s): " + ", ".join(unknown))
     for f in ("files_to_change", "invariants_and_edge_cases", "red_green_tests", "unchanged_guards",
@@ -644,17 +809,24 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
     code_task = kind != "docs"
 
     # 1. clean paths
-    all_paths = files + [t.get("test_path") for t in tests] + [g.get("path") for g in guards] + production
+    all_paths = files + [t.get("test_path") for t in tests if not is_proof_spec(t)] + [g.get("path") for g in guards] \
+        + production
     for p in all_paths:
         if not clean_path(p):
             c.fail("paths", f"not a clean relative path: {p!r}")
+        elif p.startswith("proof:"):
+            c.fail("paths", f"{p}: only a visual entry's test_path may be `proof:<name>` (name of A-Za-z0-9._-)")
     files = [p for p in files if clean_path(p)]
-    # 2. there are files
+    # 2. there are files; an adopted PR's plan holds every file of the diff that exists (--head)
     if not files:
         c.fail("files", "files_to_change is empty")
+    for p in diff_files or []:
+        if p not in files:
+            c.fail("files", f"{p} is in the diff of the PR head but not in files_to_change (an adopted PR's plan "
+                   "describes the diff that exists, plan.md section 2)")
     # 3. no control, agent-configuration or sensitive file outside the request's own words
     edited = set(files) | {t.get("test_path") for t in tests if not t.get("existing_unchanged") and clean_path(
-        t.get("test_path"))}
+        t.get("test_path")) and not is_proof_spec(t)}
     for p in sorted(edited):
         named = re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", request_text) is not None
         if _MATCHES(p, _LOCK_LISTS["SENSITIVE"]):
@@ -671,6 +843,11 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
         c.fail("risk-areas", err)
     tier, tier_reasons, facts = compute_tier(plan, spec, repo, files, adds_only, active, promoted)
     effective = "M" if tier == "XS" and plan.get("tier") == "M" else tier  # plan.md section 3: XS planned as M
+    # plan.md section 3: an adopted PR (task pr-<n>) under a landing request is planned at tier M or higher
+    landing = bool(re.fullmatch(r"pr-\d+", os.path.basename(os.path.abspath(journal or ""))[:-3])) and any(
+        re.match(r"^\s*land\s*=\s*merge\b", t) for t in steer_texts)
+    if landing and tier in ("XS", "S"):
+        effective = "M"
     docs_s = kind == "docs" and tier == "S"
     acs = [a["id"] for a in spec["acs"]]
     names = {t.get("name") for t in tests if nonempty(t.get("name"))}
@@ -692,8 +869,22 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
             if not value or value in VAGUE_CONDITIONS or (len(value.split()) < 3 and value != GUARD_CONDITION):
                 c.fail("red-green", f"test {t.get('name')!r}: `{key}` says nothing specific: {t.get(key)!r}")
     red_green = [t for t in tests if is_red_green(t)]
-    if kind == "behaviour" and not red_green:
-        c.fail("red-green", "a behaviour task needs at least one red->green entry (not existing_unchanged, not a guard)")
+    visual = [t for t in tests if t.get("visual")]
+    for t in visual:
+        if t.get("visual") is not True or t.get("existing_unchanged") or is_guard(t):
+            c.fail("red-green", f"test {t.get('name')!r}: a visual entry is `\"visual\": true`, neither a guard nor "
+                   "existing_unchanged")
+    if visual and (kind != "behaviour" or "UI" not in active or red_green):
+        c.fail("red-green", "visual entries are only for a visual-only behaviour plan with the UI area active and no "
+               "red->green entry (the gate's --visual-pair stands in only for those, gate.md step 8); a change with "
+               "logic proves it with red->green tests and its UI with the images of ui.md section 5")
+    elif visual:
+        for ac in acs:
+            if not any(t.get("ac_ref") == ac for t in visual):
+                c.fail("red-green", f"visual-only plan: {ac} has no visual entry (the gate needs its measurement)")
+    if kind == "behaviour" and not red_green and not visual:
+        c.fail("red-green", "a behaviour task needs at least one red->green entry (not existing_unchanged, not a guard)"
+               " or, visual-only with the UI area active, visual entries")
     if kind in ("refactor", "config") and red_green:
         c.fail("red-green", f"a {kind} task has guard or existing_unchanged entries only: "
                + ", ".join(str(t.get("name")) for t in red_green))
@@ -711,6 +902,23 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
         if area not in active:
             c.fail("risk-areas", f"{area} is shown by the path of {', '.join(paths)} (production.md section 1): declare "
                    "it active in risk_areas; the gate counts it active whatever the plan says")
+    # 8b. published contracts: who outside the repo calls them (production.md section 4)
+    consumers = plan.get("external_consumers")
+    shown = active | set(hinted)          # an area the path of a planned file shows counts, declared or not
+    need_consumers = sorted(shown & set(CONSUMER_AREAS))
+    if consumers is not None or need_consumers:
+        if isinstance(consumers, str):
+            if not (re.match(r"^none\s*(?:—|--|-)\s*\S", consumers.strip())
+                    and na_reason_ok(re.sub(r"^none", "N/A", consumers.strip()))):
+                c.fail("external-consumers", "`external_consumers` as text must read `none — <why>` with a reason of "
+                       "at least three words")
+        elif not isinstance(consumers, list) or not consumers or not all(
+                isinstance(e, dict) and nonempty(e.get("consumer")) and nonempty(e.get("contract")) for e in consumers):
+            c.fail("external-consumers", ", ".join(need_consumers) + " active: "
+                   "`external_consumers` is a non-empty list of {\"consumer\", \"contract\"} (each becomes a "
+                   "`needs_human: confirm consumer <consumer> of <contract>` before the merge) or `none — <why>`"
+                   if need_consumers else "`external_consumers` is a non-empty list of "
+                   "{\"consumer\", \"contract\"} or `none — <why>`")
     # 9. the oracle can run it
     for t in tests:
         label = t.get("name") or t.get("test_path")
@@ -776,11 +984,16 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
         if g.get("path") not in files:
             c.fail("test-files", f"unchanged_guards {g.get('path')!r} is not in files_to_change")
     rg_paths = {t.get("test_path") for t in red_green}
+    visual_paths = {t.get("test_path") for t in visual if not is_proof_spec(t)}
     prod_set = set(production)
     for p in files:
-        if _IS_TEST(p) and p not in prod_set and p not in rg_paths and p not in guard_paths:
-            c.fail("test-files", f"{p} is a test file in files_to_change, neither a red->green test_path nor in "
-                   "unchanged_guards")
+        if _IS_TEST(p) and p not in prod_set and p not in rg_paths | visual_paths and p not in guard_paths:
+            c.fail("test-files", f"{p} is a test file in files_to_change, neither a red->green or visual test_path "
+                   "nor in unchanged_guards")
+    for p in sorted(x for x in visual_paths if clean_path(x)):
+        if p not in files and not repo.exists(p):
+            c.fail("test-files", f"visual entry's proof spec {p} is neither in files_to_change nor on the base "
+                   "(or name the capture as `proof:<name>`)")
     for t in tests:
         if is_guard(t) and t.get("test_path") not in guard_paths:
             c.fail("test-files", f"guard test {t.get('name')!r}: its file {t.get('test_path')} is not in unchanged_guards "
@@ -802,7 +1015,11 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
             c.fail("alternatives", "a tier L plan needs at least one alternatives_rejected entry")
     # 13. tier by rule: the plan's tier is the predicted one; only XS may be planned as M (its line count is unknown)
     declared = plan.get("tier")
-    if declared in TIERS and declared != tier and not (tier == "XS" and declared == "M"):
+    if landing and declared in ("XS", "S"):
+        c.fail("tier", f"tier {declared}: an adopted PR under a landing request (`steer: land=merge`) is planned at "
+               "tier M or higher (plan.md section 3)")
+    elif declared in TIERS and declared != tier and not (tier in ("XS", "S") and declared == "M" and (
+            tier == "XS" or landing)):
         c.fail("tier", f"tier {declared} is not the predicted tier {tier} ({'; '.join(tier_reasons)})")
     problem = root_scope_problem(spec, tier, entries)
     if problem:
@@ -853,6 +1070,23 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
         if not any(norm(nc["sentence"]) in norm(s) for s in sources):
             c.fail("traces", f"not covered sentence is not verbatim in the request: {nc['sentence'][:80]!r}")
             continue
+        restated = RESTATES.match(nc["why"])
+        if restated:
+            problem = restates_problem(nc["sentence"], restated.group(1), sources, spec)
+            if problem:
+                c.fail("not-covered", f"`restates`: {problem}: {nc['sentence'][:80]!r}")
+            continue
+        if LANDING_WHY.match(nc["why"]):
+            if not landing or not any(norm(nc["sentence"]) in norm(t) for t in steer_texts):
+                c.fail("not-covered", "`the landing request (steer)`: only in an adopted PR's task pr-<n>, for words of "
+                       f"its `steer: land=merge — \"…\"` line: {nc['sentence'][:80]!r}")
+            continue
+        sibling = COVERED_BY.match(nc["why"])
+        if sibling:
+            if sibling.group(1) not in siblings:
+                c.fail("not-covered", f"`covered by subtask {sibling.group(1)}`: not a split sibling of this subtask "
+                       f"(a `split:` line of the root journal, not this task): {nc['sentence'][:80]!r}")
+            continue
         if not OBLIGATION.search(nc["sentence"]):
             continue
         per = OUT_OF_SCOPE.match(nc["why"])
@@ -869,9 +1103,25 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev):
                    f"challenger's PLAN-SPEC item must quote it and `dispositions` record it: {nc['sentence'][:80]!r}")
     claimed = [a["trace"] for a in spec["acs"] + spec["nfr"] if a["trace"]] + [n["sentence"] for n in
                                                                                 spec["not_covered"] if n["sentence"]]
-    for sentence in sentences(request_text):
+    for sentence in ([] if root else sentences(request_text)):   # a subtask's request: line is not the user's
         if not any(overlaps(sentence, cl) for cl in claimed):
             c.fail("traces", f"request sentence neither traced by an AC nor listed as not covered: {sentence[:80]!r}")
+    for ref in ref_texts:                  # every REQUEST_REF file whose sha256 is on the spec: line
+        for sentence in sentences(prose(ref)):
+            if not any(overlaps(sentence, cl) for cl in claimed):
+                c.fail("traces", f"REQUEST_REF sentence neither traced by an AC nor listed as not covered: "
+                       f"{sentence[:80]!r}")
+    # the spec's `nfr:` field: required when PERF, RELY, UI or DATA is active
+    for value in spec["nfr_field"]:
+        if not (NFR_NONE.match(value) or NFR_TARGET.search(value) or re.search(r'(?i)\bpolicy\s+["`][^"`]+["`]', value)):
+            c.fail("traces", f"`nfr: {value[:60]}`: give targets as a comparison, a number and a unit (`p95 under "
+                   "200 ms`) or a named policy (`policy \"<name>\"`), or `nfr: none stated — production.md defaults`")
+    if len(spec["nfr_field"]) > 1:
+        c.fail("traces", "`nfr:` is written more than once on the spec: line")
+    needs_nfr = sorted((active | set(hinted)) & set(NFR_FIELD_AREAS))
+    if needs_nfr and not spec["nfr_field"]:
+        c.fail("traces", f"risk area {', '.join(needs_nfr)} active: the spec: line needs `nfr: <targets>` or "
+               "`nfr: none stated — production.md defaults`")
     # 15. one derived: line per spec field
     derived = {}
     for _, _, text in (e for e in entries if e[0] > (request[0] if request else -1) and e[1] == "derived"):
@@ -939,8 +1189,16 @@ def cmd_selfcheck(args):
     root, ev = paths_from_journal(args.journal, args.repo)
     repo = open_repo(args, spec, root)
     ref_texts, ref_errors = ref_texts_for(spec, root, ev)
+    diff_files = None
+    if args.head:                          # an adopted PR: the plan describes the diff that exists
+        head = repo.git("rev-parse", "--verify", "--quiet", f"{args.head}^{{commit}}")
+        start = repo.git("merge-base", repo.sha, head.decode().strip()) if head else None
+        if not head or not start:
+            raise BadInput(f"--head {args.head!r} is not a commit with a merge base with {repo.rev}")
+        listed = repo.git("diff", "--name-only", "--no-renames", "-z", start.decode().strip(), head.decode().strip())
+        diff_files = sorted(p for p in (listed or b"").decode("utf-8", "replace").split("\0") if p)
     c, tier, effective, tier_reasons, facts, active, questions = selfcheck(plan, raw, spec, entries, repo, ref_texts,
-                                                                          ev)
+                                                                          ev, diff_files, args.journal)
     for err in ref_errors:
         c.fail("traces", err)
     files = [e.get("path") for e in obj_list(plan.get("files_to_change"))]
@@ -965,8 +1223,14 @@ def cmd_selfcheck(args):
         "active_areas": sorted(active),
         "open_questions": sorted(questions),
         "changed_signatures": [s for s in as_list(plan.get("changed_signatures")) if isinstance(s, str)],
+        "external_consumers": plan.get("external_consumers"),
+        "nfr": spec["nfr_field"][0] if spec["nfr_field"] else None,
+        "visual_only": bool(plan.get("kind") == "behaviour" and any(t.get("visual") for t in obj_list(
+            plan.get("red_green_tests"))) and not any(is_red_green(t) for t in obj_list(plan.get("red_green_tests")))),
         "priority": spec.get("priority"),
     }
+    if diff_files is not None:
+        out["head_diff_files"] = diff_files
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 1 if c.failed else 0
 
@@ -1510,12 +1774,15 @@ def red_log_path(ev, name):
     return os.path.join(ev, "red-" + re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".log")
 
 
-def red_log(ev, name, seen, signal, observed):
+def red_log(ev, name, seen, signal, observed, adopted=None):
     """plan.md section 2: the red test was seen red in this wave, its log shows the red_signal in force,
-    and an amendment quotes a line of that log."""
-    if name not in seen:
+    and an amendment quotes a line of that log. An adopted PR's `red_seen: adopted <head sha>` stands for the
+    tests with no line of their own: the oracle proves them red on the base (no red log unless amended)."""
+    if name not in seen and adopted and observed is None:
+        return
+    if name not in seen and not adopted:
         raise BadInput(f"red->green test {name!r}: no `red_seen: {name} <sha> exit <n>` line since plan_approved:")
-    if seen[name] == 0:
+    if seen.get(name) == 0:
         raise BadInput(f"red->green test {name!r}: the newest red_seen: line says exit 0, not red")
     path = red_log_path(ev, name)
     try:
@@ -1531,28 +1798,28 @@ def red_log(ev, name, seen, signal, observed):
         raise BadInput(f"red_signal_amended for {name}: the observed line is not a line of {path}")
 
 
-def cmd_oracle_spec(args):
-    plan, raw = load_plan(args.plan)
-    entries = load_journal(args.journal)
-    _, ev = paths_from_journal(args.journal, None, args.ev)
+def approval(plan, raw, entries, ev):
+    """plan.md section 8: (problem or None, approved entry, the file that converged it). The plan is approved when
+    its sha256 is the one on the newest `plan_approved:` line, no later line voided that approval, and a
+    plan-round JSON with result CONVERGED holds its contract hash with its plan_round line in the journal before
+    the approval (tier XS or S: a PASS selfcheck of this contract)."""
     approved = newest(entries, "plan_approved")
     if not approved:
-        raise BadInput("the journal has no plan_approved: line")
+        return "the journal has no plan_approved: line", None, None
     for e in (e for e in entries if e[0] > approved[0]):
         if e[1] in ("spec", "narrowed"):
-            raise BadInput(f"a {e[1]}: line is newer than plan_approved: — the approval is void (plan.md section 7)")
+            return f"a {e[1]}: line is newer than plan_approved: — the approval is void (plan.md section 7)", approved, None
         if e[1] == "state" and replans(e[2]):
-            raise BadInput(f"`state: {e[2].strip()}` is a re-plan newer than plan_approved: — the approval is void "
-                           "(plan.md section 7)")
+            return (f"`state: {e[2].strip()}` is a re-plan newer than plan_approved: — the approval is void "
+                    "(plan.md section 7)"), approved, None
     found = re.search(r"sha256=([0-9a-fA-F]{64})", approved[2])
     if not found:
-        raise BadInput("the plan_approved: line carries no sha256=<hash>")
+        return "the plan_approved: line carries no sha256=<hash>", approved, None
     if found.group(1).lower() != sha256(raw):
-        raise BadInput(f"the plan's sha256 {sha256(raw)} is not the approved {found.group(1)}: the plan changed "
-                       "after approval")
+        return (f"the plan's sha256 {sha256(raw)} is not the approved {found.group(1)}: the plan changed "
+                "after approval"), approved, None
     chash = contract_hash(plan)
-    journal_rounds = {e[2].strip() for e in entries if e[1] == "plan_round"}
-    ok = False
+    journal_rounds = {e[2].strip() for e in entries if e[1] == "plan_round" and e[0] < approved[0]}
     for path in sorted(glob.glob(os.path.join(ev, "plan-round-w*-r*.json"))):
         try:
             rd = load_json(path, "a plan-round file")
@@ -1561,8 +1828,8 @@ def cmd_oracle_spec(args):
         line = str(rd.get("plan_round_line", ""))
         if (rd.get("result") == "CONVERGED" and rd.get("contract_sha256") == chash
                 and line.split("plan_round:", 1)[-1].strip() in journal_rounds):
-            ok = True
-    if not ok and plan.get("tier") in ("XS", "S"):
+            return None, approved, path
+    if plan.get("tier") in ("XS", "S"):
         for path in sorted(glob.glob(os.path.join(ev, "plan-selfcheck-w*-r*.json"))):
             try:
                 sc = load_json(path, "a selfcheck file")
@@ -1570,10 +1837,40 @@ def cmd_oracle_spec(args):
                 continue
             if sc.get("result") == "PASS" and sc.get("contract_sha256") == chash and \
                     predicted_tier(sc) in ("XS", "S"):
-                ok = True
-    if not ok:
-        raise BadInput(f"no plan-round-w*-r*.json in {ev} with result CONVERGED for this contract and its plan_round "
-                       "line in the journal (tier XS or S: no PASS selfcheck of this contract)")
+                return None, approved, path
+    return (f"no plan-round-w*-r*.json in {ev} with result CONVERGED for this contract and its plan_round "
+            "line in the journal before plan_approved: (tier XS or S: no PASS selfcheck of this contract)"), approved, None
+
+
+def cmd_verify_approved(args):
+    """Exit 0 when the plan is the approved one (plan.md section 8), else 1; one JSON object either way."""
+    out = {"tool": "check_plan.py verify-approved", "plan_file": os.path.abspath(args.plan),
+           "journal": os.path.abspath(args.journal), "result": "NOT_APPROVED", "reasons": []}
+    try:
+        plan, raw = load_plan(args.plan)
+        entries = load_journal(args.journal)
+        _, ev = paths_from_journal(args.journal, None, args.ev)
+        out.update({"plan_sha256": sha256(raw), "contract_sha256": contract_hash(plan), "kind": plan.get("kind"),
+                    "tier": plan.get("tier"), "ev": os.path.abspath(ev)})
+        problem, approved, by = approval(plan, raw, entries, ev)
+        out["plan_approved"] = approved[2].strip() if approved else None
+        if problem:
+            out["reasons"].append(problem)
+        else:
+            out.update({"result": "APPROVED", "approved_by": os.path.abspath(by)})
+    except BadInput as err:
+        out["reasons"].append(str(err))
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0 if out["result"] == "APPROVED" else 1
+
+
+def cmd_oracle_spec(args):
+    plan, raw = load_plan(args.plan)
+    entries = load_journal(args.journal)
+    _, ev = paths_from_journal(args.journal, None, args.ev)
+    problem, approved, _ = approval(plan, raw, entries, ev)
+    if problem:
+        raise BadInput(problem)
     after = [e for e in entries if e[0] > approved[0]]
     first_gate = next((e[0] for e in after if e[1] == "gate"), None)
     amended = {}
@@ -1590,8 +1887,16 @@ def cmd_oracle_spec(args):
             raise BadInput(f"red_signal_amended for {test} is written after this wave's first gate: line (plan.md "
                            "section 2)")
         amended[test] = (old.strip(), new.strip(), observed)
-    seen = {}
+    seen, adopted = {}, None
     for _, _, text in (e for e in after if e[1] == "red_seen"):
+        found = ADOPTED.match(text.strip())
+        if found:
+            slug = os.path.basename(os.path.abspath(args.journal))[:-3]
+            if not re.fullmatch(r"pr-\d+", slug):
+                raise BadInput(f"`red_seen: adopted <sha>` is only for an adopted PR's task pr-<n>, not {slug!r} "
+                               "(plan.md section 2)")
+            adopted = found.group(1)
+            continue
         found = RED_SEEN.match(text.strip())
         if not found:
             raise BadInput(f"red_seen: line not in the form `<test> <sha> exit <n>`: {text[:80]!r}")
@@ -1619,7 +1924,7 @@ def cmd_oracle_spec(args):
             if not new or new not in observed:
                 raise BadInput(f"red_signal_amended for {entry['name']}: the new value is not in the observed line")
             entry["red_signal"] = new
-        red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2])
+        red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2], adopted)
         tests.append(entry)
     for test in amended:
         if test not in names:
@@ -1659,6 +1964,7 @@ def main(argv):
     p.add_argument("--journal", required=True)
     p.add_argument("--repo")
     p.add_argument("--base")
+    p.add_argument("--head")
     p = sub.add_parser("check")
     p.add_argument("plan")
     p.add_argument("--answer", required=True)
@@ -1682,13 +1988,17 @@ def main(argv):
     p.add_argument("--ev")
     p.add_argument("--timeout", type=int)
     p.add_argument("--setup")
+    p = sub.add_parser("verify-approved")
+    p.add_argument("--journal", required=True)
+    p.add_argument("--plan", required=True)
+    p.add_argument("--ev")
     try:
         args = parser.parse_args(argv)
     except SystemExit as err:
         return 0 if err.code == 0 else 2
     try:
-        return {"selfcheck": cmd_selfcheck, "check": cmd_check, "merge": cmd_merge,
-                "oracle-spec": cmd_oracle_spec}[args.command](args)
+        return {"selfcheck": cmd_selfcheck, "check": cmd_check, "merge": cmd_merge, "oracle-spec": cmd_oracle_spec,
+                "verify-approved": cmd_verify_approved}[args.command](args)
     except BadInput as err:
         sys.stderr.write(f"check_plan.py {args.command}: {err}\n")
         return 2

@@ -24,7 +24,7 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | Write | Red test first, then the smallest fix | — | Narrow test run |
 | Gate | Runs each step, never judges it | Pre-audit a locked-file change | Static checks, locked files, build · lint · test from the base, red→green oracle |
 | Review | Checks every citation, merges the two answers | Two blind reviews on clean checkouts: yes/no checklist plus seven scores | Mechanical score, diff fingerprint |
-| Land and report | PR, evidence bundle, report | — | Trial merge, CI checks, repo memory |
+| Land and report | PR, evidence bundle, report | One independent merge verdict (`APPROVE_MERGE` or `BLOCK`) before any merge | Trial merge, CI checks, merge risk read from the diff, repo memory |
 
 **Inside the gate — 10 steps** (`references/gate.md`)
 
@@ -68,6 +68,10 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | Mobile apps: store rules, fixes, four judgement checks | `references/store.md` |
 | — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check, the friction retro | `scripts/` |
 | — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images), assembled by `build_prompt.py --station` | `templates/` |
+
+**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (one it did not open is adopted as a task) is brought up to date with the base, gated, reviewed, waits for green CI, and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. `.aas/config` is never edited.
+
+`scripts/next_step.py` reads a task's journal and evidence and prints the next commands, exactly as the text writes them.
 
 Every friction the agent meets (a refused command, a re-asked reviewer, a wait) is written to the task journal as a `friction:` line; `retro.py` sums them at station 7 and the report links the result.
 
@@ -139,9 +143,9 @@ The file `.aas/config` at the repository root. You create it; the agent only rea
 
 ```
 land: pr                    # default: the agent stops at an open PR
-land: merge                 # the agent merges when the report is DONE, the review is PASS on that exact diff, a full gate is CLEAR on the merged tree, a CI check shown to run the tests is green and both reviewers are independent; with no such CI it stops at the PR
+land: merge                 # the agent merges when the report is DONE, the review is PASS on that exact diff, a full gate is CLEAR on the merged tree, a CI check shown to run the tests is green, both reviewers are independent, and an independent agent answered APPROVE_MERGE on that head; with no such CI it stops at the PR
 standin: deny               # never use a same-provider stand-in reviewer (default: allow)
-oracle_compile_red: block   # block the gate when a new test does not compile on the base (default: warn)
+oracle_compile_red: warn    # count a new test that only fails to compile on the base as red, with a warning (default: block)
 prod: always                # answer every production-standard area for every task with code (default: auto)
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
 providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok, antigravity)
@@ -150,6 +154,8 @@ worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files
 android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
 ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
 timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
+gate_total_minutes: 60      # the longest a gate command may run before it is BLOCKED as timed out (default: 30)
+gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
 ```
 
 Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, a UI change whose images no independent reviewer could view, and a tier XS task.

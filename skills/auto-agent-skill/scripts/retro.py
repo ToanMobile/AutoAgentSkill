@@ -22,6 +22,8 @@ Items come from two sources, so a friction nobody wrote down still shows:
              `elapsed=` and 1 call; a `call:` whose evidence file is a
              `-retry` answer is a re-ask (`reviewer`);
            - a `gate:` line for a head that had a gate line before (`env`);
+           - a `merge_verdict: BLOCK …` line: an independent merge verdict
+             sent the PR back to rework (`reviewer`, handover.md);
            - a `state: … → blocked — <reason>` line (`env` for infra,
              `reviewer` for audit_rejected, `rule` otherwise);
            - every unblock[T2|T3|T4] step, parsed as budget.py parses it
@@ -63,7 +65,8 @@ SECRET = re.compile("|".join(f"(?:{p})" for p in CREDENTIALS))
 ABS_PATH = re.compile(r"(?<![\w.~-])(?:/[^\s/:'\"()\[\],;]+){2,}/?")
 MATCH_WINDOW = timedelta(minutes=30)
 ROLE_FILE = {"plan": "plan.md", "ruling": "plan.md", "review": "review.md", "adjudication": "review.md",
-             "rebuttal": "review.md", "images": "ui.md", "vote": "SKILL.md", "t3": "unblock.md"}
+             "rebuttal": "review.md", "images": "ui.md", "vote": "SKILL.md", "t3": "unblock.md",
+             "merge": "handover.md", "verdict": "handover.md"}
 
 
 class BadInput(Exception):
@@ -142,6 +145,8 @@ def derived_items(slug, entries):
                 out.append(item(slug, stamp, "env", "gate run again on an unchanged head", 0, 0, "derived", "gate.md"))
             elif head:
                 heads.add(head.group(1))
+        elif text.startswith("merge_verdict:") and re.match(r"merge_verdict:\s*BLOCK\b", text):
+            out.append(item(slug, stamp, "reviewer", "merge verdict BLOCK", 0, 0, "derived", "handover.md"))
         elif text.startswith("state:") and re.search(r"→\s*blocked\b|->\s*blocked\b", text):
             reason = re.search(r"\bblocked\b\s*(?:—|--|-)\s*(\S+)", text)
             why = reason.group(1).strip(",.;:") if reason else "no reason given"

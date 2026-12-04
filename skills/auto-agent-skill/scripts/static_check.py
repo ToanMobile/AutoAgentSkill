@@ -11,12 +11,13 @@ finding, then one summary line; the matched text is never printed, so a
 secret does not end up in a log or receipt.
 
 Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file)
-LAZY-001 (critical) ERR-001 (critical) LOG-001 TEST-SKIP ALLOW-001.
+LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) LOG-001
+TEST-SKIP ALLOW-001.
 
 --production-path PATH (repeatable; the plan's `production_paths`) marks a
 file as production although the test-file rules (a `spec` directory, a
-`*Spec` stem…) would read it as a test: LOG-001 and SEC-002 then treat it as
-production, and TEST-SKIP and the LAZY-001 test exemption no longer apply.
+`*Spec` stem…) would read it as a test: LOG-001, ERR-UNWRAP and SEC-002 then
+treat it as production, and TEST-SKIP and the LAZY-001 test exemption no longer apply.
 
 SEC-001 is the credential list of _secrets.py, shared with build_prompt.py
 and memory.py (private key, AWS, GitHub, GitLab, Slack, Google, Stripe and
@@ -33,7 +34,8 @@ androidTest, integrationTest, spec, e2e, .maestro) or a test-data directory
 `.maestro/config.yaml` (or `.yml`) directly under `.maestro` is Maestro's
 runner config and is not a test file; every other file under `.maestro` is.
 
-SEC-002 is a name holding password, passwd, secret, token or api_key given a
+SEC-002 is _secrets.sec_002, the rule build_prompt.py also applies to every
+prompt block: a name holding password, passwd, secret, token or api_key given a
 quoted value of 4 or more characters with at most one space; in a config file
 (.properties, .yaml, .yml, .toml, .ini, .cfg, .conf, .env*) an unquoted value
 of 4 or more characters counts too (not true/false/yes/no/on/off/null/none/~).
@@ -46,6 +48,18 @@ description, desc, env, var, regex, pattern, policy, enabled, required,
 length, mode: `password_label`, `token_type`); and a name where the secret
 word is only the start of tokenizer, tokenize(d), tokenization or secretary.
 
+ERR-UNWRAP is a value forced out of an optional or a result on an added
+production line: Rust `.unwrap(`, `.expect(`, `.unwrap_unchecked(`,
+`.unwrap_err(`, `.expect_err(` (spaces allowed before the `(`) and
+`Option::unwrap`/`Result::expect`… as a path, Kotlin `!!` anywhere in code,
+Swift `try!`, `as!` and an implicitly unwrapped `Type!` after a `:` (a
+declaration or a parameter), TypeScript's non-null `!` before `.`, `[` or
+`(` (`a!.b`, `m.get(k)![0]`, `f!()`). Only the code of the line counts:
+string literals and comments are left out. A test file is exempt (a file
+named by --production-path is not one), and so is a line inside a Rust
+file's `#[cfg(test)]` module on the head (read as oracle.py reads those
+modules); comment lines and docs never match.
+
 LOG-001 is reported as `info`, not `warn`, for `console.log(` and
 `System.out.println(` when the base version of the same file already makes
 that call: the line is printed as `LOG-001 info path:line base=<line>` and
@@ -53,6 +67,11 @@ costs nothing. A new file has no base version and gets no such exemption.
 
 An ALLOW-001 line ends with `suppresses=<RULE>` when the marker validly turns
 off a finding on its line, otherwise `suppresses=none`; mech_score.py reads it.
+A marker that silences a SAST tool of the gate is an ALLOW-001 too, ending
+`suppresses=sast:<marker>` and counted in `suppressions`, on any added line
+but docs: `# nosec` / `// #nosec` (bandit, gosec), `nosemgrep` in a comment,
+`//nolint` bare or listing gosec, and `@SuppressWarnings("…security…")`.
+mech_score.py charges it like a marker that suppresses nothing.
 
 Suppression marker, on the line itself: `aaf:allow(<RULE>) <reason>`. It turns
 off exactly that rule on exactly that line, and only when a reason follows it
@@ -74,7 +93,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _secrets import CREDENTIALS, PLACEHOLDER  # noqa: E402
+from _secrets import CREDENTIALS, sec_002  # noqa: E402
 
 SKIP_DIRS = {"target", "build", "node_modules", "dist", ".gradle", "Pods"}
 LOCKFILES = {
@@ -84,39 +103,16 @@ LOCKFILES = {
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 # The one definition of "test file" of the gate. locked_files.py carries the same lines.
 TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro"}
-TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "snapshots"}
+TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "goldens", "snapshots", "__snapshots__"}
 MAESTRO_CONFIG = "config.y*ml"  # .maestro/config.yaml is runner config, never a flow
 # A line that holds nothing but a comment starts with one of these.
 COMMENT = re.compile(r"^(//|#(?!\[)|\*(?=\s|/|$)|/\*|--(?=\s|$)|<!--|;)")
 MARKER = re.compile(r"aaf:allow\(([^)\n]*)(\)?)")
-SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "LOG-001", "TEST-SKIP"}
+SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "ERR-UNWRAP", "LOG-001", "TEST-SKIP"}
 
 # SEC-001 is the shared credential list (_secrets.py), the same in build_prompt.py and memory.py.
 SEC_001 = CREDENTIALS
-# A name that contains password/passwd/secret/token/api_key (snake, kebab, dotted or camel
-# case, quoted or not) given a quoted string of 4 or more characters that holds
-# at most one space: a sentence ("Forgot your password?") is UI copy, not a value,
-# and a value that is entirely one placeholder (`${DB_PASSWORD}`, `<token>`) is not one either.
-SECRET_WORD = r"(?:password|passwd|secret|token|api[_-]?key)"
-SEC_002 = re.compile(
-    r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[\"']?"
-    r"\s*(?:=>|:|=)\s*(?:\"(?=[^\"]{4,}\")(?P<dq>[^\"\s]+(?:\s[^\"\s]+)?)\"|'(?=[^']{4,}')(?P<sq>[^'\s]+(?:\s[^'\s]+)?)')"
-)
-# The same name given an unquoted value, in a config file (CONFIG_FILES): `password=...`, `password: ...`.
-SEC_002_BARE = re.compile(
-    r"(?i)^\s*(?:export\s+)?(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[ \t]*[:=][ \t]*"
-    r"(?P<val>[^\s'\"#;!&*|>\[{][^\n]*?)[ \t]*(?:[ \t][#;].*)?$"
-)
-CONFIG_FILES = (".properties", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env")
-BARE_NOT_VALUE = {"true", "false", "yes", "no", "on", "off", "null", "none", "nil", "~"}
-SEC_002_PLACEHOLDER = re.compile(PLACEHOLDER + r"|\$\{\{.*\}\}")
-# A name whose last word is one of these names a label, a setting or a location, not a secret
-# (`password_label`, `passwordHint`, `token_type`, `api_key_header`, `SECRET_SCREEN_TITLE`).
-NOT_SECRET_LAST = {"label", "labels", "hint", "title", "type", "header", "name", "field", "url", "uri", "path",
-                   "file", "placeholder", "prompt", "text", "message", "msg", "caption", "description", "desc",
-                   "env", "var", "regex", "pattern", "policy", "enabled", "required", "length", "mode"}
-# Whole words that only start like a secret word.
-NOT_SECRET_WORDS = {"tokenizer", "tokenizers", "tokenize", "tokenized", "tokenization", "secretary", "secretaries"}
+# SEC-002 is _secrets.sec_002, the same rule build_prompt.py applies to every prompt block.
 PLACEHOLDER_TEXT = [r"\.\.\.\s*existing code\s*\.\.\.", r"TODO" + r":\s*implement"]
 PLACEHOLDER_CODE = [r"\btodo!\(", r"\bunimplemented!\(", r"\bNotImplementedError\b"]
 PLACEHOLDER_TEST_OK = [r"pytest\.raises\(\s*NotImplementedError", r"assertRaises\("]
@@ -137,6 +133,25 @@ OPEN_EXCEPT = r"\bexcept\b[^:]*:\s*$"
 LOGGING = [r"\bconsole\.log\(", r"\bSystem\.out\.println\(", r"\.printStackTrace\(", r"\bdbg!\("]
 # Calls that can be a program's output channel: exempt when the base file already uses them.
 OUTPUT_CHANNEL = LOGGING[:2]
+# ERR-UNWRAP: a value forced out of an optional or a result, which crashes the app when it is absent.
+RUST_FORCE = r"(?:unwrap|expect|unwrap_unchecked|unwrap_err|expect_err)"
+UNWRAP = [
+    ((".rs",), re.compile(r"\.\s*" + RUST_FORCE + r"\s*\(|\b(?:Option|Result)\s*::\s*" + RUST_FORCE + r"\b")),
+    ((".kt", ".kts"), re.compile(r"!!")),
+    ((".swift",), re.compile(r"\btry!|\bas!|:\s*(?:\[[^\]\n]*\]|[A-Za-z_][\w.]*(?:<[^>\n]*>)?)!(?![=\w.(])")),
+    ((".ts", ".tsx", ".mts", ".cts"), re.compile(r"(?<=[\w)\]$])!(?=[.\[(])")),
+]
+# A marker that silences a SAST tool the gate runs (gate.md step 3): each is reported like an aaf:allow marker.
+SAST_MARKERS = [
+    ("nosec", re.compile(r"(?i)(?:#|//|/\*)\s*#?\s*nosec(?![\w-])")),                     # bandit, gosec
+    ("nosemgrep", re.compile(r"(?i)(?:#|//|/\*|--|<!--)\s*nosemgrep(?![\w-])")),            # semgrep
+    ("nolint", re.compile(r"//\s*nolint(?:(?![:\w-])|:[\w\s,-]*?(?<![\w-])gosec(?![\w-]))")),  # golangci: bare or gosec
+    ("SuppressWarnings", re.compile(r"@SuppressWarnings\s*\([^)]*\"[^\"]*(?i:security)[^\"]*\"")),
+]
+# Where a `#` starts a comment, and where a `'` starts a string (elsewhere it is a char literal or a lifetime).
+HASH_LINE = (".py", ".pyi", ".rb", ".ex", ".exs", ".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".pl", ".r")
+SINGLE_QUOTE_STRING = (".py", ".pyi", ".rb", ".ex", ".exs", ".sh", ".bash", ".zsh", ".js", ".jsx", ".ts", ".tsx",
+                       ".mjs", ".cjs", ".mts", ".cts", ".dart", ".php", ".lua", ".yaml", ".yml", ".toml", ".pl")
 TEST_SKIP = [
     r"#\[ignore", r"\b(xit|fit|xdescribe)\(", r"\.(skip|only|todo)\(", r"mark\.(skip|skipif|xfail)",
     r"@(Ignore|Disabled)\b", r"\bt\.Skip(f|Now)?\(", r"\[Ignore\b", r"\bSkip\s*=", r"\bXCTSkip\b",
@@ -269,6 +284,62 @@ def is_comment(text):
     return not rest or bool(COMMENT.match(rest))
 
 
+def code_only(path, text):
+    """`text` with string literals and comments blanked out (same length): what is left is code.
+    Shared with oracle.py, whose mechanical mutants never touch a string or a comment."""
+    out, i, n = list(text), 0, len(text)
+    single, hash_line = path.endswith(SINGLE_QUOTE_STRING), path.endswith(HASH_LINE)
+    while i < n:
+        c = text[i]
+        if (text.startswith("//", i) and not hash_line) or (c == "#" and hash_line):
+            out[i:] = " " * (n - i)
+            break
+        if text.startswith("/*", i) and not hash_line:
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out[i:j] = " " * (j - i)
+            i = j
+            continue
+        if c == '"' or c == "`" or (c == "'" and single):
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out[i:j] = " " * (j - i)
+            i = j
+            continue
+        if c == "'":                                       # a char literal; a lone quote (a Rust lifetime) stays
+            literal = re.match(r"'(?:\\.[^'\n]{0,8}|[^\\'\n])'", text[i:i + 12])
+            if literal:
+                out[i:i + len(literal.group(0))] = " " * len(literal.group(0))
+                i += len(literal.group(0))
+                continue
+        i += 1
+    return "".join(out)
+
+
+def rust_test_lines(head, path, cache):
+    """HEAD line numbers inside the `#[cfg(test)]` modules of a Rust file (oracle.py's reading of them)."""
+    if path not in cache:
+        from oracle import rust_test_mods  # noqa: E402  (oracle.py imports this file: import it late)
+        done = subprocess.run(["git", "-C", REPO, "show", f"{head}:{path}"], capture_output=True)
+        data = done.stdout if done.returncode == 0 else b""
+        lines = set()
+        for a, b in rust_test_mods(data) or []:
+            lines.update(range(data[:a].count(b"\n") + 1, data[:b].count(b"\n") + 2))
+        cache[path] = lines
+    return cache[path]
+
+
+def unwrap_hit(path, text):
+    """True when the code part of the line forces a value out (ERR-UNWRAP)."""
+    rules = [rx for exts, rx in UNWRAP if path.endswith(exts)]
+    if not rules:
+        return False
+    code = code_only(path, text)
+    return any(rx.search(code) for rx in rules)
+
+
 def suppressed_rules(text):
     """Rules a marker on this line turns off: a known rule name, then a reason in the same comment."""
     rules = set()
@@ -285,33 +356,10 @@ def suppressed_rules(text):
     return rules
 
 
-def secret_name(key):
-    """False for a name that only labels or locates a secret, or only starts like a secret word."""
-    words = [w.lower() for w in re.split(r"[_.\-\s]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key)) if w]
-    if not words or words[-1] in NOT_SECRET_LAST:
-        return False
-    return re.search(SECRET_WORD, "_".join(w for w in words if w not in NOT_SECRET_WORDS), re.I) is not None
-
-
-def sec_002(path, text):
-    """True when the line gives a secret-like name a value that is not a placeholder."""
-    def value(v):
-        return not SEC_002_PLACEHOLDER.fullmatch(v)
-    if any(secret_name(m.group("key")) and value(m.group("dq") or m.group("sq")) for m in SEC_002.finditer(text)):
-        return True
-    name = path.rsplit("/", 1)[-1].lower()
-    if name.endswith(CONFIG_FILES) or name.startswith(".env"):
-        m = SEC_002_BARE.match(text)
-        if m and secret_name(m.group("key")):
-            v = m.group("val").rstrip(",")
-            return len(v) >= 4 and v.lower() not in BARE_NOT_VALUE and value(v)
-    return False
-
-
 def check(base, head, production=frozenset()):
     findings, suppressions = [], 0
     opener = {}  # path -> (line_no of the last line seen, text of the pending opener line)
-    base_files = {}
+    base_files, rust_tests = {}, {}
 
     for path, line_no, text in added_lines(base, head):
         used = set()  # rules a marker on this line really turned off
@@ -335,7 +383,8 @@ def check(base, head, production=frozenset()):
         allowed = suppressed_rules(text)
 
         markers = len(MARKER.findall(text))
-        suppressions += markers
+        sast = [] if doc else [name for name, rx in SAST_MARKERS for _ in rx.finditer(text)]
+        suppressions += markers + len(sast)
         if secret:
             report("SEC-001", "critical")
         if sec_002(path, text):
@@ -367,6 +416,9 @@ def check(base, head, production=frozenset()):
                 )
             if hit:
                 report("ERR-001", "critical", allowed)
+            if not test and unwrap_hit(path, text) and not (
+                    path.endswith(".rs") and line_no in rust_test_lines(head, path, rust_tests)):
+                report("ERR-UNWRAP", "critical", allowed)
             if not test and any(re.search(p, text) for p in LOGGING):
                 base_line = None
                 if not any(re.search(p, text) for p in LOGGING[2:]):
@@ -391,6 +443,9 @@ def check(base, head, production=frozenset()):
         for i in range(markers):
             findings.append({"rule": "ALLOW-001", "severity": "warn", "path": path, "line": line_no,
                              "suppresses": turned_off[i] if i < len(turned_off) else "none"})
+        for name in sast:
+            findings.append({"rule": "ALLOW-001", "severity": "warn", "path": path, "line": line_no,
+                             "suppresses": f"sast:{name}"})
     return findings, suppressions
 
 

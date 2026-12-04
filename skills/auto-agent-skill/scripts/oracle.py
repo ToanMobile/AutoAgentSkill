@@ -5,6 +5,8 @@ Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn
                  [--pass-env NAME]... [--allow-credential-env]
        oracle.py mutate --base SHA --spec ORACLE.json --ac AC-<n> --patch FILE [--head HEAD]
                  [--pass-env NAME]... [--allow-credential-env]
+       oracle.py mutate --auto --base SHA --spec ORACLE.json --out FILE [--head HEAD]
+                 [--pass-env NAME]... [--allow-credential-env]
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
@@ -106,7 +108,7 @@ not named by the title `adds negative numbers`.
 Result line and exit code:
   oracle: red_green=proven                         0
   oracle: skipped (no production changes)          0  (and the spec lists no test)
-  warning: oracle: compile_red; behavioral_red_unproven   0 (with --compile-red warn)
+  warning: oracle: compile_red; behavioral_red_unproven   0 (only with --compile-red warn; block is the default)
   BLOCKED: oracle: ...                             2  (vacuous test, no test changes,
                                                        tests listed but nothing put back to base,
                                                        test file not covered, changed test not in
@@ -133,7 +135,10 @@ production_paths is production whatever its name or extension), a file the
 task (--base..HEAD) did not add or modify, a new, deleted,
 renamed or binary file or a mode change; a hunk that removes no line, removes
 a line the task did not add or change, changes nothing, or whose old side is
-not HEAD's text at its stated line numbers. Then it copies
+not HEAD's text at its stated line numbers. The one hunk that may remove no
+line is a re-insert: its added lines are exactly the lines one deletion-only
+hunk of the task (--base..HEAD) removed, put back where they were removed
+(so a fix that only deletes lines can have a mutation too). Then it copies
 `worktree_copy_files`, runs `setup`, and runs each test whose `ac_ref` is --ac,
 in the clean environment above, until one is killed:
   mutation: AC-<n> killed by <name>        0  the test exited non-zero, a line
@@ -161,10 +166,59 @@ in the clean environment above, until one is killed:
                                               --rerun-tasks/--no-build-cache or
                                               Bazel without --nocache_test_results
 After every run its temporary worktrees are removed and `git worktree prune`
-is run, in both modes.
+is run, in every mode.
+
+mutate --auto: mechanical mutants, no patch and no --ac. The mutants come from
+the lines the task (--base..HEAD) added or changed in production files (the
+same files `--patch` may touch; comment lines, blank lines and a Rust file's
+`#[cfg(test)]` modules aside; code inside string literals and trailing
+comments is never mutated), one operator each:
+  `== -> !=`, `!= -> ==` (also `===`/`!==`), `< -> <=`, `<= -> <`, `> -> >=`,
+  `>= -> >` (a bare `<` or `>` only with a space on both sides), `&& -> ||`,
+  `|| -> &&` (and `and`/`or` in Python, Ruby and Elixir), `true -> false`,
+  `false -> true` (and `True`/`False`), `remove !` (a leading `!`),
+  `remove not` (Python, Ruby, Elixir), `int +1` and `int -1` (an integer
+  literal right beside a comparison operator).
+A deletion-only hunk of a production file (one whose removed lines are not all
+blank or comments) gets the mutant `reinsert`: its removed lines put back
+where they were; a deleted production file gets `reinsert` of the whole base
+file (line 0). At most 12 mutants: the slots are dealt over the files in turn;
+inside a file re-inserts come first, then the operators, spread evenly over
+the lines, one per line before a second one on the same line. Each mutant runs in its own temporary
+worktree of HEAD (worktree_copy_files, then `setup`), and for each AC with a
+red->green test (`ac_ref`) that AC's tests run in the clean environment until
+one is killed, by the same failure rule as `--patch`. First every one of
+those tests runs once on the unmutated HEAD in such a worktree: each must pass
+and be named there, otherwise no failure on a mutant could be told from a
+broken environment (exit 3). Per mutant:
+  killed        at least one AC killed it (`killed_by` lists them);
+  survived      every test of every AC passed;
+  inconclusive  no kill, and a run timed out or was killed, ran 0 tests,
+                failed without naming its test, did not build (never a kill
+                here), setup failed, or an AC's command lacks the build-cache
+                flag above (Gradle --rerun-tasks/--no-build-cache, Bazel
+                --nocache_test_results).
+Tests without `ac_ref` are not run. --out FILE gets one JSON object, written
+only when every mutant has a result:
+  {"base": "<sha>", "head": "<sha>",
+   "mutants": [{"file": "<path>", "line": <HEAD line; for reinsert the line
+                the lines go back after, 0 = top>, "op": "<operator>",
+                "killed_by": ["AC-1", …], "result": "killed|survived|inconclusive"}],
+   "per_ac": {"AC-1": <mutants it killed>, …}}   (every AC with a test, 0 included)
+Each mutant ends with exactly one line, at the start of the line:
+  mutant <i>/<n> <file>:<line> <op>: killed by AC-x[,AC-y…] | survived | inconclusive
+(details, a reason among them, are indented lines before it). Then a line
+`mutation: auto <AC> killed none — it needs mutate --patch` for each AC at 0,
+then `mutation: auto <k>/<n> killed; AC-1 <k1>, AC-2 <k2>`, and last
+`mutation: auto json sha256 <sha256 of the --out file's bytes>`. Exit 0 when --out is written (whatever the kills: the receipt
+reads per_ac); 2 refused (`refused: <why>`: usage, bad spec, no test with an
+ac_ref, an --out whose folder does not exist, git error, worktree_copy_files
+refused); 3 `mutation: auto inconclusive (<why>)`: a test not green on the
+unmutated HEAD, or interrupted by a signal (no file).
 """
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -178,7 +232,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import clean_env  # noqa: E402
-from static_check import header_path  # noqa: E402
+from static_check import code_only, header_path, is_comment  # noqa: E402
 import worktree_files  # noqa: E402
 
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
@@ -856,8 +910,9 @@ def parse_args(argv):
     parser.add_argument("base", help="the base sha the diff is taken from")
     parser.add_argument("--spec", required=True, help="path of ORACLE.json")
     parser.add_argument("--head", default="HEAD", help="the commit under gate (default HEAD)")
-    parser.add_argument("--compile-red", choices=("warn", "block"), default="warn",
-                        help="what a test that does not compile against the base means (default warn)")
+    parser.add_argument("--compile-red", choices=("warn", "block"), default="block",
+                        help="what a test that does not compile against the base means (default block; warn only "
+                             "when .aas/config says oracle_compile_red: warn)")
     parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                         help="also pass this variable to setup and cmd (repeatable)")
     parser.add_argument("--allow-credential-env", action="store_true",
@@ -1046,7 +1101,8 @@ PASS_WORD = re.compile(r"(?i)(?<![\w-])pass(?:ed|es)?(?![\w-])|(?<![\w-])(?<!not
 
 def parse_patch(text):
     """{path: [hunk]} of a unified diff. A hunk: {"start": old start line, "old": [...], "new": [...],
-    "removed": [old line numbers], "old_eof": bool, "new_eof": bool} (`*_eof`: that side ends without a newline).
+    "removed": [old line numbers], "old_eof": bool, "new_eof": bool, "old_count": n, "added": [added lines],
+    "added_at": [old lines before each added line]} (`*_eof`: that side ends without a newline).
     Raises Refused on anything but in-place edits of text files."""
     files, path, old_path, hunk, left_old, left_new, last = {}, None, None, None, 0, 0, None
     started = False
@@ -1063,6 +1119,9 @@ def parse_patch(text):
             if kind in " +":
                 if not left_new:
                     raise Refused(f"{path}: a hunk has more new lines than its heading counts")
+                if kind == "+":
+                    hunk["added_at"].append(len(hunk["old"]))   # old lines before this added line
+                    hunk["added"].append(body)
                 hunk["new"].append(body)
                 left_new -= 1
             last = kind
@@ -1098,7 +1157,7 @@ def parse_patch(text):
             left_old = 1 if found.group(2) is None else int(found.group(2))
             left_new = 1 if found.group(4) is None else int(found.group(4))
             hunk = {"start": int(found.group(1)), "old": [], "new": [], "removed": [], "old_eof": False,
-                    "new_eof": False}
+                    "new_eof": False, "old_count": left_old, "added_at": [], "added": []}
             files[path].append(hunk)
         elif not started or raw.startswith(("diff --git ", "index ")) or not raw.strip():
             continue                                          # preamble, file headings, blank lines
@@ -1138,8 +1197,35 @@ def task_files(root, base, head, production_paths):
     return allowed, other
 
 
-def apply_patch(tree, files, allowed, other):
-    """Check every hunk against the task's lines and HEAD's text, then write the mutated files into `tree`."""
+def deletions(root, base, head, paths):
+    """{path: {HEAD line the removed lines followed (0 = top): [removed lines]}} of the deletion-only hunks of
+    base..head in `paths`. A hunk whose removed lines are all blank or comments is left out."""
+    found = {}
+    for path in sorted(paths):
+        diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path, cwd=root)
+        current = None
+        for line in diff.split("\n"):
+            head_line = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if head_line:
+                current = None
+                if head_line.group(2) == "0":
+                    current = found.setdefault(path, {}).setdefault(int(head_line.group(1)), [])
+            elif current is not None and line.startswith("-") and not line.startswith("--- "):
+                current.append(line[1:])
+        for after, lines in list(found.get(path, {}).items()):
+            if all(not text.strip() or is_comment(text) for text in lines):
+                del found[path][after]
+        if path in found and not found[path]:
+            del found[path]
+    return found
+
+
+def apply_patch(tree, files, allowed, other, removed_blocks=None):
+    """Check every hunk against the task's lines and HEAD's text, then write the mutated files into `tree`.
+
+    A hunk that removes no line passes only as a re-insert: its added lines, all at one place, are exactly the
+    lines one deletion-only hunk of the task removed (`removed_blocks`, from deletions()), at that place."""
+    removed_blocks = removed_blocks or {}
     for path, hunks in files.items():
         if path not in allowed:
             raise Refused(f"{path}: {other.get(path, 'a file this task does not add or modify')} — "
@@ -1156,18 +1242,25 @@ def apply_patch(tree, files, allowed, other):
         end = 0
         for hunk in sorted(hunks, key=lambda h: h["start"]):
             start = hunk["start"]
+            at = hunk["at"] = start if hunk["old_count"] == 0 else start - 1   # index of the first old line
             where = f"{path}: the hunk at line {start}"
             if not hunk["removed"]:
-                raise Refused(f"{where} removes no line; a mutation replaces a line the task added or changed")
+                spots = set(hunk["added_at"])
+                after = at + (hunk["added_at"][0] if hunk["added_at"] else 0)
+                block = removed_blocks.get(path, {}).get(after)
+                if len(spots) != 1 or block is None or hunk["added"] != block or hunk["old_eof"] != hunk["new_eof"]:
+                    raise Refused(f"{where} removes no line; a mutation replaces a line the task added or changed, "
+                                  "or puts back exactly the lines a deletion-only hunk of the task removed, "
+                                  "where they were")
             stray = [n for n in hunk["removed"] if n not in allowed[path]]
             if stray:
                 raise Refused(f"{where} changes line {stray[0]}, which the task did not add or change")
             if hunk["old"] == hunk["new"] and hunk["old_eof"] == hunk["new_eof"]:
                 raise Refused(f"{where} changes nothing")
-            if start - 1 < end:
+            if at < end:
                 raise Refused(f"{where} overlaps the hunk before it")
-            stop = start - 1 + len(hunk["old"])
-            if lines[start - 1:stop] != hunk["old"]:
+            stop = at + len(hunk["old"])
+            if lines[at:stop] != hunk["old"]:
                 raise Refused(f"{where}: its old side is not HEAD's text at those line numbers")
             if (hunk["old_eof"] or hunk["new_eof"]) and stop != len(lines):
                 raise Refused(f"{where}: a `No newline` marker on a hunk that does not end the file")
@@ -1175,10 +1268,10 @@ def apply_patch(tree, files, allowed, other):
                 raise Refused(f"{where}: its old side is not HEAD's text at the end of the file")
             end = stop
         for hunk in sorted(hunks, key=lambda h: -h["start"]):
-            start = hunk["start"]
-            if start - 1 + len(hunk["old"]) == len(lines):
+            at = hunk["at"]
+            if at + len(hunk["old"]) == len(lines):
                 final_nl = not hunk["new_eof"]
-            lines[start - 1:start - 1 + len(hunk["old"])] = hunk["new"]
+            lines[at:at + len(hunk["old"])] = hunk["new"]
         text = "\n".join(lines) + ("\n" if final_nl and lines else "")
         with open(target, "wb") as handle:
             handle.write(text.encode("utf-8", "surrogateescape"))
@@ -1235,14 +1328,21 @@ def parse_mutate_args(argv):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True, help="the base sha the task's diff is taken from")
     parser.add_argument("--spec", required=True, help="path of ORACLE.json")
-    parser.add_argument("--ac", required=True, help="the AC whose tests must kill the mutant, e.g. AC-2")
-    parser.add_argument("--patch", required=True, help="the mutation, a unified diff against HEAD")
+    parser.add_argument("--ac", help="the AC whose tests must kill the mutant, e.g. AC-2 (with --patch)")
+    parser.add_argument("--patch", help="the mutation, a unified diff against HEAD (with --ac)")
+    parser.add_argument("--auto", action="store_true", help="make up to 12 mechanical mutants and run every AC")
+    parser.add_argument("--out", help="with --auto: where the JSON result is written ($EV/mutation-auto.json)")
     parser.add_argument("--head", default="HEAD", help="the commit under gate (default HEAD)")
     parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                         help="also pass this variable to setup and cmd (repeatable)")
     parser.add_argument("--allow-credential-env", action="store_true",
                         help="allow a --pass-env name that looks like a credential (only after a `decision:` line)")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.auto and (args.ac or args.patch or not args.out):
+        parser.error("--auto takes --out and neither --ac nor --patch")
+    if not args.auto and (not args.ac or not args.patch or args.out):
+        parser.error("give --ac and --patch, or --auto with --out")
+    return args
 
 
 def mutate(args, timeout, setup, tests, production_paths, root, work, env):
@@ -1260,7 +1360,7 @@ def mutate(args, timeout, setup, tests, production_paths, root, work, env):
     allowed, other = task_files(root, base, head, production_paths)
     tree = os.path.join(work, "mutant")
     git("worktree", "add", "--detach", tree, head, cwd=root)
-    apply_patch(tree, files, allowed, other)
+    apply_patch(tree, files, allowed, other, deletions(root, base, head, allowed))
     say(f"oracle: mutation of {ac} applied to {', '.join(sorted(files))}")
     if copy_local_files(main_root(root), tree):
         raise Refused("worktree_copy_files refused")
@@ -1309,6 +1409,283 @@ def mutate(args, timeout, setup, tests, production_paths, root, work, env):
     return 1
 
 
+# ---- mutate --auto: mechanical mutants over every AC -------------------------------------------
+
+AUTO_MAX = 12
+WORD_LOGIC = (".py", ".pyi", ".rb", ".ex", ".exs")       # files where `and`, `or`, `not` are operators
+CMP = r"(?:(?<![<>=!])(?:===|!==|==|!=|<=|>=)(?![=>])|(?<=\s)[<>](?=\s))"
+# (op label, pattern on the masked line, replacement of the match, files it applies to or None for every file)
+OPERATORS = [
+    ("== -> !=", re.compile(r"(?<![=!<>])===(?!=)"), "!==", None),
+    ("!= -> ==", re.compile(r"(?<![=!<>])!==(?!=)"), "===", None),
+    ("== -> !=", re.compile(r"(?<![=!<>])==(?!=)"), "!=", None),
+    ("!= -> ==", re.compile(r"(?<![=!<>])!=(?!=)"), "==", None),
+    ("< -> <=", re.compile(r"(?<=\s)<(?=\s)"), "<=", None),
+    ("<= -> <", re.compile(r"(?<![<=])<=(?![=>])"), "<", None),
+    ("> -> >=", re.compile(r"(?<=\s)>(?=\s)"), ">=", None),
+    (">= -> >", re.compile(r"(?<![>=-])>=(?![=])"), ">", None),
+    ("&& -> ||", re.compile(r"&&(?!=)"), "||", None),
+    ("|| -> &&", re.compile(r"\|\|(?!=)"), "&&", None),
+    ("and -> or", re.compile(r"(?<![\w.])and(?=\s)"), "or", WORD_LOGIC),
+    ("or -> and", re.compile(r"(?<![\w.])or(?=\s)"), "and", WORD_LOGIC),
+    ("true -> false", re.compile(r"(?<![\w.$])true(?![\w$])"), "false", None),
+    ("false -> true", re.compile(r"(?<![\w.$])false(?![\w$])"), "true", None),
+    ("true -> false", re.compile(r"(?<![\w.$])True(?![\w$])"), "False", None),
+    ("false -> true", re.compile(r"(?<![\w.$])False(?![\w$])"), "True", None),
+    ("remove !", re.compile(r"(?<![\w)\]}!?\"'`])!(?=[\w(!$@])"), "", None),
+    ("remove not", re.compile(r"(?<![\w.])not\s+(?=[\w(\[{\"'-])"), "", WORD_LOGIC),
+]
+INT_BESIDE_CMP = [re.compile(CMP + r"\s*(?P<num>-?\d+)(?![\w.])"), re.compile(r"(?<![\w.])(?P<num>-?\d+)\s*" + CMP)]
+
+
+def line_mutants(path, text):
+    """[(op, start, end, replacement)] for one production line, in column order, one per site and operator."""
+    bare = code_only(path, text)
+    if not bare.strip():
+        return []
+    found = []
+    for op, rx, repl, exts in OPERATORS:
+        if exts and not path.endswith(exts):
+            continue
+        for m in rx.finditer(bare):
+            found.append((m.start(), op, m.start(), m.end(), repl))
+    for rx in INT_BESIDE_CMP:
+        for m in rx.finditer(bare):
+            digits = m.group("num")
+            if digits.lstrip("-").startswith("0") and len(digits.lstrip("-")) > 1:
+                continue                                   # an octal-looking literal
+            value = int(digits)
+            for op, new in (("int +1", value + 1), ("int -1", value - 1)):
+                found.append((m.start("num"), op, m.start("num"), m.end("num"), str(new)))
+    seen, result = set(), []
+    for _, op, start, end, repl in sorted(found):
+        if (start, end, repl) not in seen:
+            seen.add((start, end, repl))
+            result.append((op, start, end, repl))
+    return result
+
+
+def spread(items, count):
+    """`count` items of `items`, evenly spaced, in their order."""
+    if count >= len(items):
+        return list(items)
+    return [items[(i * len(items)) // count] for i in range(count)]
+
+
+def auto_candidates(root, base, head, production_paths):
+    """Every mechanical mutant of the task, as {path: [mutant]}; a mutant is {"file","line","op",...}."""
+    allowed, _other = task_files(root, base, head, production_paths)
+    per_file = {}
+    for path, (after, removed) in blocks_of(deletions(root, base, head, allowed)):
+        per_file.setdefault(path, []).append({"file": path, "line": after, "op": "reinsert", "rank": -1,
+                                              "insert": removed})
+    raw = git("diff", "--name-status", "--no-renames", "-z", base, head, cwd=root).split("\0")
+    for i in range(0, len(raw) - 1, 2):
+        status, path = raw[i][0], raw[i + 1]
+        if status == "D" and (path in production_paths or not (is_test(path) or is_lock(path) or is_neutral(path))):
+            per_file.setdefault(path, []).append({"file": path, "line": 0, "op": "reinsert", "rank": -1,
+                                                  "restore": True})
+    for path in sorted(allowed):
+        text = file_at(root, head, path)
+        tests = rust_test_mods(text.encode("utf-8", "surrogateescape")) if path.endswith(".rs") else []
+        test_lines = set()
+        for a, b in tests or []:
+            first = text.encode("utf-8", "surrogateescape")[:a].count(b"\n") + 1
+            last = text.encode("utf-8", "surrogateescape")[:b].count(b"\n") + 1
+            test_lines.update(range(first, last + 1))
+        body = text.split("\n")
+        for number in sorted(allowed[path]):
+            if number in test_lines or number > len(body):
+                continue
+            line = body[number - 1].rstrip("\r")
+            if not line.strip() or is_comment(line):
+                continue
+            for rank, (op, start, end, repl) in enumerate(line_mutants(path, line)):
+                per_file.setdefault(path, []).append({"file": path, "line": number, "op": op, "rank": rank,
+                                                      "span": (start, end), "repl": repl})
+    return per_file
+
+
+def blocks_of(found):
+    """[(path, (after, lines))] of deletions()' map, in order."""
+    return [(path, (after, found[path][after])) for path in sorted(found) for after in sorted(found[path])]
+
+
+def pick_mutants(per_file, limit=AUTO_MAX):
+    """At most `limit` mutants: slots dealt over the files in turn; inside a file re-inserts first, then spread
+    evenly over the lines, one operator per line before a second one."""
+    quota, left = {path: 0 for path in per_file}, limit
+    while left > 0:
+        given = False
+        for path in sorted(per_file):
+            if left > 0 and quota[path] < len(per_file[path]):
+                quota[path], left, given = quota[path] + 1, left - 1, True
+        if not given:
+            break
+    chosen = []
+    for path in sorted(per_file):
+        ranks = sorted({m["rank"] for m in per_file[path]})
+        take, picked = quota[path], []
+        for rank in ranks:
+            same = [m for m in per_file[path] if m["rank"] == rank]
+            picked += spread(same, take - len(picked))
+            if len(picked) >= take:
+                break
+        chosen += sorted(picked, key=lambda m: (m["line"], m["rank"]))
+    return chosen
+
+
+def write_mutant(tree, base, mutant):
+    """Apply one mutant inside `tree` (a worktree of HEAD). Return False when it changes nothing."""
+    path = mutant["file"]
+    target = os.path.join(tree, path)
+    if mutant.get("restore"):
+        git("checkout", base, "--", path, cwd=tree)
+    else:
+        if os.path.islink(target) or not os.path.isfile(target):
+            return False
+        with open(target, "rb") as handle:
+            lines = [piece for piece in re.split(r"(?<=\n)", handle.read().decode("utf-8", "surrogateescape"))
+                     if piece]
+        if "insert" in mutant:
+            at = mutant["line"]
+            if at and at <= len(lines) and not lines[at - 1].endswith("\n"):
+                lines[at - 1] += "\n"
+            lines[at:at] = [text + "\n" for text in mutant["insert"]]
+        else:
+            line = lines[mutant["line"] - 1]
+            start, end = mutant["span"]
+            lines[mutant["line"] - 1] = line[:start] + mutant["repl"] + line[end:]
+        with open(target, "wb") as handle:
+            handle.write("".join(lines).encode("utf-8", "surrogateescape"))
+    return bool(git("status", "--porcelain", "--", path, cwd=tree).strip())
+
+
+def run_ac(ac, ac_tests, tree, timeout, env, label):
+    """Run one AC's tests on a mutant until one kills it. Return ("killed", name) | ("survived", None) |
+    ("inconclusive", why)."""
+    unclear = []
+    for test in ac_tests:
+        name = test["name"]
+        code, out = run(test["cmd"], tree, timeout, f"{label} {ac} {name}", env)
+        if code is None or killed(code):
+            unclear.append(f"{name}: {'timeout' if code is None else f'killed, exit {code}'}")
+        elif code != 0 and matches(COMPILE_RED, out):
+            unclear.append(f"{name}: the mutant does not build")
+        elif code != 0 and failure_line(name, out):
+            return "killed", name
+        elif ran_no_tests(out):
+            unclear.append(f"0 tests ran for {name}")
+        elif code != 0:
+            unclear.append(f"{name} exited {code} but no failure line names it")
+    cached = sorted({flag for flag in (cache_flag(t["cmd"]) for t in ac_tests) if flag})
+    if cached:
+        unclear.append(f"build cache may replay the unmutated result; give the test command {' / '.join(cached)}")
+    return ("inconclusive", "; ".join(unclear)) if unclear else ("survived", None)
+
+
+def auto_baseline(by_ac, acs, tree, root, head, main_checkout, setup, timeout, env):
+    """Run every AC's tests once on the unmutated HEAD, in a worktree made as the mutants' are. Return why one is
+    not green there (then no failure on a mutant could be told from a broken environment), or None."""
+    git("worktree", "add", "--detach", tree, head, cwd=root)
+    try:
+        if copy_local_files(main_checkout, tree):
+            raise Refused("worktree_copy_files refused")
+        if setup:
+            code, out = run(setup, tree, timeout, "setup on the unmutated HEAD", env)
+            if code != 0:
+                print(tail(out))
+                return f"setup failed on the unmutated HEAD: {'timeout' if code is None else f'exit {code}'}"
+        for ac in acs:
+            for test in by_ac[ac]:
+                code, out = run(test["cmd"], tree, timeout, f"unmutated HEAD {ac} {test['name']}", env)
+                if code != 0 or ran_no_tests(out) or not named(test["name"], out):
+                    print(tail(out))
+                    return (f"{ac} {test['name']} is not green on the unmutated HEAD: "
+                            + ("timeout" if code is None else f"exit {code}" if code else "0 tests ran or not named"))
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=root, capture_output=True)
+        shutil.rmtree(tree, ignore_errors=True)
+    return None
+
+
+def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
+    by_ac = {}
+    for test in tests:
+        if test.get("ac_ref"):
+            by_ac.setdefault(test["ac_ref"], []).append(test)
+    if not by_ac:
+        raise Refused("ORACLE.json has no red->green test with an ac_ref")
+    base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
+    head = git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=root).strip()
+    acs = sorted(by_ac, key=lambda ac: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", ac)])
+    candidates = auto_candidates(root, base, head, production_paths)
+    chosen = pick_mutants(candidates)
+    say(f"oracle: auto mutants: {len(chosen)} of {sum(len(v) for v in candidates.values())} candidate(s), "
+        f"ACs {', '.join(acs)}")
+    main_checkout, results = main_root(root), []
+    if chosen:
+        why = auto_baseline(by_ac, acs, os.path.join(work, "head"), root, head, main_checkout, setup, timeout, env)
+        if why:
+            print(f"mutation: auto inconclusive ({why})")
+            return 3
+    for i, mutant in enumerate(chosen, 1):
+        label = f"mutant {i}/{len(chosen)} {mutant['file']}:{mutant['line']} {mutant['op']}"
+        entry = {"file": mutant["file"], "line": mutant["line"], "op": mutant["op"], "killed_by": [],
+                 "result": "inconclusive"}
+        results.append(entry)
+        tree = os.path.join(work, f"m{i}")
+        git("worktree", "add", "--detach", tree, head, cwd=root)
+        try:
+            auto_one(entry, mutant, tree, base, by_ac, acs, main_checkout, setup, timeout, env, label)
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=root, capture_output=True)
+            shutil.rmtree(tree, ignore_errors=True)
+        # The one result line of this mutant (gate_receipt.py counts the kills from these lines).
+        say(f"{label}: " + (f"killed by {','.join(entry['killed_by'])}" if entry["result"] == "killed"
+                            else entry["result"]))
+    per_ac = {ac: sum(1 for r in results if ac in r["killed_by"]) for ac in acs}
+    data = {"base": base, "head": head, "mutants": results, "per_ac": per_ac}
+    body = (json.dumps(data, indent=1) + "\n").encode("utf-8")
+    partial = args.out + ".partial"
+    with open(partial, "wb") as handle:
+        handle.write(body)
+    os.replace(partial, args.out)
+    for ac in acs:
+        if not per_ac[ac]:
+            say(f"mutation: auto {ac} killed none — it needs mutate --patch")
+    killed_count = sum(1 for r in results if r["result"] == "killed")
+    say(f"mutation: auto {killed_count}/{len(results)} killed; "
+        + ", ".join(f"{ac} {per_ac[ac]}" for ac in acs))
+    say(f"mutation: auto json sha256 {hashlib.sha256(body).hexdigest()}")
+    return 0
+
+
+def auto_one(entry, mutant, tree, base, by_ac, acs, main_checkout, setup, timeout, env, label):
+    """Apply one mutant in `tree` and run every AC on it; fill entry's killed_by and result. Details are printed
+    as indented lines; the caller prints the mutant's one result line."""
+    if not write_mutant(tree, base, mutant):
+        say(f"  {label}: the mutant changes nothing")
+        return
+    if copy_local_files(main_checkout, tree):
+        raise Refused("worktree_copy_files refused")
+    if setup:
+        code, out = run(setup, tree, timeout, f"{label}: setup", env)
+        if code != 0:
+            print(f"  {label}: setup failed: {'timeout' if code is None else f'exit {code}'}\n{tail(out)}")
+            return
+    unclear = []
+    for ac in acs:
+        verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label)
+        if verdict == "killed":
+            entry["killed_by"].append(ac)
+            say(f"  {label}: {ac} killed it ({detail})")
+        elif verdict == "inconclusive":
+            unclear.append(f"{ac}: {detail}")
+            say(f"  {label}: {ac} inconclusive ({detail})")
+    entry["result"] = "killed" if entry["killed_by"] else ("inconclusive" if unclear else "survived")
+
+
 def main_mutate(argv):
     try:
         args = parse_mutate_args(argv)
@@ -1318,8 +1695,11 @@ def main_mutate(argv):
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
-    if not AC_ID.fullmatch(args.ac):
+    if not args.auto and not AC_ID.fullmatch(args.ac):
         print(f"refused: --ac {args.ac!r} is not an AC id such as AC-3")
+        return 2
+    if args.auto and not os.path.isdir(os.path.dirname(os.path.abspath(args.out))):
+        print(f"refused: --out {args.out}: its folder does not exist")
         return 2
     try:
         timeout, setup, tests, _guards, production_paths = load_spec(args.spec)
@@ -1340,6 +1720,8 @@ def main_mutate(argv):
         work = tempfile.mkdtemp(prefix="aas-oracle.")
         with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
+        if args.auto:
+            return mutate_auto(args, timeout, setup, tests, production_paths, root, work, env)
         return mutate(args, timeout, setup, tests, production_paths, root, work, env)
     except (Refused, SpecError) as err:
         print(f"refused: {err}")
@@ -1349,14 +1731,16 @@ def main_mutate(argv):
         print(f"refused: git failed: {' '.join(str(a) for a in err.cmd[:4])}…: {detail}")
         return 2
     except Interrupted as stop:
-        print(f"mutation: {args.ac} inconclusive (interrupted by signal {stop.signum})")
+        print(f"mutation: {'auto' if args.auto else args.ac} inconclusive (interrupted by signal {stop.signum})")
         return 3
     finally:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, signal.SIG_IGN)
         if work:
-            subprocess.run(["git", "worktree", "remove", "--force", os.path.join(work, "mutant")], cwd=root,
-                           capture_output=True)
+            for name in sorted(os.listdir(work)):
+                if os.path.isdir(os.path.join(work, name)):
+                    subprocess.run(["git", "worktree", "remove", "--force", os.path.join(work, name)], cwd=root,
+                                   capture_output=True)
             shutil.rmtree(work, ignore_errors=True)
             subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True)
 

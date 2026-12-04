@@ -34,7 +34,10 @@ definition, without regard to letter case. Locked for every status, add
 included: sensitive paths, control files, secret-scanner files, runner
 configuration, manifests (version catalogs `*.versions.toml` included), agent
 configuration, a file that carries an `aaf:allow(` marker on the base or on
-the head, a gate file, a symlink or a submodule. An existing test or test-data
+the head, a gate file, a symlink or a submodule; and, soft tier, a SAST
+configuration or ignore file (`.semgrep.y*ml`, `.semgrep/**`, `.semgrepignore`,
+`.bandit`, `bandit.y*ml`, `.bandit.y*ml`, `.gosec*`, `config/brakeman.ignore`,
+`config/brakeman.yml`). An existing test or test-data
 file is locked when it is modified, deleted or renamed; adding a new one is
 free. The reason of such a line says what the change does to existing lines:
 `existing test, additions only` (soft; only when every added block starts at
@@ -73,13 +76,16 @@ import sys
 TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro"}
 # The Maestro workspace configuration: runner configuration (RUNNER), not a flow, so not a test.
 MAESTRO_CONFIG = "config.y*ml"
-TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "snapshots"}
+TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "goldens", "snapshots", "__snapshots__"}
 
 SENSITIVE = [
     ".env*", "*.pem", "*.p12", "*.jks", "*.keystore", "id_rsa*", "credentials*.json", "secrets/**",
     "*.mobileprovision", "*.provisionprofile", "google-services.json", "GoogleService-Info.plist",
 ]
 SCANNER = [".gitleaks.toml", ".gitleaksignore", ".trufflehog.yml", ".trufflehog.yaml", ".secrets.baseline"]
+# SAST configuration and ignore files: soft tier (the gate runs SAST with the base's configuration anyway).
+SAST = [".semgrep.y*ml", ".semgrep/**", ".semgrepignore", ".bandit", "bandit.y*ml", ".bandit.y*ml", ".gosec*",
+        "config/brakeman.ignore", "config/brakeman.yml"]
 # Agent hook and settings files: what an agent CLI runs on its own. Never editable, even when the request names one.
 AGENT_HOOKS = [
     ".claude/settings*.json", ".claude/hooks/**", ".agents/hooks.json", ".agent/hooks.json",
@@ -322,6 +328,9 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked,
             return "hard", "manifest, runner or agent configuration"
     if any(path in marked for path in paths):
         return "hard", "carries an allow marker"
+    for path in paths:
+        if matches(path, SAST):
+            return "soft", "SAST configuration"
     if status == "A":
         return None  # a new test file is free
     if is_test(old_path, production):

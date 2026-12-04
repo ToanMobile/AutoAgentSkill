@@ -52,6 +52,13 @@ Evidence is `[ran]` only when it comes from a command run through `run_logged.py
 
 For `PERF`, `RELY` and `PRIV` the run is judged against the spec's `AC-NFR-<AREA>` target (`SKILL.md`, station 0). Each run is written with the run command of `gate.md` step 10, which says how the receipt reads it.
 
+**Defaults.** When `PERF`, `RELY`, `UI` or `DATA` is active and the spec says `nfr: none stated — production.md defaults`, these targets hold, and a run that misses one is a finding of that area:
+
+- `PERF`: p50, p95 and p99 at most 10% slower than the base on the measured path (PERF below);
+- `RELY`: every outbound call ends within its timeouts, and a failing dependency gives the degraded behaviour the plan states (RELY below);
+- `DATA`: no statement takes a lock that blocks reads or writes of a large table, and a migration or backfill keeps replica lag within the limit the repo states (DATA below);
+- `UI`: the measurable standards of `ui.md` §3.
+
 The gate enforces this at step 10 (`gate.md`), and prose in the report never stands in for a missing file:
 
 - **The run is possible on this machine and was not done** → the gate is `BLOCKED`, reason `prod: evidence missing for <AREA>`. Do the run.
@@ -78,6 +85,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - **Released clients live for a very long time.** The server must keep serving the old app versions still in use. Never rely on "everyone will update".
 - **Asynchronous payloads are contracts too.** Events, webhooks, queue messages and job payloads follow the same add-only rule, in both directions: consumers still running the old code must accept the new payload, and the new code must accept every payload produced before the deploy (in-flight jobs, retries, delayed and dead-letter replays). Add fields as optional, never repurpose a field, and carry a payload version when the shape changes.
 - Lists returned are **paginated and capped**. Incoming payloads have a size limit. Write endpoints take an idempotency key. A new public endpoint has a rate limit.
+- **Consumers outside the repo.** When `API` or `DATA` is active and the diff changes a published contract (a proto, OpenAPI or GraphQL file, a public package, an event schema), the plan lists who consumes it in `external_consumers` (`plan.md` §2). Each consumer gets `needs_human: confirm consumer <x> of <contract>`, a merge blocker until a human closes it (`done_check.py`).
 - Evidence: a contract test showing that old-style requests and responses still work; for an asynchronous payload, a test that feeds a payload in the old shape to the new consumer.
 
 ### PERF — performance on the hot path
@@ -98,7 +106,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - **Shut down gracefully.** A server, worker or consumer the diff adds or changes handles `SIGTERM`: it stops taking new requests or messages, finishes or hands back the in-flight ones within the platform's grace period, and only then exits. A job cut off midway is left retryable (not acknowledged, lease released), never half-applied. A rolling deploy sends `SIGTERM` to every instance, so this path runs on every release.
 - Close streams, files, handles and connections on **every** path, including error paths. Cancel timers, listeners and tokens when the lifecycle ends.
 - Concurrency: state who holds which lock, the lock order, and what happens when two requests change the same record at once.
-- Never swallow errors; no `unwrap()`/`expect()`/`!!` on a production path.
+- Never swallow errors; no `unwrap()`/`expect()`/`!!` on a production path (`static_check.py` `ERR-UNWRAP`, `gate.md` step 3).
 - Evidence: at least one fault-injection test (the dependency returns an error or times out) showing the degradation behaves as described.
 
 ### OBS — observable when it runs for real
@@ -198,18 +206,22 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 
 - `DATA` with a migration that runs on real data;
 - `MONEY`;
-- `SEC` that changes authentication or authorisation;
+- `SEC`, whenever it is active (strict: no script tells an authentication change from other security code for certain);
 - `PRIV` with a new category of personal data (this one also carries the `needs_human: legal review …` line of §2, so its report is `NOT DONE` until a human closes that line);
 - `API` with a breaking change;
 - `INFRA`;
 - `ROLLOUT` without a default-off flag;
 - `PERF` measured only indicatively (`PERF: indicative` on the receipt, §2);
-- any change on a base that deploys continuously;
+- any change on a base that deploys continuously, or one where that is not confirmed;
 - an irreversible big decision (a `decision:` line with `class: big` and `reversible: no`).
 
-**Does the base deploy continuously?** Read the base's pipeline definitions (`git show origin/<base>:<file>` for `.github/workflows/*`, `.gitlab-ci.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `azure-pipelines.yml` and the like). A job that runs on push or merge to `<base>` and deploys, releases or publishes to an environment users reach means yes. Record the answer and the file that shows it in the `spec:` line. When the files do not let you decide, the answer is yes.
+**Detected from the diff, not declared.** The conditional lines above are not taken from the plan's word. `gate_receipt.py` prints `merge risk: SEC <..>; DATA <..>; API <..>; ROLLOUT <..>`, each area `found <evidence path:line>`, `none` or `cannot tell` (the patterns: `gate.md` step 2, "Merge risk"). `found` or `cannot tell` for any area is a merge blocker, `merge risk <AREA>: <evidence>` (`done_check.py`); so is an area the plan marks `"promoted": true`, and `SEC` whenever it is active.
+
+**Does the base deploy continuously?** Read the base's pipeline definitions (`git show origin/<base>:<file>` for `.github/workflows/*`, `.gitlab-ci.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `azure-pipelines.yml` and the like). A job that runs on push or merge to `<base>` and deploys, releases or publishes to an environment users reach means yes. Record it on the `spec:` line as `continuous_deploy=yes (<file>)` or `continuous_deploy=no (<workflow file>|none)`. When the files do not let you decide, the answer is yes. `done_check.py --repo` checks a `no`: the cited file exists on the base, and no workflow on the base pairs an on-push-to-base trigger with a deploy, publish or release step; otherwise the merge blocker `continuous_deploy unconfirmed`.
 
 `SEC`, `PRIV`, `MONEY` and `INFRA` are also promoted to tier L whenever active, and `DATA`, `API` and `ROLLOUT` when the plan marks the case above as promoted (`plan.md` §3); a base that deploys continuously and an irreversible big decision do not change the tier.
+
+Tier L asks for no human sign-off of the design before code: that would end full autonomy, and the PR and this list are where a human decides.
 
 **Auto-merge needs independent CI.** Apart from the list, `land: merge` merges only on a full-mode `CLEAR` receipt of the tree being merged and when at least one CI check that runs the test suite finished green on the PR head, shown by a `CI: <job> runs <command> (<workflow file on base>:<line>)` line (`SKILL.md`, station 6). A gate you ran on your own machine is your own word; reviewers do not run tests. With no checks, checks that cannot be read, or no check that can be shown to run the tests (`CI: none`), the task stops at the PR and the third line of the report reads `Ready to merge — no independent CI: a human clicks merge`. This too is a normal ending, not `NOT DONE`.
 
@@ -220,7 +232,9 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 - a review whose `PASS` rests on a Grok call retried at low effort after a timeout (`reviewers.md`);
 - evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication, with a stand-in seated or with one independent reviewer, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
 - a `UI` change whose required images no independent reviewer could view (`ui.md` §6): `NOT DONE` with `needs_human: view the proof images <files> — no independent reviewer could open them`;
-- a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`.
+- a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`;
+- a published contract whose `external_consumers` are not confirmed (API above): `needs_human: confirm consumer <x> of <contract>`;
+- no `APPROVE_MERGE` from an independent agent on the head being merged, or a `BLOCK` the rework loop could not fix (`handover.md`, closing step 5): `Ready to merge — BLOCK: <problem>: a human decides`, or `no independent merge verdict: a human clicks merge`.
 
 ## 5. Work that lies outside a task
 
