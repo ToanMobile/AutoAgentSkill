@@ -24,9 +24,11 @@ A Heroku or web app.json alone is none of them.
 
 Critical: AND-001 android:debuggable="true" outside src/debug/; AND-002 a
 component with an <intent-filter> and no android:exported; AND-003 a targetSdk
-below the floor; IOS-001 a usage-description string that is empty or a
-placeholder (in an Info.plist, a .strings file, Expo's app.json, or an
-INFOPLIST_KEY_NS…UsageDescription build setting in a .pbxproj or .xcconfig);
+below the floor (in a Gradle file, gradle.properties, a version catalog, Expo's
+app.json or app.config.{js,ts,mjs,cjs,json}); IOS-001 a usage-description string
+that is empty or a placeholder (in an Info.plist, a .strings file, Expo's
+app.json or app.config.*, or an INFOPLIST_KEY_NS…UsageDescription build setting
+in a .pbxproj or .xcconfig);
 IOS-002 a required-reason API in iOS code with no tracked
 PrivacyInfo.xcprivacy. Warn: AND-101 cleartext traffic with no
 networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
@@ -45,9 +47,14 @@ finding that is the same code and text as a tracked manifest's finding is
 printed with ` [same as a tracked line]` and, when it is a warn or unresolved
 one, not counted again; a critical one is always counted.
 --scoped-base: a critical finding on a tracked line that `git diff <sha> HEAD`
-does not add is lowered to warn and marked [pre-existing]. A --merged-manifest
-finding is never lowered, unless it is the same code and text as a tracked
-finding lowered in the same run.
+does not add is marked [pre-existing] and stays critical: it is counted, exits
+2 and blocks the gate exactly as in full mode (store.md §2 says what to do).
+The summary's `(<p> pre-existing)` counts those findings, which are among the
+<c> critical ones. A --merged-manifest critical finding that is the same code
+and text as a tracked line's pre-existing one is marked [pre-existing: same as
+a tracked line]. The diff is read with core.quotePath=false through
+static_check.py's header-aware parser, so a path with spaces or non-ASCII
+letters, or a `+++` line inside a hunk, is read right.
 --set-aside: an IOS-002 candidate that is not the API of the table (your own
 `creationDate` property), as a human confirmed it: N<k> is the k-th
 `needs_human:` line of --journal, `set aside IOS-002 at <path>:<line> — <why>`,
@@ -65,6 +72,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import static_check  # noqa: E402  (its header-aware diff parser)
 
 DEFAULT_FLOOR = 36
 FLOOR_READ = "2026-12-03"
@@ -184,15 +194,16 @@ def floor_of(repo):
 
 
 def added_lines(repo, base):
-    out = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", base, "HEAD")
-    added, path = {}, None
-    for l in out.splitlines():
-        if l.startswith("+++ "):
-            path = l[6:] if l.startswith("+++ b/") else None
-        m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", l)
-        if m and path:
-            start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-            added.setdefault(path, set()).update(range(start, start + n))
+    """{path: the line numbers `git diff <base> HEAD` adds}, read by static_check.added_lines (core.quotePath=false,
+    file headers told apart from hunk lines)."""
+    git(repo, "rev-parse", "--verify", "--quiet", base + "^{commit}")
+    static_check.REPO = repo
+    added = {}
+    try:
+        for path, ln, _ in static_check.added_lines(base, "HEAD"):
+            added.setdefault(path, set()).add(ln)
+    except subprocess.CalledProcessError as e:
+        raise Bad("git diff %s HEAD: %s" % (base, (e.stderr or b"").decode("utf-8", "replace").strip()))
     return added
 
 
@@ -294,7 +305,8 @@ def run(a):
     if a.merged_manifest:
         return merged_only(a, found, scoped, add)
     for p in files:
-        if re.search(r"\.gradle(\.kts)?$|libs\.versions\.toml$|(^|/)app(\.config)?\.json$", p):
+        if re.search(r"\.gradle(\.kts)?$|(^|/)gradle\.properties$|libs\.versions\.toml$|(^|/)app\.json$"
+                     r"|(^|/)app\.config\.(js|ts|mjs|cjs|json)$", p):
             text = read(p)
             for m in TARGET.finditer(text):
                 v = m.group(1).strip("\"'")
@@ -329,6 +341,13 @@ def run(a):
             text = read(p)
             for m in re.finditer(r'"?(NS\w+UsageDescription)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"', text):
                 purpose(p, line_of(text, m.start()), m.group(1), m.group(2), add)
+        elif re.fullmatch(r"app\.config\.(js|ts|mjs|cjs)", base(p)):
+            # Expo's dynamic config: a quoted literal is judged; anything else (a variable, a call) is unresolved
+            text = read(p)
+            for m in re.finditer(r"""["']?(NS\w+UsageDescription)["']?\s*:\s*(?:(["'`])((?:(?!\2)[^\\]|\\.)*)\2|([^,}\n]*))""",
+                                 text):
+                value = m.group(3) if m.group(2) else "${%s}" % m.group(4).strip()
+                purpose(p, line_of(text, m.start()), m.group(1), value, add)
     if ios_project:
         manifests = [p for p in files if base(p) == "PrivacyInfo.xcprivacy"]
         declared = "".join(read(p) for p in manifests)
@@ -349,18 +368,10 @@ def run(a):
     if aside:
         raise Bad("--set-aside names no IOS-002 candidate: " + ", ".join("%s:%d" % k for k in aside))
     pre = 0
-    merged = set(a.merged_manifest)
-    lowered = set()
     for f in found:
-        if f[1] == "critical" and scoped is not None and f[2] not in merged and f[3] not in scoped.get(f[2], ()):
-            f[1], f[5] = "warn", " [pre-existing]"
-            lowered.add((f[0], f[4]))
-            pre += 1
-    for f in found:
-        # a merged-manifest finding is never lowered on its own (the build output has no diff lines); only the
-        # very finding of a tracked manifest line that was lowered above is the same pre-existing one
-        if f[1] == "critical" and f[2] in merged and (f[0], f[4]) in lowered:
-            f[1], f[5] = "warn", " [pre-existing: same as a tracked line]"
+        # a critical finding the diff does not add is labelled, never lowered: it blocks in both modes
+        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
+            f[5] = " [pre-existing]"
             pre += 1
     for f in found:
         print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
@@ -374,12 +385,12 @@ def run(a):
 
 def merged_only(a, tracked_found, scoped, add):
     """The --merged-manifest run: the merged manifests' findings only. The tracked manifests' findings (read
-    above, never printed or counted here) decide only what is the same finding: lowered with a lowered tracked
-    one, or not counted again."""
-    lowered, seen = set(), {}
+    above, never printed or counted here) decide only what is the same finding: labelled pre-existing with a
+    pre-existing tracked one (still critical), or, a warn or unresolved one, not counted again."""
+    pre_keys, seen = set(), {}      # the tracked critical findings the diff does not add
     for f in tracked_found:
         if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
-            lowered.add((f[0], f[4]))
+            pre_keys.add((f[0], f[4]))
         seen.setdefault((f[0], f[4]), f)
     del tracked_found[:]
     for p in a.merged_manifest:
@@ -388,8 +399,8 @@ def merged_only(a, tracked_found, scoped, add):
     found, pre, dup = tracked_found, 0, 0
     for f in found:
         key = (f[0], f[4])
-        if f[1] == "critical" and key in lowered:
-            f[1], f[5] = "warn", " [pre-existing: same as a tracked line]"
+        if f[1] == "critical" and key in pre_keys:
+            f[5] = " [pre-existing: same as a tracked line]"
             pre += 1
         elif f[1] != "critical" and key in seen:
             f[5] = " [same as a tracked line %s:%d]" % (seen[key][2], seen[key][3])

@@ -61,7 +61,9 @@ way to run such a command without losing its exit code.
 
   run_logged.py pending <register file>
       List every registered run that has no exit code yet, one per line:
-      `<dir> pid <pid> alive|dead started <iso time>`.
+      `<dir> pid <pid> alive|dead started <iso time>`. A dead run whose
+      directory and whose call directory `<tmp>/aas-<slug>.<x>/` are both gone
+      (station 8 removed that tmp: path) is not listed.
       Exit: 0 nothing is pending (or the file does not exist);
             75 at least one run is pending: `wait` on each (a dead one ends
                with 127 at once).
@@ -741,6 +743,17 @@ def cmd_wait(argv):
         time.sleep(1)
 
 
+CALL_DIR = re.compile(r"^(.*/aas-[a-z0-9][a-z0-9-]{0,39}\.[^/]+)/")
+
+
+def removed_call_dir(work, pid):
+    """True for a run that cannot be pending any more: its process is gone, its directory is gone, and so is the
+    call directory `$W` (`<tmp>/aas-<slug>.<x>/`) it lay under (station 8 removed the tmp: path). A run whose
+    process lives, or whose directory is merely missing elsewhere ($G), is still listed."""
+    found = CALL_DIR.match(os.path.abspath(work))
+    return bool(found) and not alive(pid) and not os.path.exists(work) and not os.path.exists(found.group(1))
+
+
 def cmd_pending(argv):
     values, _ = parse(argv, set(), 1)
     try:
@@ -762,6 +775,8 @@ def cmd_pending(argv):
         recorded = read_code(os.path.join(work, "pid"))
         if recorded is not None and recorded != pid:
             continue                              # the pid file names another process: this line is not that directory's run
+        if removed_call_dir(work, pid):
+            continue                              # its $W was removed at station 8: nothing is left to wait on
         pending += 1
         print(f"{work} pid {pid} {'alive' if alive(pid) else 'dead'} started {stamp}")
     return 75 if pending else 0

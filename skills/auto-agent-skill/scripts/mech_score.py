@@ -27,8 +27,11 @@ have cost. A marker that suppresses nothing, has no reason, turns off a
 Critical rule (LAZY-001, ERR-001, ERR-UNWRAP), or silences a SAST tool
 (`suppresses=sast:<marker>`: nosec, nosemgrep, nolint, a security
 @SuppressWarnings) is charged the extra point. `info` lines
-(LOG-001 on an output call the base file already makes) cost nothing. In
-scoped mode, store Warns the receipt marks `pre-existing` are not counted.
+(LOG-001 on an output call the base file already makes) cost nothing. A
+store summary's `(<p> pre-existing)` counts Critical findings outside the
+diff (store_check.py keeps them Critical in both modes): they are among its
+criticals, never subtracted from the Warns; a count above the criticals is an
+error.
 Every summary on the `store:` line counts: the tracked files' and each
 `merged manifest:` one.
 
@@ -153,6 +156,9 @@ def main(argv):
                 continue
             if int(match.group(1)):
                 errors.append("receipt: the store line has a critical finding; the gate cannot be CLEAR")
+            if int(match.group(3) or 0) > int(match.group(1)):
+                errors.append(f"receipt: the store line counts more pre-existing findings than critical ones ({part!r}); "
+                              "pre-existing findings are criticals")
             store["warn"] += int(match.group(2))
             store["pre_existing"] += int(match.group(3) or 0)
             store["unresolved"] += int(match.group(4))
@@ -171,8 +177,7 @@ def main(argv):
     if state == "CLEAR" and any(line.startswith("secret scanner:") and "not run" in line for line in lines):
         errors.append("receipt: a secret scanner did not run but the receipt says CLEAR")
 
-    scoped = bool(gate) and gate.group(2) == "scoped"
-    store_warn = max(0, store["warn"] - (store["pre_existing"] if scoped else 0))
+    store_warn = store["warn"]                 # pre-existing findings are criticals (store_check.py), never Warns
     warns = counts["warn"] + store_warn
     deductions = {
         "warn": min(10, 2 * warns),

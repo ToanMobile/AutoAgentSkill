@@ -19,7 +19,10 @@ Line format (one memory per line):
       replaced (conf is not added up). Refused (exit 2): kind `convention`
       (only the user writes those), text over 512 bytes or with a line break,
       text that holds a credential (the list of _secrets.py, the same as the
-      gate's SEC-001 and build_prompt.py's).
+      gate's SEC-001 and build_prompt.py's), or a secret-like name given a
+      value (the gate's SEC-002 rule, `_secrets.sec_002`, in its quoted form
+      and in its unquoted form anywhere in the text: `password=hunter22`,
+      `api_key: abcd1234`).
       With --pending SLUG the line is stored as `pending:SLUG:KIND:KEY`: it
       belongs to a task whose change is not on the base yet, and `select`
       never returns it.
@@ -66,7 +69,37 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _secrets  # noqa: E402
 from _secrets import has_credential  # noqa: E402
+
+# SEC-002's unquoted form anywhere in a line (the gate reads it only at the start of a config-file line):
+# a secret-like name, `=` or `:`, then a value of 4 or more characters.
+BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + _secrets.SECRET_WORD + r"[\w.-]*)[\"']?[ \t]*(?:=>|[:=])"
+                         r"[ \t]*(?P<val>[^\s'\"`,;]{4,})")
+
+
+def secret_spans(text):
+    """The (start, end) of every value a secret-like name is given in `text`: SEC-002's quoted form
+    (`_secrets.sec_002`) and its unquoted form anywhere. Placeholders (`${X}`, `<token>`) are not values.
+    Used by `add`, `merge` and retro.py."""
+    spans = []
+    for m in _secrets.SEC_002.finditer(text):
+        group = "dq" if m.group("dq") is not None else "sq"
+        if _secrets.secret_name(m.group("key")) and _secrets.sec_002("", m.group(0)):
+            spans.append(m.span(group))
+    for m in BARE_SECRET.finditer(text):
+        raw = m.group("val")
+        value = raw.rstrip(".)]}")
+        if any(v == "[REDACTED]" or v.lower() in _secrets.BARE_NOT_VALUE or _secrets.SEC_002_PLACEHOLDER.fullmatch(v)
+               for v in (raw, value)):
+            continue
+        if _secrets.secret_name(m.group("key")) and len(value) >= 4:
+            spans.append((m.start("val"), m.start("val") + len(value)))
+    return sorted(set(spans))
+
+
+def has_secret_value(text):
+    return bool(secret_spans(text))
 
 LINE = re.compile(r"^- \[(?P<key>[^|\]]+?)\s*\|\s*scope=(?P<scope>[^|\]]+?)\s*\|\s*conf=(?P<conf>\d+)\s*\|\s*(?P<date>\d{4}-\d{2}-\d{2})\]\s*(?P<text>.*)$")
 
@@ -184,6 +217,8 @@ def add_problem(key, scope, conf, text, pending=None):
         return "the text is over 512 bytes"
     if has_credential(text) or has_credential(key) or has_credential(scope):
         return "the line looks like it holds a credential"
+    if has_secret_value(text) or has_secret_value(key) or has_secret_value(scope):
+        return "the line gives a secret-like name a value (SEC-002)"
     return None
 
 

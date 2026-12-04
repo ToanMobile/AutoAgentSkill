@@ -34,10 +34,11 @@ definition, without regard to letter case. Locked for every status, add
 included: sensitive paths, control files, secret-scanner files, runner
 configuration, manifests (version catalogs `*.versions.toml` included), agent
 configuration, a file that carries an `aaf:allow(` marker on the base or on
-the head, a gate file, a symlink or a submodule; and, soft tier, a SAST
-configuration or ignore file (`.semgrep.y*ml`, `.semgrep/**`, `.semgrepignore`,
-`.bandit`, `bandit.y*ml`, `.bandit.y*ml`, `.gosec*`, `config/brakeman.ignore`,
-`config/brakeman.yml`). An existing test or test-data
+the head, a gate file, a symlink or a submodule; and, human tier like the
+secret-scanner files, a SAST configuration or ignore file (`.semgrep.y*ml`,
+`.semgrep/**`, `.semgrepignore`, `.bandit`, `bandit.y*ml`, `.bandit.y*ml`,
+`.gosec*`, `config/brakeman.ignore`, `config/brakeman.yml`): weakening it
+silences the scan for every later change. An existing test or test-data
 file is locked when it is modified, deleted or renamed; adding a new one is
 free. The reason of such a line says what the change does to existing lines:
 `existing test, additions only` (soft; only when every added block starts at
@@ -72,18 +73,19 @@ import re
 import subprocess
 import sys
 
-# The one definition of "test file" of the gate. static_check.py carries the same lines.
-TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro"}
-# The Maestro workspace configuration: runner configuration (RUNNER), not a flow, so not a test.
-MAESTRO_CONFIG = "config.y*ml"
-TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "goldens", "snapshots", "__snapshots__"}
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# The one definition of "test file" of the gate (_paths.py, shared with static_check.py and oracle.py); the names
+# stay here as aliases for importers (gate_receipt.py, check_plan.py). The Maestro workspace configuration
+# (MAESTRO_CONFIG) is runner configuration (RUNNER), not a flow, so not a test.
+from _paths import MAESTRO_CONFIG, TEST_DATA_DIRS, TEST_DIRS, is_test  # noqa: E402,F401
 
 SENSITIVE = [
     ".env*", "*.pem", "*.p12", "*.jks", "*.keystore", "id_rsa*", "credentials*.json", "secrets/**",
     "*.mobileprovision", "*.provisionprofile", "google-services.json", "GoogleService-Info.plist",
 ]
 SCANNER = [".gitleaks.toml", ".gitleaksignore", ".trufflehog.yml", ".trufflehog.yaml", ".secrets.baseline"]
-# SAST configuration and ignore files: soft tier (the gate runs SAST with the base's configuration anyway).
+# SAST configuration and ignore files: human tier, as SCANNER (a weaker rule set silences every later scan).
 SAST = [".semgrep.y*ml", ".semgrep/**", ".semgrepignore", ".bandit", "bandit.y*ml", ".bandit.y*ml", ".gosec*",
         "config/brakeman.ignore", "config/brakeman.yml"]
 # Agent hook and settings files: what an agent CLI runs on its own. Never editable, even when the request names one.
@@ -157,26 +159,6 @@ def git(*args, stdin=None):
 
 def text(raw):
     return raw.decode("utf-8", "surrogateescape")
-
-
-def is_test(path, production=frozenset()):
-    """A test file or test data: the same definition in static_check.py and locked_files.py.
-
-    A path in `production` (the plan's `production_paths`) is never a test.
-    """
-    if path in production:
-        return False
-    parts = path.split("/")
-    name = parts[-1]
-    if len(parts) > 1 and parts[-2] == ".maestro" and fnmatch.fnmatchcase(name, MAESTRO_CONFIG):
-        return False
-    stem = name.rsplit(".", 1)[0]
-    return (
-        any(p in TEST_DIRS or p in TEST_DATA_DIRS for p in parts[:-1])
-        or name.startswith("test_")
-        or any(m in name for m in ("_test.", ".test.", ".spec."))
-        or stem.endswith(("Test", "Tests", "Spec"))
-    )
 
 
 def matches(path, patterns):
@@ -321,6 +303,8 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked,
             return "human", "sensitive path"
         if matches(path, SCANNER):
             return "human", "secret-scanner configuration"
+        if matches(path, SAST):
+            return "human", "SAST configuration"
         if matches(path, HUMAN):
             return "human", "control file"
     for path in paths:
@@ -328,9 +312,6 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked,
             return "hard", "manifest, runner or agent configuration"
     if any(path in marked for path in paths):
         return "hard", "carries an allow marker"
-    for path in paths:
-        if matches(path, SAST):
-            return "soft", "SAST configuration"
     if status == "A":
         return None  # a new test file is free
     if is_test(old_path, production):

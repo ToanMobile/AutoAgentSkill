@@ -4,6 +4,8 @@ The working process of [AutoAgentFactory](https://github.com/ToanMobile/AutoAgen
 
 Three agents rotate: **Claude Code**, **Grok CLI** and **Antigravity CLI**. The agent that takes the task is the author. The other two challenge the plan, review the code and vote on big decisions. The author never approves their own work.
 
+Antigravity is opt-in: its web search cannot be switched off, so it is called only when `.aas/config` has `web_search_ok: antigravity`. Without that line the reviewers are Claude and Grok, so a task authored by one of them has a single independent reviewer: it can reach `DONE` after a human closes the review line, but `land: merge` never merges it.
+
 ## The workflow
 
 One task moves through nine stations and five states. This is the single-task workflow of aaf, with the engine's work done by the author and the engine's fences replaced by rules the author keeps.
@@ -82,7 +84,7 @@ The skill is written in English. The agent reports in the language of your reque
 ## Requirements
 
 - `git`, `bash`, `python3`.
-- At least two of the three CLIs, logged in: `claude`, `grok`, `agy`. Reviews are fully independent only with all three.
+- At least two of the three CLIs, logged in: `claude`, `grok`, `agy` (`agy` only with `web_search_ok: antigravity`). Reviews are fully independent only with three providers.
 - `gh` if you want the agent to open pull requests.
 
 ## Install into a repository
@@ -148,13 +150,14 @@ standin: deny               # never use a same-provider stand-in reviewer (defau
 oracle_compile_red: warn    # count a new test that only fails to compile on the base as red, with a warning (default: block)
 prod: always                # answer every production-standard area for every task with code (default: auto)
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
-providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok, antigravity)
+providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok)
+web_search_ok: antigravity  # allow Antigravity, whose web search cannot be switched off, so what it reads can leave in a search query (default: not allowed)
 evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR)
 worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files copied (never linked) into each task worktree and the oracle's temporary worktrees
 android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
 ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
 timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
-gate_total_minutes: 60      # the longest a gate command may run before it is BLOCKED as timed out (default: 30)
+gate_total_minutes: 60      # the longest a gate command (`cmd-*`) may run before it is BLOCKED as timed out (default: 30); oracle, mutation and CI waits are capped at 60 minutes
 gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
 ```
 
@@ -182,5 +185,9 @@ A per-change process does not replace what a product at very large scale also ne
 install.sh                      the installer
 lib/                            the installer's handling of instruction and settings files
 skills/auto-agent-skill/        the skill: SKILL.md, references/, templates/ and scripts/
+tests/                          unit tests of the scripts and the installer (standard-library unittest)
+.github/workflows/ci.yml        CI: compiles every script and runs the tests on Linux and macOS
 VERSION
 ```
+
+Run the tests with `python3 -B -m unittest discover -s tests -v`.

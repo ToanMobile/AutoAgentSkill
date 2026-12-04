@@ -138,19 +138,23 @@ function report(failing) {                      // the end of every measure: wha
 | Item | Measuring command | Passes when |
 |---|---|---|
 | `clipping`: horizontal overflow, clipping, covering | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`, and `getBoundingClientRect()` of each interactive element against the viewport, the notch, the keyboard and sticky bars. Android: `adb -s <serial> shell uiautomator dump /sdcard/ui.xml && adb -s <serial> pull /sdcard/ui.xml "$EV/"`, each node's `bounds` against `wm size`, the system bars and the keyboard. iOS: `performAccessibilityAudit(for: .textClipped)` and `element.frame` against the window. Flutter: no overflow exception (`tester.takeException()`) at the narrowest `tester.view.physicalSize`. Desktop: element frames against the window at its smallest supported size | Overflow is 0; no node beyond the frame; no interactive element is clipped or covered |
-| `hit-targets`: size and spacing | Web: the snippet below this table, which measures **visible** elements only and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb -s <serial> shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `performAccessibilityAudit(for: .hitRegion)`, or `element.frame` of each hittable element. Flutter: `meetsGuideline(androidTapTargetGuideline)` and `iOSTapTargetGuideline`. Desktop: element frames from the accessibility tree | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
+| `hit-targets`: size and spacing | Web: the snippet below this table, which measures **visible** elements only (links inside running text excepted, WCAG 2.5.8) and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb -s <serial> shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `performAccessibilityAudit(for: .hitRegion)`, or `element.frame` of each hittable element. Flutter: `meetsGuideline(androidTapTargetGuideline)` and `iOSTapTargetGuideline`. Desktop: element frames from the accessibility tree | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
 | `contrast` | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the ratio with the formula below this table. iOS: `performAccessibilityAudit(for: .contrast)`. Flutter: `meetsGuideline(textContrastGuideline)`. Android and desktop: the same formula on the token values the screen resolves to, read from the theme at run time (Android: or the Accessibility Test Framework's contrast check in an Espresso or Compose test) | Thresholds of §3 |
 | `labels`: semantic labels | Web: the accessibility tree as an ARIA snapshot (Playwright: `await page.locator('body').ariaSnapshot()`; the older `page.accessibility.snapshot()` is gone from current Playwright, so do not call it) or axe rules `label`, `button-name`, `image-alt`, `link-name`. Use the call the repo's installed version offers; do not upgrade the runner to measure. Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: `performAccessibilityAudit(for: .sufficientElementDescription)`, or the `label` of each element. Flutter: `meetsGuideline(labeledTapTargetGuideline)`. Desktop: the names in the accessibility tree | No interactive element without a name |
 | Layout shift (web) | `page.evaluate` a `PerformanceObserver` on `layout-shift` (`buffered: true`), sum `value` of entries without `hadRecentInput`, read 5 s after load | Below 0.1 |
 | Tokens | Computed colour, font and spacing against the design system's token values | No drift from the tokens |
 | Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb -s <serial> logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "<app>"'` | No new error |
 
-**The web hit-target and spacing snippet.** It skips elements that are not rendered (zero size, `display: none`, `visibility: hidden`), so a hidden input is not reported as a small target, and it compares every pair of visible targets that do not contain each other:
+**The web hit-target and spacing snippet.** It skips elements that are not rendered (zero size, `display: none`, `visibility: hidden`), so a hidden input is not reported as a small target. It also skips a link inside running text — an `<a>` laid out `inline` whose parent has text of its own beside it — which WCAG 2.5.8 exempts from both size and spacing (the inline exception), and prints how many it skipped. It compares every pair of the remaining targets that do not contain each other:
 
 ```js
 const result = await page.$$eval('a,button,input,select,textarea,[role=button],[tabindex]', els => {
-  const v = els.map(e => ({ e, r: e.getBoundingClientRect(), s: getComputedStyle(e) }))
+  const inProse = x => x.e.tagName === 'A' && x.s.display === 'inline' && x.e.parentElement &&
+    [...x.e.parentElement.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+  const shown = els.map(e => ({ e, r: e.getBoundingClientRect(), s: getComputedStyle(e) }))
     .filter(x => x.r.width > 0 && x.r.height > 0 && x.s.display !== 'none' && x.s.visibility !== 'hidden');
+  const v = shown.filter(x => !inProse(x));
+  console.log(`inline links skipped (WCAG 2.5.8 inline exception): ${shown.length - v.length}`);
   const name = x => (x.e.tagName + ' ' + (x.e.getAttribute('aria-label') || x.e.textContent || '').trim()).slice(0, 40);
   const small = v.filter(x => x.r.width < 44 || x.r.height < 44).map(x => [name(x), x.r.width, x.r.height]);
   const close = [];
@@ -165,23 +169,31 @@ const result = await page.$$eval('a,button,input,select,textarea,[role=button],[
 report([...result.small.map(s => ['small', ...s]), ...result.close.map(c => ['close', ...c])]);
 ```
 
-Both lists go into the measurement log. A pair you judge harmless (two links in one sentence) is still listed; say why in the report rather than removing it from the log.
+Every target the snippet keeps is measured, and both lists must be empty: there is no pair to excuse in the report. A link in running text is not a target here; a link styled as a button or set apart (`display: block`, `inline-block`, `flex`, alone in its parent) is, and must meet both thresholds.
 
-**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio. On the web without axe, this snippet does it for every visible element with its own text (large text: at least 24 px, or 18.66 px and bold):
+**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it; on the web its alpha is first multiplied by the CSS `opacity` of its element and of every ancestor, so faded text is measured as it shows. Behind the last background layer is the page's canvas: the background of the root element or the body when one is opaque, else the `Canvas` colour of the page's `color-scheme` (dark for a dark page), never an assumed white. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio. On the web without axe, this snippet does it for every visible element with its own text (large text: at least 24 px, or 18.66 px and bold; an element whose opacity comes to 0 is not visible and is skipped):
 
 ```js
 const pairs = await page.$$eval('body *', els => {
   const lin = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const rgba = s => { const v = (s.match(/[\d.]+/g) || []).map(Number); return [v[0], v[1], v[2], v[3] ?? 1]; };
   const over = (f, b) => [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3]));     // blend a colour over the one behind
+  const op = e => { let o = 1; for (let x = e; x; x = x.parentElement) o *= +getComputedStyle(x).opacity; return o; };
+  const canvas = () => {            // the root's or body's opaque background, else Canvas in the page's color-scheme
+    for (const x of [document.documentElement, document.body]) { const c = rgba(getComputedStyle(x).backgroundColor);
+      if (c[3] === 1) return c.slice(0, 3); }
+    const p = document.createElement('div'); p.style.cssText = 'position:absolute;width:0;height:0;background:Canvas';
+    document.documentElement.append(p); const c = rgba(getComputedStyle(p).backgroundColor); p.remove();
+    return c.slice(0, 3); };
   const back = e => { const layers = [];
-    for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor);
+    for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); c[3] *= op(x);
       if (c[3] > 0) layers.push(c); if (c[3] === 1) break; }
-    return layers.reverse().reduce((b, c) => over(c, b), [255, 255, 255]); };
+    layers.reverse();                                   // outermost first: an opaque one hides the canvas
+    return layers.reduce((b, c) => over(c, b), layers[0]?.[3] === 1 ? layers[0].slice(0, 3) : canvas()); };
   const L = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
   return els.filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
-                         && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden')
-    .map(e => { const s = getComputedStyle(e), b = back(e), f = over(rgba(s.color), b);
+                         && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden' && op(e) > 0)
+    .map(e => { const s = getComputedStyle(e), b = back(e), fc = rgba(s.color); fc[3] *= op(e); const f = over(fc, b);
       const [L1, L2] = [L(f), L(b)].sort((x, y) => y - x), px = parseFloat(s.fontSize);
       return { text: e.textContent.trim().slice(0, 40), fg: f, bg: b, lin: [...f, ...b].map(lin), L1, L2,
                ratio: (L1 + 0.05) / (L2 + 0.05), min: px >= 24 || (px >= 18.66 && +s.fontWeight >= 700) ? 3 : 4.5 }; });

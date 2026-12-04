@@ -3,7 +3,8 @@
 ; Parameters: AGENT (claude | grok | antigravity | none), AGENT_DIR (real path holding the call's checkouts
 ; and its tmp/), HOME, CLI_PREFIX (the install directory of the CLI's real binary, preflight.py cli_prefix()),
 ; CLAUDE_DIR (Claude's config directory), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login
-; file); an unused one gets any value.
+; file), SSH_AUTH_SOCK (the real path of the caller's SSH agent socket, else /nonexistent); an unused one gets
+; any value.
 (allow default)
 (define (home p) (string-append (param "HOME") p))
 ; Reads: system files, the agent directory, the CLI's own install and the runtimes a CLI is installed with.
@@ -59,15 +60,31 @@
   (subpath "/usr/local")
   (subpath (param "CLI_PREFIX"))
   (subpath (home "/.nvm")) (subpath (home "/.volta")) (subpath (home "/.bun")) (subpath (home "/.local/bin")))
-; Never a program that opens apps or files (open), drives other apps (osascript) or reads the keychain (security).
-; Claude Code and agy run /usr/bin/security find-generic-password to read their own login from the keychain
-; (both binaries carry that command line), so only those two keep it.
-(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
+; Never a program that opens apps or files (open), drives other apps (osascript), reads or writes the clipboard
+; (pbpaste, pbcopy) or reads the keychain (security).
+; Claude Code and agy run /usr/bin/security find-generic-password to read their own login from the keychain, so
+; only those two keep it: with it refused (measured 2026-12-04), Claude answered "Not logged in" and agy timed out
+; on authentication. A limit (references/reviewers.md): their calls can read any keychain item security can.
+(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/usr/bin/pbpaste")
+  (literal "/usr/bin/pbcopy"))
+; No clipboard: the pasteboard service is refused to every program of the call (pbpaste and any CLI reading it
+; directly). Measured 2026-12-04: Claude, Grok and agy each still answered a probe with it refused.
+(deny mach-lookup (global-name "com.apple.pasteboard.1"))
 (if (not (or (equal? (param "AGENT") "claude") (equal? (param "AGENT") "antigravity")))
   (deny process-exec (literal "/usr/bin/security")))
-; Network out: HTTPS (tcp 443) and DNS (53) only; local unix sockets (the keychain, mDNSResponder) stay open.
+; Network out: HTTPS (tcp 443) and DNS (53) only, and one local Unix socket: mDNSResponder, through which the
+; system resolves host names (getaddrinfo fails without it). The keychain is reached through Mach services, not a
+; socket. Measured 2026-12-04 (references/reviewers.md): each CLI answered with only this socket allowed.
+; Refused by name after that allow, so widening it cannot reopen them: docker, any SSH or other agent socket,
+; launchd's per-user sockets (where macOS puts SSH_AUTH_SOCK) and the caller's SSH_AUTH_SOCK itself.
+; preflight.py's self-test proves that a socket outside this set cannot be reached.
 (deny network-outbound)
-(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53") (remote unix-socket))
+(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53")
+  (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(deny network-outbound
+  (remote unix-socket (path-regex #"/docker\.sock$")) (remote unix-socket (path-regex #"agent\.sock$"))
+  (remote unix-socket (path-regex #"/S\.gpg-agent")) (remote unix-socket (path-regex #"^/private/tmp/com\.apple\.launchd\."))
+  (remote unix-socket (path-literal (param "SSH_AUTH_SOCK"))))
 ; Writes: the call's tmp/ (TMPDIR, Claude's CLAUDE_CODE_TMPDIR and Grok's GROK_HOME all point there) and /dev.
 ; No CLI state directory is writable, so a call cannot leave a setting, hook, memory or MCP server behind.
 ; Tested 2026-12-03 (Claude Code 2.1.335, Grok 1.0.100, agy 1.5.23): each CLI answers with only these

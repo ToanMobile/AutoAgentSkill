@@ -3,17 +3,29 @@
 
 Usage:
   check_review.py check --answer FILE --run-dir DIR --diff NUMBERED_DIFF --receipt FILE --spec FILE --request FILE
-                        --mechanical N [--request-ref FILE]... [--plan FILE] [--signatures FILE]
-                        [--derived-signatures FILE] [--callers FILE] [--prompt FILE]
-                        [--prior N --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
-                        [--images-answer FILE --images-run-dir DIR] [--visual-mismatch REASON]
+                        --mechanical N --prompt FILE [--request-ref FILE]... [--plan FILE] [--signatures FILE]
+                        [--derived-signatures FILE] [--callers FILE]
+                        [--prior N --prior-findings FILE --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
+                        [--images-answer FILE --images-run-dir DIR --images-prompt FILE] [--visual-mismatch REASON]
                         [--ev DIR] [--repo DIR [--base SHA] [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
                         [--first FILE] [--agent NAME] [--provider NAME] [--model NAME] [--stand-in]
-  check_review.py merge --a A.json [--b B.json] --head SHA --diff FINGERPRINT --receipt FILE [--one-independent REASON]
-                        [--adjudication FILE --adjudication-run-dir DIR --numbered-diff FILE --repo DIR
-                         [--rebuttal FILE --rebuttal-run-dir DIR]]
+  check_review.py merge --a A.json [--b B.json] --head SHA --diff FINGERPRINT --receipt FILE --journal FILE
+                        [--one-independent REASON]
+                        [--adjudication FILE --adjudication-run-dir DIR --adjudication-prompt FILE
+                         --numbered-diff FILE --repo DIR [--rebuttal FILE --rebuttal-run-dir DIR --rebuttal-prompt FILE]]
   check_review.py verdict --answer FILE --run-dir DIR --receipt FILE --head SHA --diff FINGERPRINT
                         --numbered-diff FILE --ci-file FILE --prompt FILE [--repo DIR] [--first FILE]
+  check_review.py plan-lists --plan FILE --diff NUMBERED_DIFF [--signatures FILE] [--derived-signatures FILE]
+
+`plan-lists` prints the review's PLAN_LISTS block (reviewers.md step 1): three
+heading lines, `## Files the plan names that the diff does not touch` (the
+`files_to_change` paths not marked `optional`), `## Files the diff touches
+that the plan does not name` and `## Changed public signatures` (the plan's
+`changed_signatures`, then each derived signature whose name the plan does
+not list, marked `(derived)`), each followed by its entries (paths sorted) or
+`none`, a blank line between. `check` with --plan requires the prompt's
+PLAN_LISTS block to be exactly that text for its --plan, --diff,
+--signatures and --derived-signatures, and refuses one without --plan.
 
 `check` applies review.md section 8 to one answer file, fail closed, and prints
 one JSON object. It decides nothing by taste: it only checks what the text
@@ -30,26 +42,47 @@ defines.
     command line shows (`--reasoning-effort`/`--effort`; `default` without
     one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
     The output also carries `receipt_sha256`, which merge compares.
-  - Bound inputs. --plan is required unless the receipt says `tier: S` or
-    `tier: XS`; the changed public signatures are the `changed_signatures`
+  - Bound inputs. --plan is required unless the receipt says `tier: S`;
+    the changed public signatures are the `changed_signatures`
     list of its one fenced ```json block (none, or no such field, is exit 2),
     and --signatures, when given, must hold the same list, one per line.
     With --repo, --diff must be byte for byte `git diff <receipt base>
     <receipt head> | numbered_diff.py`, --base the receipt's base and --head
-    its head (or `trial merge of:`). With --prompt (the prompt file
-    build_prompt.py wrote), its sha256 must be one the run recorded in
-    `<run dir>/prompt` (any of its lines) or `<run dir>/stdin`, and it must
-    hold --diff as its DIFF block. The output records
+    its head (or `trial merge of:`). --prompt (the prompt file
+    build_prompt.py wrote) is required: its sha256 must be one the run
+    recorded in `<run dir>/prompt` (any of its lines) or `<run dir>/stdin`,
+    and it must hold, as build_prompt.py wrote them (inline, or spilled with
+    the same sha256): --diff as its DIFF block, --spec as SPEC, --request as
+    REQUEST, each --request-ref as a REQUEST_REF[_<n>] block, and a RECEIPT
+    block that begins with --receipt; PLAN = --plan (the plan file,
+    unchanged); PRIOR_FINDINGS = --prior-findings, exactly when --prior is
+    given. A spilled block must be, under the run's recorded `cwd`, the file
+    `.aas/blocks/<NAME>.txt` with the size and sha256 its note gives. The
+    output also records `request_sha256`, `spec_sha256`, `request_ref_sha256`
+    (a list) and `prior_findings_sha256`: each the sha256 of the block body
+    sent (UTF-8, no trailing newline; build_prompt.prompt_block), which
+    done_check.py compares with build_prompt.request_block / spec_block of
+    the journal. For a re-run by done_check.py it records the call: `argv`
+    (its arguments as given), `inputs_sha256` ({each argument that names a
+    file: its sha256}), `ext_pay_requested`, `prior_severity`, `callers_file`
+    and `callers_sha256`, `signatures_sha256`, `derived_signatures_sha256`,
+    `proof_dir` and `mobile`. The prompt must also be, byte for byte, what
+    build_prompt.rebuild writes for its blocks (station review, the seat's
+    agent): rules changed by hand are exit 2. Its `Read budget:` must be at
+    least review.md §4's for --diff (12 plus 4 per changed file, at most 60).
+    PLAN_LISTS must be what `plan-lists` prints for those inputs (below). The output records
     `plan_sha256`, `diff_sha256`, `diff_verified`, `prompt_sha256` and
     `signatures_required`; merge refuses seats whose plan or diff differ, a
-    seat checked without --repo, and one without --plan above tier S.
+    seat checked without --repo, one without --plan above tier S, and one
+    whose `prompt_sha256` is null or not recorded by its run.
   - Which IDs must be answered: the fixed items (REVERSIBLE included); one
     `AC-n` per `AC-n:` of the SPEC file, one per line or the one-line
     `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
     unless the receipt says `tier: S`); `ORACLE-RED` when the receipt
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
     kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` when --plan
-    is given; `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
+    is given; `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
+    line or `path:1`; a `no`: a hunk line); `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
     receipt's `risk areas:` line (`PROD-<AREA>[-<suffix>]`, and
     PROD-SECRET-EXPOSED on every task); every `UI-*` item when
     that line names UI; the four `STORE-*` items when the receipt's `store:`
@@ -91,7 +124,10 @@ defines.
     says `text rendering: none` is not compared.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
-    A receipt of tier S or XS skips them (`no_scores`).
+    A receipt of tier S skips them (`no_scores`). Tier XS scores exactly G3
+    and G4, by the same rules; a score under 70 fails the reviewer (REJECT,
+    `reject_kind` SCORE: with one reviewer nothing can adjudicate it), and
+    `llm_avg` and `effective` stay null.
   - `issues`: objects, each with its own id (not a checklist or standard id),
     a severity P0|P1|P2, a description; a P0/P1 located inside a hunk. An
     issue and a checklist `yes` of the same category at the same start line
@@ -122,14 +158,17 @@ defines.
     `UI-VISUAL`, and nothing else; that entry replaces the `UI-VISUAL` entry
     of --answer and is checked by the same rules. It must come from the same
     reviewer and round: a run of the same agent that exited 0, named
-    `images-w<wave>-r<round>-<agent>[-retry].out`. Its effort is
+    `images-w<wave>-r<round>-<agent>[-retry].out`, whose prompt
+    (--images-prompt, required) that run recorded (`images_prompt_sha256`), byte for
+    byte what build_prompt.py --station images writes for its blocks. Its effort is
     `images_effort`; `effort` is `low` when either run was. An image-only
     answer that cannot be used is exit 2: run `check` without it, and the
     reviewer's own `UI-VISUAL` answer stands.
 
 The output carries `answer_file` and `answer_sha256`, the sha256 of the
 answer file's bytes as they are on disk (and `images_answer_file`,
-`images_answer_sha256` with --images-answer); done_check.py compares them.
+`images_answer_sha256` and `images_run_dir` with --images-answer);
+done_check.py compares them.
 
 Verdicts: PASS, REJECT, INCONCLUSIVE (ask once more, sending `reask`),
 NO_RESULT (an unsubstantiated pass: handle as a transport failure) and
@@ -146,7 +185,15 @@ is discarded: the first result is kept, as a REJECT. The `irreversible` and
 `needs_human` entries of the first answer are kept.
 
 `merge` applies the table of review.md section 10 to two check outputs and
-prints the content of review-merged.json. --receipt is the receipt every seat
+prints the content of review-merged.json. --journal is the task journal: a
+seat whose provider (from its run) is that of an author (the newest `spec:`
+line's `author=`, every `session: start <agent>`, each with or without a
+time stamp, and preflight.json's `author`: done_check.py's own rule) is a
+stand-in, and one not checked with --stand-in is exit 2; an author that
+cannot be told is exit 2. The output records `author_providers`,
+`journal_sha256`, `one_independent_given`, and, as `check` does, `argv` (the
+call's arguments as given) and `inputs_sha256` (the sha256 of each argument
+that names a file), so done_check.py can run the same call again. --receipt is the receipt every seat
 was checked against (its sha256 must match; recorded as `receipt_sha256`):
 its tier and its `locked files:` line; --head must be its `head:` (or
 `trial merge of:`) sha and --diff its `diff:` fingerprint, 64 hex. Each seat's
@@ -166,7 +213,14 @@ run by the CLI of the seat that must answer it (the adjudication by the
 passing seat's, the rebuttal by the rejecting seat's), its copy in the
 directory of --a ($EV) named `<adjudication|rebuttal>-w<wave>-r<round>-<agent>.out`,
 else exit 2; a run that did not exit 0 gave no answer, so every finding survives. `bound`
-records each file's sha256 and `effort` each run's effort. The citation is
+records each file's sha256 and `effort` each run's effort. Each is bound to
+its prompt too: --adjudication-prompt and --rebuttal-prompt (required with
+their answer) must be prompts their runs recorded, each byte for byte what
+build_prompt.py --station adjudication|rebuttal writes for its blocks; the
+adjudication prompt holds --numbered-diff as its DIFF block and a FINDINGS
+block naming every id of `adjudicate`; the rebuttal prompt holds a FINDINGS
+block naming every id the adjudication REBUTs, each with that REBUT's
+evidence. `bound_prompts` records each file's prompt sha256. The citation is
 verified against --numbered-diff (the numbered diff the reviewers saw) and
 --repo (a checkout that holds --head); both are required with
 --adjudication. Every citation of the REBUT must be a line inside a hunk of
@@ -174,13 +228,15 @@ the diff, a real line of a file at --head (`path:line` or `head:path:line`),
 or `image:<file>` naming an image the adjudicating reviewer itself viewed (a
 `base:` citation counts only beside one of these); anything else, or no
 citation, counts as CONCUR.
-A tier S or XS receipt takes one seat (tier XS: not a stand-in); a PASS is
+A tier S or XS receipt takes one seat (tier XS: not a stand-in, and checked
+with --plan and the XS items and scores of `check`); a PASS is
 `PASS (tier S, one reviewer)` or `PASS (tier XS, one reviewer)`, with no
-score.
+merged score (the XS seat's G3 and G4 are in its `reviewers` entry).
 --one-independent REASON (with --a only) is the review of reviewers.md,
 "One independent reviewer": the other agent is excluded by policy and no
-stand-in is allowed. A PASS becomes `PASS (one independent reviewer)`, which
-never makes a report DONE and never approves a hard-tier lock.
+stand-in is allowed. A PASS becomes `PASS (one independent reviewer)`: it is
+never auto-merged and never approves a hard-tier lock; when the report may
+be DONE is the rule of handover.md (a human closes its `needs_human` entry).
 A passing result lists in `needs_human` the human work it still needs:
 `review the diff — only <agent> reviewed it (<reason>)` with
 --one-independent; `audit the callers of the changed public signatures — …`
@@ -202,7 +258,8 @@ trial-merge commit); with --repo it must be byte for byte `git diff <base>
 <head> | numbered_diff.py`. --prompt is required: its sha256 must be one the
 run recorded, and it must hold the DIFF, RECEIPT and CI_CHECKS blocks of
 --numbered-diff, --receipt and --ci-file, as build_prompt.py wrote them
-(inline or spilled). The answer holds exactly one
+(inline or spilled), and be byte for byte what build_prompt.py --station
+merge writes for its blocks. The answer holds exactly one
 JSON object {"verdict": "APPROVE_MERGE"|"BLOCK", "head", "diff", "checked":
 [CI, RECEIPT, DIFF, SECRETS, NO_AUTO_MERGE, SCOPE], "blockers": [{"kind",
 "location", "problem", "fix"}]}; a location is a `path:line` inside a hunk of
@@ -247,7 +304,11 @@ ITEM_AREAS = {"PROD-SECRET-EXPOSED": {"OBS", "INFRA", "PRIV", "SEC"}}
 PLAN_CITABLE = {"ROLLOUT", "PRIV"}                         # areas whose `no` may cite plan:risk_areas
 UI_BUILTIN = ["UI-STATES", "UI-A11Y", "UI-ERGO", "UI-TOKENS", "UI-LAYOUT", "UI-COPY", "UI-L10N", "UI-VISUAL", "UI-PROOF"]
 STANDARDS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
-OMISSION = {"PLAN-OMISSION", "STUB"}                       # plus every AC-n
+# Tier XS: one reviewer, who also answers two plan items and scores G3 and G4 (review.md §5, §6)
+XS_ITEMS = {"PLAN-TEST": "P1", "PLAN-COMPLETENESS": "P1"}
+XS_STANDARDS = ["G3", "G4"]
+XS_FLOOR = 70                                              # under it the standard fails: nobody can adjudicate it
+OMISSION = {"PLAN-OMISSION", "STUB", *XS_ITEMS}            # plus every AC-n
 NOT_REBUTTABLE = {"ORACLE-RED", "BEHAVIOUR-CHANGE", "SPEC-DRIFT", "PROD-UNDECLARED"}
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -629,6 +690,8 @@ def expected_ids(args, ctx, prod, ui):
         ids["BEHAVIOUR-CHANGE"] = "P1"
     if args.plan:
         ids.update({"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"})
+    if ctx.tier == "XS":
+        ids.update(XS_ITEMS)
     ids["PROD-UNDECLARED"] = "P1"
     areas_line = next((l for l in receipt.splitlines() if l.strip().startswith("risk areas:")), None)
     if areas_line is None:
@@ -778,7 +841,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 problems.append(f"{name}: a `no` must cite a diff line, `evidence:<file>:<line>` of the area evidence"
                                 + (" or `plan:risk_areas` (its entry for the area)" if item_areas(name) & PLAN_CITABLE else "")
                                 + f" ({bad_reasons(cites)})")
-        elif FIXED.get(name) == "P0":
+        elif FIXED.get(name) == "P0" or name in XS_ITEMS:
             if "hunk" not in kinds:
                 problems.append(f"{name}: a `no` must cite the diff line examined for it ({bad_reasons(cites)})")
         elif name.startswith("UI-"):
@@ -852,7 +915,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 facts["upheld"].append(upheld(name, raised[name], str(entry.get("evidence", "")) if ok else "not located", ok))
 
     # scores
-    if not args.no_scores:
+    if args.standards:
         scores = block.get("scores")
         got = {}
         for entry in scores if isinstance(scores, list) else []:
@@ -864,9 +927,9 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 continue
             got[name] = entry
         for name in got:
-            if name not in STANDARDS:
-                problems.append(f"{name}: unknown standard")
-        for name in STANDARDS:
+            if name not in args.standards:
+                problems.append(f"{name}: not a standard scored on this tier (score exactly {', '.join(args.standards)})")
+        for name in args.standards:
             entry = got.get(name)
             score = entry.get("score") if entry else None
             if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
@@ -991,9 +1054,9 @@ def required_signatures(args, ctx):
     """The changed public signatures every passing seat must search for: the plan's `changed_signatures` (--signatures
     must hold the same list), plus each of --derived-signatures whose name the plan does not list. Fail closed: a plan
     is required above tier S, and a receipt that names derived signatures needs their file. Else exit 2."""
-    if ctx.tier not in ("S", "XS") and not args.plan:
+    if ctx.tier != "S" and not args.plan:
         raise BadInput(f"--plan is required on a tier {ctx.tier or '(none)'} receipt: the converged plan, whose "
-                       "changed_signatures the reviewers search for (only tier S and XS may have none)")
+                       "changed_signatures the reviewers search for (only a tier S receipt may have none)")
     planned = None
     if args.plan:
         blocks = PLAN_BLOCK.findall(ctx.plan)
@@ -1155,19 +1218,25 @@ def run_check(args):
     if args.repo:
         verify_numbered_diff(args.repo, ctx.receipt, args.diff, "--diff")
     tier = ctx.tier
-    args.no_scores = tier in ("S", "XS")          # the tier table of SKILL.md: no G1-G7 scores on these tiers
+    # the tier table of SKILL.md: no scores on tier S; G3 and G4 on tier XS; G1-G7 above
+    args.standards = [] if tier == "S" else XS_STANDARDS if tier == "XS" else STANDARDS
+    args.no_scores = not args.standards
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
         raise BadInput("--visual-mismatch takes what the image shows instead, and is for a task with the UI area")
     if args.ext_pay_requested is not None and ("STORE-EXT-PAY" not in ids or not ctx.quoted(args.ext_pay_requested)):
         raise BadInput("--ext-pay-requested takes the request's sentence asking for the link, word for word, on a mobile task")
-    if args.images_run_dir and not args.images_answer:
-        raise BadInput("--images-run-dir goes with --images-answer")
+    if (args.images_run_dir or args.images_prompt) and not args.images_answer:
+        raise BadInput("--images-run-dir and --images-prompt go with --images-answer")
+    if args.images_answer and not args.images_prompt:
+        raise BadInput("--images-answer needs --images-prompt, the prompt build_prompt.py --station images wrote for "
+                       "that call: the image-only answer is bound to what it was sent, as the review is")
+    if bool(args.prior) != bool(args.prior_findings):
+        raise BadInput("--prior N and --prior-findings FILE (the PRIOR_FINDINGS block file sent) go together")
     data = read_bytes(args.answer, "answer")
     run, run_code = run_record(args.run_dir, data, "--answer")
-    prompt_sha = verify_prompt(args.run_dir, args.prompt) if args.prompt else None
-    if args.prompt and prompt_blocks(args.prompt, [("DIFF", args.diff)]):
-        raise BadInput(f"--prompt {args.prompt} does not hold --diff as its DIFF block: check against the prompt sent")
+    prompt_sha = verify_prompt(args.run_dir, args.prompt)
     agent = call_of(run)[0]
+    review_prompt(args, agent)
     provider = AGENT_CLI[agent][1]
     for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
         if given is not None and given.strip().lower() != derived:
@@ -1176,14 +1245,19 @@ def run_check(args):
     named = answer_name(args.answer, "review", agent, args.run_dir)
     first = first_check(args, agent, named)
     effort = effort_of(run)
-    visual = images_file = images_sha = images_effort = None
+    visual = images_file = images_sha = images_effort = images_prompt_sha = None
     if args.images_answer:
         visual, images_file, images_sha, images_effort = images_entry(args, ids, agent, named)
+        images_prompt_sha = verify_prompt(args.images_run_dir, args.images_prompt)
+        rebuilt_prompt(args.images_prompt, args.images_run_dir, "--images-prompt", "images", agent)
     raw = data.decode("utf-8", "replace")
     out = {"verdict": "TRANSPORT", "reject_kind": None, "class": "transport", "agent": agent, "provider": provider,
            "model": args.model, "stand_in": bool(args.stand_in), "answer_file": os.path.basename(args.answer),
            "answer_sha256": hashlib.sha256(data).hexdigest(), "images_answer_file": images_file,
-           "images_answer_sha256": images_sha, "ids_asked": sorted(ids),
+           "images_answer_sha256": images_sha,
+           "images_run_dir": os.path.abspath(args.images_run_dir) if args.images_answer and args.images_run_dir else None,
+           "images_prompt_sha256": images_prompt_sha,
+           "ids_asked": sorted(ids),
            "ids_source": source, "P0": 0, "P1": 0, "P2": 0, "blocking_yes": [], "upheld": [], "scores": {},
            "llm_avg": None, "mechanical": args.mechanical, "effective": None, "score_pass": None, "ui_visual": "n/a",
            "images_cited": [], "findings_verified": [], "inconclusive": [], "reask": "", "errors": [],
@@ -1196,7 +1270,23 @@ def run_check(args):
            # what this seat was bound to: merge refuses two seats that differ; done_check can recompute each
            "plan_sha256": hashlib.sha256(read_bytes(args.plan, "plan")).hexdigest() if args.plan else None,
            "diff_sha256": hashlib.sha256(read_bytes(args.diff, "numbered diff")).hexdigest(),
-           "diff_verified": bool(args.repo), "prompt_sha256": prompt_sha, "signatures_required": wanted}
+           "diff_verified": bool(args.repo), "prompt_sha256": prompt_sha, "signatures_required": wanted,
+           # the REQUEST, SPEC and REQUEST_REF blocks sent: done_check compares them with the blocks the journal gives
+           # each the sha256 of the block body as sent (UTF-8, build_prompt.prompt_block: no trailing newline), the
+           # same bytes as build_prompt.request_block / spec_block give from the journal
+           "request_sha256": body_sha("REQUEST", args.request),
+           "spec_sha256": body_sha("SPEC", args.spec),
+           "request_ref_sha256": [body_sha("REQUEST_REF", ref) for ref in args.request_ref],
+           "prior_findings_sha256": body_sha("PRIOR_FINDINGS", args.prior_findings) if args.prior_findings else None,
+           # the call itself, so done_check.py can run it again as it was made (B, part d): argv as given, every file
+           # it names by sha256, and the flags it cannot infer
+           **call_inputs(args),
+           "ext_pay_requested": args.ext_pay_requested, "prior_severity": list(args.prior_severity),
+           "callers_file": os.path.abspath(args.callers) if args.callers else None,
+           "callers_sha256": file_sha(args.callers, "callers file"),
+           "signatures_sha256": file_sha(args.signatures, "signatures file"),
+           "derived_signatures_sha256": file_sha(args.derived_signatures, "derived signatures file"),
+           "proof_dir": os.path.abspath(args.proof_dir) if args.proof_dir else None, "mobile": bool(args.mobile)}
     blocks = json_blocks(raw)
     if run_code != 0 or not blocks:
         out["inconclusive"] = [f"the run exited {run_code}" if run_code != 0 else "no JSON block in the answer"]
@@ -1220,14 +1310,19 @@ def run_check(args):
         out["visual_mismatch"] = facts["mismatch"]         # found by the script: the seat counts as unable_to_view
 
     score_fail = False
-    if not args.no_scores and len(facts["scores"]) == 7:
+    if args.standards == STANDARDS and len(facts["scores"]) == 7:
         out["scores"] = facts["scores"]
         out["llm_avg"] = sum(facts["scores"].values()) // 7
         out["effective"] = min(args.mechanical, out["llm_avg"])
         out["score_pass"] = out["effective"] >= 95 and min(facts["scores"].values()) >= 90
         score_fail = not out["score_pass"]
+    elif args.standards == XS_STANDARDS and len(facts["scores"]) == len(XS_STANDARDS):
+        out["scores"] = facts["scores"]          # tier XS: no average; a standard under 70 fails (review.md §9)
+        out["score_pass"] = min(facts["scores"].values()) >= XS_FLOOR
+        score_fail = not out["score_pass"]
     low_avg = out["llm_avg"] is not None and out["llm_avg"] < 95
-    score_findings = [f for f in facts["findings"] if f["severity"] == "score" and (f["score"] < 90 or low_avg)]
+    floor = XS_FLOOR if args.standards == XS_STANDARDS else 90
+    score_findings = [f for f in facts["findings"] if f["severity"] == "score" and (f["score"] < floor or low_avg)]
     out["findings_verified"] = findings + facts["upheld"] + (score_findings if score_fail else [])
 
     substantive = bool(out["blocking_yes"] or out["P0"] or out["P1"] or out["upheld"] or score_fail)
@@ -1347,6 +1442,29 @@ def load_seat(path):
     return seat
 
 
+def author_providers(journal):
+    """(the providers of every author of this task, why they cannot be told or None), by done_check.py's own rule
+    (its LINE and authors(): one rule, never a copy): the newest `spec:` line's `author=`, every `session: start
+    <agent>` line, each with or without a time stamp, and `author` of the evidence directory's preflight.json
+    (`<journal without .md>.evidence/`)."""
+    sys.dont_write_bytecode = True
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import done_check
+        text = read(journal, "journal")
+        entries = [(m.group(1), m.group(2).strip()) for m in map(done_check.LINE.match, text.splitlines()) if m]
+        specs = [body for prefix, body in entries if prefix == "spec"]
+        ev = (journal[:-3] if journal.endswith(".md") else journal) + ".evidence"
+        providers, why = done_check.authors(entries, specs, ev)
+    except BadInput:
+        raise
+    except Exception as err:                    # noqa: BLE001  (fail closed: no author rule, no merge)
+        raise BadInput(f"cannot apply done_check.py's author rule ({type(err).__name__}: {err})")
+    return set(providers), why
+
+
 def receipt_commit(receipt, head, diff):
     """`--head` and `--diff` must be the receipt's: `head:` (or `trial merge of:`) and the `diff:` fingerprint."""
     if not re.fullmatch(r"[0-9a-f]{64}", diff or ""):
@@ -1390,18 +1508,25 @@ def verify_numbered_diff(repo, receipt, path, flag):
                        "and head, in --repo): send and check the whole diff the gate passed")
 
 
+def recorded_prompts(run_dir):
+    """The prompt sha256s a run recorded (`<run dir>/prompt`, one `<sha256> <path>` per line, and `<run dir>/stdin`);
+    none is exit 2."""
+    recorded = []
+    for name in ("prompt", "stdin"):
+        path = os.path.join(str(run_dir or ""), name)
+        if run_dir and os.path.isfile(path):
+            recorded += [line.split()[0] for line in read(path, "recorded prompt hash").splitlines() if line.split()]
+    if not recorded:
+        raise BadInput(f"{run_dir} records no prompt hash (`prompt` or `stdin`): the run cannot be bound to a prompt")
+    return recorded
+
+
 def verify_prompt(run_dir, prompt):
     """--prompt: the prompt file build_prompt.py wrote must be one the run read; run_logged.py records one
     `<sha256> <path>` line per prompt file in `<run dir>/prompt` (and the --stdin file in `<run dir>/stdin`).
     Returns that sha256. Else exit 2."""
     digest = hashlib.sha256(read_bytes(prompt, "prompt file")).hexdigest()
-    recorded = []
-    for name in ("prompt", "stdin"):
-        path = os.path.join(run_dir, name)
-        if os.path.isfile(path):
-            recorded += [line.split()[0] for line in read(path, "recorded prompt hash").splitlines() if line.split()]
-    if not recorded:
-        raise BadInput(f"{run_dir} records no prompt hash (`prompt` or `stdin`): the run cannot be bound to --prompt")
+    recorded = recorded_prompts(run_dir)
     if digest not in recorded:
         raise BadInput(f"--prompt {prompt} (sha256 {digest[:12]}…) is not a prompt the run read (recorded: "
                        f"{', '.join(h[:12] + '…' for h in recorded)}): check against the built prompt")
@@ -1427,8 +1552,27 @@ def run_merge(args):
         raise BadInput("a seat was checked without --repo: check it again with --repo, so its diff is the receipt's "
                        "base..head")
     tier_of = re.search(r"\btier:\s*([A-Z]+)", receipt)
-    if (tier_of.group(1) if tier_of else None) not in ("S", "XS") and any(seat["plan_sha256"] is None for seat in seats):
+    if (tier_of.group(1) if tier_of else None) != "S" and any(seat["plan_sha256"] is None for seat in seats):
         raise BadInput("a seat was checked without --plan on a receipt above tier S: check it again with --plan")
+    if (tier_of.group(1) if tier_of else None) == "XS" and any(
+            not set(XS_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
+        raise BadInput(f"the tier XS seat was not asked {', '.join(XS_ITEMS)}: check it again with this check_review.py")
+    providers, why = author_providers(args.journal)
+    if why:
+        raise BadInput(f"--journal {args.journal}: {why}: a seat cannot be compared with the author")
+    for seat, path in zip(seats, [args.a, args.b]):
+        # a seat of an author's provider is a stand-in, whatever its check says (reviewers.md, The stand-in)
+        if seat["provider"] in providers and not seat.get("stand_in"):
+            raise BadInput(f"{path}: {seat['agent']} ({seat['provider']}) is the provider of an author of this task "
+                           f"({', '.join(sorted(providers))}): that seat is a stand-in; check it again with --stand-in "
+                           "(reviewers.md, The stand-in), or seat another provider")
+    for seat, path in zip(seats, [args.a, args.b]):
+        # the prompt the seat answered (review.md §8): recorded by its own run, never null
+        if not re.fullmatch(r"[0-9a-f]{64}", str(seat.get("prompt_sha256") or "")):
+            raise BadInput(f"{path} was checked without --prompt (`prompt_sha256` is null): check it again with --prompt, "
+                           "the prompt build_prompt.py wrote for that call")
+        if seat["prompt_sha256"] not in recorded_prompts(seat.get("run_dir")):
+            raise BadInput(f"{path}: its `prompt_sha256` is not a prompt its run ({seat.get('run_dir')}) recorded")
     if args.numbered_diff:
         if hashlib.sha256(read_bytes(args.numbered_diff, "numbered diff")).hexdigest() != a["diff_sha256"]:
             raise BadInput(f"--numbered-diff {args.numbered_diff} is not the diff the seats were checked against")
@@ -1438,9 +1582,14 @@ def run_merge(args):
     tier = tier.group(1) if tier else None
     locked = locked_paths(receipt)
     ctx, bound, extra_effort = None, {}, {}
+    bound_prompts, prompts = {}, {}
     for flag in ("adjudication", "rebuttal"):
-        if getattr(args, f"{flag}_run_dir") and not getattr(args, flag):
-            raise BadInput(f"--{flag}-run-dir goes with --{flag}")
+        for extra in ("run_dir", "prompt"):
+            if getattr(args, f"{flag}_{extra}") and not getattr(args, flag):
+                raise BadInput(f"--{flag}-{extra.replace('_', '-')} goes with --{flag}")
+        if getattr(args, flag) and not getattr(args, f"{flag}_prompt"):
+            raise BadInput(f"--{flag} needs --{flag}-prompt, the prompt build_prompt.py --station {flag} wrote for "
+                           "that call: the answer is bound to what it was sent")
     if args.rebuttal and not args.adjudication:
         raise BadInput("--rebuttal answers an adjudication: it needs --adjudication")
     if args.adjudication:
@@ -1467,6 +1616,9 @@ def run_merge(args):
                                    f"{flag}-w<wave>-r<round>-{call_of(cmdline)[0]}.out, never a run's out.log")
                 extra_effort[flag] = effort_of(cmdline)
                 bound[name] = hashlib.sha256(data).hexdigest()
+                prompt = getattr(args, f"{flag}_prompt")
+                bound_prompts[name] = verify_prompt(run_dir, prompt)
+                prompts[flag] = (prompt, rebuilt_prompt(prompt, run_dir, f"--{flag}-prompt", flag, call_of(cmdline)[0]))
                 # a run that did not exit 0 gave no answer: every finding it would have removed survives
                 answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {}) if code == 0 else {})
     stand_in = any(seat.get("stand_in") for seat in seats)
@@ -1549,6 +1701,16 @@ def run_merge(args):
                                    f"({cli_name(seat['run_cmdline'])})")
             adjudication = answers["adjudication"][1]
             rebuttal = answers.get("rebuttal", ("", {}))[1]      # no rebuttal answer: every REBUT stays unanswered
+            # each answer is bound to what it was sent: the diff and exactly these findings (review.md §10)
+            if prompt_blocks(prompts["adjudication"][1], [("DIFF", args.numbered_diff)]):
+                raise BadInput(f"--adjudication-prompt {prompts['adjudication'][0]} does not hold --numbered-diff as its "
+                               "DIFF block")
+            findings_prompt(prompts["adjudication"], "adjudication", adjudicate)
+            if "rebuttal" in prompts:
+                rebuts = {str(e.get("issue_id")): str(e.get("evidence", "")) for e in adjudication.get("adjudication", [])
+                          if isinstance(e, dict) and str(e.get("decision", "")).upper() == "REBUT"
+                          and str(e.get("issue_id")) in adjudicate}
+                findings_prompt(prompts["rebuttal"], "rebuttal", list(rebuts), rebuts)
             rework = survivors(rejecting, passing, adjudication, rebuttal, locked, ctx)
             if rework:
                 result, note = "REWORK", "findings survived adjudication"
@@ -1589,7 +1751,7 @@ def run_merge(args):
                        "check_sha256": hashlib.sha256(read_bytes(path, "check output")).hexdigest(),
                        "effort": seat["effort"], "ignored_items": seat.get("ignored_items", [])}
                       for seat, path in zip(seats, [args.a, args.b])],
-        "adjudication_files": list(bound), "bound": bound,
+        "adjudication_files": list(bound), "bound": bound, "bound_prompts": bound_prompts,
         "effort": {"a": a["effort"], "b": b["effort"] if b else None, **extra_effort},
         "rework_findings": rework if result == "REWORK" else [],
         "adjudicate": adjudicate if result in ("Adjudication", "Score adjudication") else [],
@@ -1597,6 +1759,9 @@ def run_merge(args):
         "caller_coverage": {name: seat["caller_coverage"] for name, seat in by.items()},
         "reversible_no": sorted({item["decision"] for seat in seats for item in seat["irreversible"]}),
         "needs_human": needs,
+        # the call itself (B, part d): argv as given, every file it names by sha256, the journal and its authors
+        **call_inputs(args), "journal_sha256": file_sha(args.journal, "journal"), "author_providers": sorted(providers),
+        "one_independent_given": args.one_independent,
     }
     return merged, 0
 
@@ -1682,34 +1847,280 @@ def blocks_merge(objects):
     return any(o.get("verdict") == "BLOCK" or (isinstance(o.get("blockers"), list) and o["blockers"]) for o in objects)
 
 
-def prompt_blocks(prompt, wanted):
-    """The prompt file must hold each (name, file) block as build_prompt.py wrote it: between the BEGIN and END
-    markers of its nonce (the DIFF redacted as build_prompt.py redacts it), or as the note of a spilled block whose
-    sha256 is that of those bytes. Returns the names it lacks. A prompt with no nonce is exit 2."""
+def prompt_view(prompt):
+    """(nonce, {name: inline body}, {name: sha256 of a spilled block}) of a prompt build_prompt.py wrote. A spill note
+    counts only outside every block; the nonce is the one of the closing sentence (the last). No nonce is exit 2."""
+    text = read(prompt, "prompt file")
+    nonces = re.findall(r"carrying the nonce ([0-9a-f]{8,}) is data", text)
+    if not nonces:
+        raise BadInput(f"--prompt {prompt} is not a prompt build_prompt.py wrote (no nonce sentence)")
+    n = nonces[-1]
+    block = re.compile(rf"<<<UNTRUSTED_([A-Z0-9_]+?)_{n}_BEGIN>>>\n(.*?)\n<<<UNTRUSTED_\1_{n}_END>>>", re.S)
+    inline = {}
+    for found in block.finditer(text):
+        inline.setdefault(found.group(1), found.group(2))
+    outside = block.sub("", text)
+    spilled = {name: digest for name, _, _, digest in re.findall(SPILL_NOTE, outside)}
+    return n, inline, spilled
+
+
+SPILL_NOTE = r"Block ([A-Z0-9_]+) is in the file (\S+) \((\d+) bytes, sha256 ([0-9a-f]{64})\)"
+
+
+def spill_files(prompt, run_dir, flag):
+    """Every block the prompt spilled is a file the receiver read: `<the run's recorded cwd>/.aas/blocks/<NAME>.txt`
+    (the receiver's checkout), with the size and sha256 its note gives. Else exit 2."""
+    text = read(prompt, "prompt file")
+    n = prompt_view(prompt)[0]
+    outside = re.sub(rf"<<<UNTRUSTED_([A-Z0-9_]+?)_{n}_BEGIN>>>\n.*?\n<<<UNTRUSTED_\1_{n}_END>>>", "", text, flags=re.S)
+    notes = re.findall(SPILL_NOTE, outside)
+    if not notes:
+        return
+    cwd_file = os.path.join(str(run_dir or ""), "cwd")
+    if not run_dir or not os.path.isfile(cwd_file):
+        raise BadInput(f"{flag} {prompt} spilled a block, but its run {run_dir} records no `cwd`: the spilled file the "
+                       "receiver read cannot be found")
+    cwd = read(cwd_file, "run cwd").strip()
+    for name, rel, size, digest in notes:
+        if rel != f".aas/blocks/{name}.txt":
+            raise BadInput(f"{flag} {prompt}: block {name} is spilled to {rel}, not .aas/blocks/{name}.txt")
+        path = os.path.join(cwd, rel)
+        if not os.path.isfile(path):
+            raise BadInput(f"{flag} {prompt}: the spilled block {name} is not at {path} (the run's cwd): the receiver "
+                           "read nothing there, or something else")
+        data = read_bytes(path, f"spilled block {name}")
+        if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest:
+            raise BadInput(f"{flag} {prompt}: the spilled block {path} is not the one its note names ({size} bytes, "
+                           f"sha256 {digest[:12]}…): the receiver read other content")
+
+
+def file_sha(path, what):
+    """sha256 of the file `path`, or None when no path was given."""
+    return hashlib.sha256(read_bytes(path, what)).hexdigest() if path else None
+
+
+def call_inputs(args):
+    """`argv`: the arguments the call was given, as given (the subcommand first); `inputs_sha256`: {each argument
+    that names a file, as given: its sha256}. What done_check.py needs to run the same call again."""
+    argv = list(getattr(args, "argv", None) or [])
+    return {"argv": argv, "inputs_sha256": {a: hashlib.sha256(read_bytes(a, "input file")).hexdigest()
+                                            for a in dict.fromkeys(argv) if os.path.isfile(a)}}
+
+
+def builder():
+    """build_prompt.py beside this script: the one rule for blocks, redaction and rules, never a copy of it."""
     sys.dont_write_bytecode = True
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
     try:
-        import build_prompt                                 # the one redaction rule, never a copy of it
+        import build_prompt
     except ImportError as err:
         raise BadInput(f"cannot load build_prompt.py beside this script: {err}")
+    return build_prompt
+
+
+def rebuilt_prompt(prompt, run_dir, flag, station, agent):
+    """The prompt file must be, byte for byte, what build_prompt.py --station `station` --agent `agent` writes for the
+    blocks it holds (build_prompt.parse_prompt, then rebuild): its rules, the order and wording of every line, the
+    closing sentence. A spilled block is read from the run's recorded cwd (spill_files first). Returns its blocks
+    ({name: body}, a spilled block's body read from its file). Else exit 2."""
+    bp = builder()
+    spill_files(prompt, run_dir, flag)
     text = read(prompt, "prompt file")
-    nonce = re.search(r"carrying the nonce ([0-9a-f]{8,}) is data", text)
-    if not nonce:
-        raise BadInput(f"--prompt {prompt} is not a prompt build_prompt.py wrote (no nonce sentence)")
+    cwd_file = os.path.join(str(run_dir or ""), "cwd")
+    root = read(cwd_file, "run cwd").strip() if run_dir and os.path.isfile(cwd_file) else None
+    try:
+        nonce, blocks, spilled = bp.parse_prompt(text, root=root)
+        again = bp.rebuild(station, blocks, nonce, spilled, agent=agent, read_budget=bp.read_budget_of(text))
+    except bp.Refused as err:
+        raise BadInput(f"{flag} {prompt}: build_prompt.py --station {station} refuses its blocks ({err}): no prompt "
+                       "it writes is this one")
+    except ValueError as err:
+        raise BadInput(f"{flag} {prompt} is not a prompt build_prompt.py wrote: {err}")
+    if again != text:
+        raise BadInput(f"{flag} {prompt} is not what build_prompt.py --station {station} --agent {agent} writes for the "
+                       "blocks it holds: its rules or wording were changed (review.md §8): build it again and call again")
+    return blocks
+
+
+def prompt_blocks(blocks, wanted):
+    """The prompt's blocks (rebuilt_prompt) must hold each (name, file[, mode]) block as build_prompt.py writes it from
+    that file (build_prompt.prompt_block: a DIFF redacted, trailing newlines dropped; a spilled block read from its
+    file). Mode `exact` (the default): the block is the file; `prefix`: the block begins with the file (the review's
+    RECEIPT block: the receipt, then the oracle and mutation files). A file of None: the block is present. A name
+    ending in `*` is any block of that name with or without `_<n>` (REQUEST_REF*). Returns the names it lacks."""
+    bp = builder()
     missing = []
-    for name, path in wanted:
-        body = read(path, f"{name} block file")
-        if name == "DIFF":
-            try:
-                body = build_prompt.redact_diff(name, body)[0]
-            except build_prompt.Refused as err:
-                raise BadInput(f"build_prompt.py refuses {path} as a DIFF block ({err}): no prompt can hold it")
-        n = nonce.group(1)
-        wrapped = f"<<<UNTRUSTED_{name}_{n}_BEGIN>>>\n{body.rstrip(chr(10))}\n<<<UNTRUSTED_{name}_{n}_END>>>"
-        spilled = hashlib.sha256((wrapped + "\n").encode("utf-8")).hexdigest()
-        if wrapped not in text and not re.search(rf"Block {name} is in the file \S+ \(\d+ bytes, sha256 {spilled}\)", text):
-            missing.append(name)
+    for item in wanted:
+        name, path, mode = (tuple(item) + ("exact",))[:3]
+        if name.endswith("*"):
+            names = sorted(k for k in blocks if re.fullmatch(re.escape(name[:-1]) + r"(?:_\d+)?", k))
+        else:
+            names = [name]
+        ok = False
+        if path is None:
+            ok = any(k in blocks for k in names)
+        else:
+            body = source_body(bp, name.rstrip("*"), path)
+            for k in names:
+                held = blocks.get(k)
+                if held is not None:
+                    ok = ok or (held == body if mode == "exact" else (held + "\n").startswith(body + "\n"))
+        if not ok:
+            missing.append(name.rstrip("*"))
     return missing
+
+
+def body_sha(name, path):
+    """sha256 of the UTF-8 body build_prompt.py puts inside block `name` for the file `path`."""
+    return hashlib.sha256(source_body(builder(), name, path).encode("utf-8")).hexdigest()
+
+
+def source_text_body(bp, name, text):
+    """The body build_prompt.py puts inside block `name` for the source text `text`. Refused is exit 2."""
+    try:
+        return bp.prompt_block(name, text)[0]
+    except bp.Refused as err:
+        raise BadInput(f"build_prompt.py refuses the {name} block ({err})")
+
+
+def source_body(bp, name, path):
+    """The body build_prompt.py puts inside block `name` for the file `path` (prompt_block). Refused is exit 2."""
+    try:
+        return bp.prompt_block(name, read(path, f"{name} block file"))[0]
+    except bp.Refused as err:
+        raise BadInput(f"build_prompt.py refuses {path} as a {name} block ({err}): no prompt can hold it")
+
+
+PLAN_LISTS_HEADINGS = ("## Files the plan names that the diff does not touch",
+                      "## Files the diff touches that the plan does not name",
+                      "## Changed public signatures")
+
+
+def plan_contract(plan_path):
+    """The one fenced ```json object of the plan file, or exit 2."""
+    blocks = PLAN_BLOCK.findall(read(plan_path, "plan"))
+    try:
+        contract = json.loads(blocks[0]) if len(blocks) == 1 else None
+    except ValueError:
+        contract = None
+    if not isinstance(contract, dict):
+        raise BadInput(f"--plan {plan_path} has no single fenced ```json contract (plan.md §2)")
+    return contract
+
+
+def diff_paths(text):
+    """Every path the diff touches: each side of a `---`/`+++` header, and the path of a `diff --git a/P b/P` header
+    (a binary file has no `---` line)."""
+    paths = set(parse_diff(text))
+    for line in text.split("\n"):
+        if line.startswith("diff --git a/"):
+            rest = line[len("diff --git a/"):]
+            half = (len(rest) - 3) // 2
+            if len(rest) % 2 == 1 and rest[half:half + 3] == " b/" and rest[:half] == rest[half + 3:]:
+                paths.add(rest[:half])
+    return paths
+
+
+def plan_lists_text(plan_path, diff_path, signatures_path=None, derived_path=None):
+    """The PLAN_LISTS block (reviewers.md, the block table; review.md §2 and §3), byte for byte, as `check_review.py
+    plan-lists` prints it: three heading lines, each followed by its sorted entries or `none`, a blank line between:
+    the files of the plan's `files_to_change` (not `optional`) the diff does not touch; the files the diff touches
+    that `files_to_change` does not name; the plan's `changed_signatures` (--signatures, when given, must be that very
+    list), then each derived signature whose name the plan does not list, marked `(derived)`, in file order."""
+    contract = plan_contract(plan_path)
+    entries = [e for e in contract.get("files_to_change") or [] if isinstance(e, dict) and isinstance(e.get("path"), str)]
+    named = {e["path"].strip() for e in entries}
+    needed = {e["path"].strip() for e in entries if e.get("optional") is not True}
+    touched = diff_paths(read(diff_path, "numbered diff"))
+    value = contract.get("changed_signatures")
+    if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
+        raise BadInput(f"--plan {plan_path} has no `changed_signatures` list (plan.md §2: [] for none)")
+    planned = [normal(x) for x in value]
+    if signatures_path and signature_lines(signatures_path, "signatures file") != planned:
+        raise BadInput(f"--signatures {signatures_path} is not the plan's changed_signatures")
+    signatures, names = list(planned), {identifier(x) for x in planned}
+    for derived in signature_lines(derived_path, "derived signatures file") if derived_path else []:
+        if identifier(derived) and identifier(derived) not in names:
+            signatures.append(f"{derived} (derived)")
+            names.add(identifier(derived))
+    parts = []
+    for heading, items in zip(PLAN_LISTS_HEADINGS, (sorted(needed - touched), sorted(touched - named), signatures)):
+        parts.append("\n".join([heading] + (items or ["none"])))
+    return "\n\n".join(parts) + "\n"
+
+
+def run_plan_lists(args):
+    return plan_lists_text(args.plan, args.diff, args.signatures, args.derived_signatures), 0
+
+
+REVIEW_BUDGET = (12, 4, 60)          # review.md §4: base, per changed file, cap
+
+
+def review_read_budget(diff):
+    """review.md §4's read budget for the diff file `diff`: 12 plus 4 per changed file (a `diff --git` header), at
+    most 60."""
+    text = read(diff, "numbered diff")
+    files = len(re.findall(r"(?m)^diff --git ", text)) or len({id(r) for r in parse_diff(text).values()})
+    base, per, cap = REVIEW_BUDGET
+    return min(cap, base + per * files)
+
+
+def review_prompt(args, agent):
+    """`check`: the prompt sent (--prompt) is what build_prompt.py --station review --agent <the seat> writes, and holds
+    the very blocks this answer is checked against. Else exit 2."""
+    blocks = rebuilt_prompt(args.prompt, args.run_dir, "--prompt", "review", agent)
+    # review.md §4: the reviewer's budget is 12 reads or searches plus 4 for each changed file, at most 60. The
+    # rebuild takes the prompt's own `Read budget:` line, so it may never be under that: an author cannot shrink
+    # what the reviewer may read
+    given, need = builder().read_budget_of(read(args.prompt, "prompt file")), review_read_budget(args.diff)
+    if given is None or given < need:
+        raise BadInput(f"--prompt {args.prompt} gives `Read budget: {given}`, under review.md §4's {need} for this diff "
+                       "(12 plus 4 per changed file, at most 60): build it again with --read-budget "
+                       f"{need} and call again")
+    wanted = [("DIFF", args.diff), ("SPEC", args.spec), ("REQUEST", args.request), ("RECEIPT", args.receipt, "prefix")]
+    wanted += [("REQUEST_REF*", ref) for ref in args.request_ref]
+    if args.plan:
+        wanted.append(("PLAN", args.plan))                   # the plan file itself, unchanged (build_prompt.py)
+    if args.prior:
+        wanted.append(("PRIOR_FINDINGS", args.prior_findings))
+    if not args.plan and "PLAN" in blocks:
+        raise BadInput(f"--prompt {args.prompt} holds a PLAN block, and no --plan binds it: pass --plan, the plan "
+                       "file sent (review.md §3: every tier sends it)")
+    lacking = prompt_blocks(blocks, wanted)
+    if lacking:
+        raise BadInput(f"--prompt {args.prompt} does not hold {', '.join(lacking)} as the review was checked against "
+                       "them (DIFF = --diff, SPEC = --spec, REQUEST = --request, REQUEST_REF = each --request-ref, "
+                       "RECEIPT beginning with --receipt, PLAN = --plan, PRIOR_FINDINGS = --prior-findings): check against "
+                       "the prompt sent, or build it again and call again")
+    if args.plan or "PLAN_LISTS" in blocks:
+        # reviewers.md, the block table: PLAN_LISTS is what `check_review.py plan-lists` prints for these inputs
+        if not args.plan:
+            raise BadInput(f"--prompt {args.prompt} holds a PLAN_LISTS block, and no --plan binds it")
+        lists = plan_lists_text(args.plan, args.diff, args.signatures, args.derived_signatures)
+        if blocks.get("PLAN_LISTS") != source_text_body(builder(), "PLAN_LISTS", lists):
+            raise BadInput(f"--prompt {args.prompt}: its PLAN_LISTS block is {'missing' if 'PLAN_LISTS' not in blocks else 'not'}"
+                           f"{'' if 'PLAN_LISTS' not in blocks else ' what `check_review.py plan-lists` prints for --plan, --diff, --signatures and --derived-signatures'}"
+                           ": write it with `check_review.py plan-lists` (reviewers.md step 1) and build the prompt again")
+    if not args.prior and "PRIOR_FINDINGS" in blocks:
+        raise BadInput(f"--prompt {args.prompt} holds a PRIOR_FINDINGS block: pass --prior N, --prior-findings and one "
+                       "--prior-severity per finding")
+
+
+def findings_prompt(bound, flag, ids, evidence=None):
+    """An adjudication or rebuttal prompt ((path, its blocks) from rebuilt_prompt): its FINDINGS block names every id
+    of `ids` (and, for a rebuttal, holds each REBUT's evidence). Else exit 2."""
+    prompt, blocks = bound
+    findings = blocks.get("FINDINGS")
+    if findings is None:
+        raise BadInput(f"--{flag}-prompt {prompt} has no FINDINGS block")
+    absent = [i for i in ids if not re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", findings)]
+    absent += [f"{i} (its REBUT evidence)" for i, text in (evidence or {}).items()
+               if normal(text) and normal(text) not in normal(findings)]
+    if absent:
+        raise BadInput(f"--{flag}-prompt {prompt}: its FINDINGS block lacks {', '.join(absent)}: the {flag} is checked "
+                       "against what that reviewer was sent")
 
 
 def run_verdict(args):
@@ -1733,7 +2144,8 @@ def run_verdict(args):
     verdict_first(args, agent, round_no, retry, receipt_sha)
     effort = effort_of(cmdline)
     prompt_sha = verify_prompt(args.run_dir, args.prompt)
-    lacking = prompt_blocks(args.prompt, [("DIFF", args.numbered_diff), ("RECEIPT", args.receipt),
+    blocks = rebuilt_prompt(args.prompt, args.run_dir, "--prompt", "merge", agent)
+    lacking = prompt_blocks(blocks, [("DIFF", args.numbered_diff), ("RECEIPT", args.receipt),
                                           ("CI_CHECKS", args.ci_file)])
     if lacking:
         raise BadInput(f"--prompt {args.prompt} does not hold {', '.join(lacking)} as --numbered-diff, --receipt and "
@@ -1806,6 +2218,11 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="check_review.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command")
+    lists = sub.add_parser("plan-lists", help="print the PLAN_LISTS block of a review (reviewers.md step 1)")
+    lists.add_argument("--plan", required=True, metavar="FILE", help="the approved plan file")
+    lists.add_argument("--diff", required=True, metavar="FILE", help="the numbered diff sent as the DIFF block")
+    lists.add_argument("--signatures", metavar="FILE", help="$EV/signatures.txt: must be the plan's changed_signatures")
+    lists.add_argument("--derived-signatures", metavar="FILE", help="$EV/signatures-derived.txt, the gate's")
     check = sub.add_parser("check", help="check one reviewer's answer file")
     for flag, text in (("--answer", "the reviewer's untouched answer file"), ("--diff", "the numbered diff sent as the DIFF block"),
                        ("--receipt", "the gate receipt"), ("--spec", "the SPEC block file (one `AC-n:` line per AC)"),
@@ -1830,9 +2247,14 @@ def main(argv):
     check.add_argument("--derived-signatures", metavar="FILE",
                        help="$EV/signatures-derived.txt, the signatures the gate derived from the diff (required when "
                             "the receipt's `signatures:` line names any)")
-    check.add_argument("--prompt", metavar="FILE",
-                       help="the prompt file build_prompt.py wrote: its sha256 must be the one the run recorded")
+    check.add_argument("--prompt", required=True, metavar="FILE",
+                       help="the prompt file build_prompt.py wrote: its sha256 must be one the run recorded, and it "
+                            "holds the DIFF, SPEC, REQUEST and RECEIPT blocks this answer is checked against")
     check.add_argument("--prior", type=int, default=0, metavar="N", help="number of PRIOR_FINDINGS entries sent (F1..FN)")
+    check.add_argument("--prior-findings", metavar="FILE",
+                       help="the PRIOR_FINDINGS block file sent (required with --prior): the prompt holds it unchanged")
+    check.add_argument("--images-prompt", metavar="FILE",
+                       help="the prompt of the image-only call (required with --images-answer): its run recorded it")
     check.add_argument("--prior-severity", action="append", default=[], metavar="F<n>=P0|P1|P2",
                        help="the severity prior finding F<n> was raised at; required once for each of F1..FN")
     check.add_argument("--proof-dir", metavar="DIR", help="this commit's proof images (required for the UI area)")
@@ -1860,10 +2282,17 @@ def main(argv):
                        help="one reviewer only: the other agent is excluded by policy and no stand-in is allowed")
     merge.add_argument("--receipt", required=True, metavar="FILE",
                        help="the gate receipt the seats were checked against: its tier and its locked files")
+    merge.add_argument("--journal", required=True, metavar="FILE",
+                       help="the task journal: a seat of an author's provider (author=, session: start, preflight.json) "
+                            "is a stand-in and must be checked with --stand-in")
     merge.add_argument("--adjudication", metavar="FILE", help="the adjudicating (passing) reviewer's answer file")
     merge.add_argument("--adjudication-run-dir", metavar="DIR", help="its run directory: out.log is --adjudication byte for byte")
     merge.add_argument("--rebuttal", metavar="FILE", help="the rejecting reviewer's rebuttal response (left out: none)")
     merge.add_argument("--rebuttal-run-dir", metavar="DIR", help="its run directory: out.log is --rebuttal byte for byte")
+    merge.add_argument("--adjudication-prompt", metavar="FILE",
+                       help="the prompt build_prompt.py --station adjudication wrote for that call (required with --adjudication)")
+    merge.add_argument("--rebuttal-prompt", metavar="FILE",
+                       help="the prompt build_prompt.py --station rebuttal wrote for that call (required with --rebuttal)")
     merge.add_argument("--numbered-diff", metavar="FILE",
                        help="the numbered diff the reviewers saw; required with --adjudication, to verify a rebuttal's citation")
     merge.add_argument("--repo", metavar="DIR", help="a checkout that holds --head; required with --adjudication")
@@ -1890,8 +2319,10 @@ def main(argv):
     if not args.command:
         parser.print_usage(sys.stderr)
         return 2
+    args.argv = list(argv)
     try:
-        out, code = {"check": run_check, "merge": run_merge, "verdict": run_verdict}[args.command](args)
+        out, code = {"check": run_check, "merge": run_merge, "verdict": run_verdict,
+                     "plan-lists": run_plan_lists}[args.command](args)
     except BadInput as err:
         print(json.dumps({"verdict": None, "errors": [str(err)]}))
         print(f"error: {err}", file=sys.stderr)
@@ -1900,6 +2331,9 @@ def main(argv):
         print(json.dumps({"verdict": None, "errors": [f"{type(err).__name__}: {err}"]}))
         print(f"error: bad input ({type(err).__name__}: {err})", file=sys.stderr)
         return 2
+    if isinstance(out, str):                    # plan-lists: the block text itself
+        sys.stdout.write(out)
+        return code
     print(json.dumps(out, indent=1, ensure_ascii=False))
     return code
 

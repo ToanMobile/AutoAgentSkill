@@ -8,7 +8,11 @@ entirely one placeholder (`${...}`, `$NAME`, `{...}`, `{{...}}`, `%s`,
 
 sec_002(path, text) is the one SEC-002 rule: a name holding password, passwd,
 secret, token or api_key given a value (static_check.py's SEC-002 and
-build_prompt.py import it; its text is in static_check.py's help).
+build_prompt.py import it; its text is in static_check.py's help);
+sec_002_values(path, text) gives the values it matched. is_placeholder(value)
+is True for a value that is entirely a fixture placeholder (`test`,
+`fake-token`, `xxxx`, `***`, `<token>`, `${TOKEN}`): the one exception
+static_check.py makes for SEC-002 in a test file.
 
 clean_env() builds the allowlisted environment of `run_logged.py --clean-env`
 and of oracle.py: PATH, HOME, the user and locale variables, CI, and the
@@ -76,7 +80,13 @@ SEC_002_BARE = re.compile(
 )
 CONFIG_FILES = (".properties", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env")
 BARE_NOT_VALUE = {"true", "false", "yes", "no", "on", "off", "null", "none", "nil", "~"}
-SEC_002_PLACEHOLDER = re.compile(PLACEHOLDER + r"|\$\{\{.*\}\}")
+# A value that is only a template reference, whose name is `[A-Za-z_][\w.-]*` (spaces allowed only just inside
+# `{{ }}` and `${{ }}`): `${DB_PASSWORD}`, `$DB_PW`, `{{ secrets.TOKEN }}`, `${{ secrets.TOKEN }}`, `{name}`, `%s`,
+# `%(name)s`, `<token>`. A bracket around anything else (`<prod-db-pass-Zq81!x>`, `${a b}`) is not a reference.
+TEMPLATE_NAME = r"[A-Za-z_][\w.-]*"
+TEMPLATE_REF = (r"(?:\$\{" + TEMPLATE_NAME + r"\}|\$[A-Za-z_][A-Za-z0-9_]*|\$?\{\{[ \t]*" + TEMPLATE_NAME
+                + r"[ \t]*\}\}|\{" + TEMPLATE_NAME + r"\}|%s|%\([A-Za-z_][A-Za-z0-9_]*\)s|<" + TEMPLATE_NAME + r">)")
+SEC_002_PLACEHOLDER = re.compile(TEMPLATE_REF)
 # A name whose last word is one of these names a label, a setting or a location, not a secret
 # (`password_label`, `passwordHint`, `token_type`, `api_key_header`, `SECRET_SCREEN_TITLE`).
 NOT_SECRET_LAST = {"label", "labels", "hint", "title", "type", "header", "name", "field", "url", "uri", "path",
@@ -94,21 +104,52 @@ def secret_name(key):
     return re.search(SECRET_WORD, "_".join(w for w in words if w not in NOT_SECRET_WORDS), re.I) is not None
 
 
-def sec_002(path, text):
-    """True when the line gives a secret-like name a value that is not a placeholder.
+def sec_002_values(path, text):
+    """The values the line gives a secret-like name, each not a placeholder: the SEC-002 hits, [] for none.
 
     `path` decides only whether the unquoted form counts (a config file); give "" for text of no file."""
     def value(v):
         return not SEC_002_PLACEHOLDER.fullmatch(v)
-    if any(secret_name(m.group("key")) and value(m.group("dq") or m.group("sq")) for m in SEC_002.finditer(text)):
-        return True
+    hits = [v for m in SEC_002.finditer(text) if secret_name(m.group("key"))
+            for v in [m.group("dq") or m.group("sq")] if value(v)]
     name = (path or "").rsplit("/", 1)[-1].lower()
-    if name and (name.endswith(CONFIG_FILES) or name.startswith(".env")):
+    if not hits and name and (name.endswith(CONFIG_FILES) or name.startswith(".env")):
         m = SEC_002_BARE.match(text)
         if m and secret_name(m.group("key")):
             v = m.group("val").rstrip(",")
-            return len(v) >= 4 and v.lower() not in BARE_NOT_VALUE and value(v)
-    return False
+            if len(v) >= 4 and v.lower() not in BARE_NOT_VALUE and value(v):
+                hits.append(v)
+    return hits
+
+
+def sec_002(path, text):
+    """True when the line gives a secret-like name a value that is not a placeholder (sec_002_values)."""
+    return bool(sec_002_values(path, text))
+
+
+# ---- fixture placeholders ---------------------------------------------------------------------
+# A test file's value that is entirely a fixture placeholder shows no real secret (static_check.py's SEC-002 in
+# a test file): a mask (`xxx…`, `***`), a template (`<…>`, `${…}`, PLACEHOLDER), or words that are each one of
+# FIXTURE_WORDS (at most 4 digits after it), a secret word (the same) or 1 to 4 digits, with at least one of FIXTURE_WORDS
+# (`test`, `fake-token`, `dummy_password_123`, `changeme`). Anything else (`hunter2`, `my-test-abc9f`) is not.
+FIXTURE_WORDS = ("example", "dummy", "test", "fake", "changeme")
+FIXTURE_MASK = re.compile(r"(?:[xX]{3,}|\*{3,}|" + TEMPLATE_REF + r")(?:[-_.:/ ](?:[xX]{3,}|\*{3,}))*")
+FIXTURE_TOKEN = re.compile(r"(?i)(" + "|".join(FIXTURE_WORDS) + r")\d{0,4}|(?:password|passwd|pass|pwd|pw|secret"
+                           r"|token|api|key|apikey)\d{0,4}|\d{1,4}")
+
+
+def is_placeholder(value):
+    """True when the value (quotes around it ignored) is entirely a fixture placeholder (FIXTURE_WORDS above)."""
+    v = str(value or "").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1].strip()
+    if not v:
+        return False
+    if FIXTURE_MASK.fullmatch(v) or SEC_002_PLACEHOLDER.fullmatch(v):
+        return True
+    words = [w for w in re.split(r"[-_.:/ ]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", v)) if w]
+    found = [FIXTURE_TOKEN.fullmatch(w) for w in words]
+    return bool(words) and all(found) and any(f.group(1) for f in found)
 
 
 # ---- the clean environment ---------------------------------------------------------------------

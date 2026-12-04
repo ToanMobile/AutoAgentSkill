@@ -7,7 +7,8 @@ Usage:
                   [--gate-file PATH]... [--scope-add PATH]... [--dep-advisories N]
                   [--proof-not-needed WHY] [--visual-pair BEFORE=AFTER]... [--coverage TEXT]
                   [--trial-merge-of SHA] [--sec001-confirmed PATH:LINE=N<k>]...
-                  [--sec002-confirmed PATH:LINE=N<k>]... [--runs <G>] [--ci-run $EV/ci-run-<id>.json]...
+                  [--sec002-confirmed PATH:LINE=N<k>]... [--runs <G>] [--runs-register $RUNS]
+                  [--ci-run $EV/ci-run-<id>.json]...
 
 Run it from the root of the checkout under gate, with the tree committed, or
 pass that checkout as --repo DIR (relative <G>, --journal, --plan and --ev are
@@ -19,7 +20,8 @@ prints the receipt. "This gate" below means written after <G>/static.txt.
 
 Computed, never declared:
   base, head, clean tree, and HEAD unchanged since <G> was named; `check_plan.py
-  selfcheck` of the plan, which must PASS (plan.md §4); `check_plan.py
+  selfcheck` of the plan, which must PASS (plan.md §4; an adopted PR, task
+  pr-<n>, with `--head HEAD`); `check_plan.py
   verify-approved`, for every kind and tier (not exit 0: UNVERIFIED); hidden files
   (skip-worktree, assume-unchanged); the diff fingerprint (diff_fingerprint.py);
   the change set against the scope of the newest `spec:` journal line
@@ -28,11 +30,19 @@ Computed, never declared:
   and a `decision:` line naming `scope=<it>`;
   the risk areas: the plan's `risk_areas` plus the areas a changed path or an
   added production line shows (production.md §1; AREA_CONTENT: SQL, routes,
-  payment SDKs, SwiftUI/Compose/Flutter views; auth code on added or removed
-  lines for SEC); one the plan does not declare active is `BLOCKED: plan:
-  undeclared risk area`;
+  payment SDKs, SwiftUI/Compose/Flutter views, outbound HTTP/gRPC client calls
+  for RELY, metric and tracing calls (not log calls) for OBS; auth code on added or removed lines
+  for SEC; a removed response or serializer field for API; a SQL query for
+  PERF or DATA, either answering it: a SELECT, a WHERE, JOIN, GROUP BY or
+  ORDER BY line in a string, or any changed line within 3 lines of a SQL
+  keyword line in the head or base file); one the plan does not declare active is
+  `BLOCKED: plan: undeclared risk area`;
   the merge risk per area SEC, DATA, API, ROLLOUT: `found <path:line> (<what>)`,
-  `none` or `cannot tell` (gate.md step 2), on the receipt and as `merge_risk`
+  `none` or `cannot tell` (gate.md step 2; ROLLOUT reads the plan's flag on
+  added non-comment production lines and needs a literal default off to be
+  `none`: a line that negates or compares the flag, or a value neither on nor
+  off, is `cannot tell`),
+  on the receipt and as `merge_risk`
   in receipt.json; it never blocks the gate (done_check.py blocks the merge);
   the changed public symbols, written to $EV/signatures-derived.txt
   (`<name> — <added|removed|changed> <path>:<line>`), and how many removed or
@@ -50,7 +60,9 @@ Computed, never declared:
   `decision:` with `home_allow=<path>`); each --ci-run file (gate.md step 7:
   a read-only token, local actions checked too, an artifact commit of test
   or golden data only);
-  a command's duration against gate_total_minutes of .aas/config (default 30);
+  a cmd-* command's duration and --total against gate_total_minutes of
+  .aas/config (default 30); an oracle, mutation or CI-watch wait's against
+  3600 s, and an oracle or mutation run killed there (exit 124) is `timeout`;
   in scoped mode, every test file of the dependants output run by the scoped
   test command;
   the secret scanners: gitleaks and trufflehog when installed, whether or not
@@ -69,7 +81,10 @@ Computed, never declared:
   flag may differ), or every test its log names as failed matches a glob of
   `timing_sensitive_tests` in the main checkout's .aas/config, with the same
   command (then a `retried:` line); an earlier finding of a scanner, oracle
-  exit 2 or 3, and a survived mutation stand too; in
+  exit 2 or 3, and a survived mutation stand too; any other earlier non-zero
+  oracle exit and any earlier mutation-auto run on the same head are
+  UNVERIFIED; with --runs-register $RUNS, a run directory under <G> that the
+  register lists and that is gone is UNVERIFIED; in
   scoped mode the run directory <G>/dependants that computed the dependant
   set, unless the test command computes it itself (`--findRelatedTests`,
   `vitest related`, `nx affected`, `turbo … --filter=...[`, `pnpm --filter "...[`);
@@ -108,6 +123,12 @@ Computed, never declared:
   json sha256` line and agreeing), in which the AC kills at least one mutant, else <G>/mutation-AC-<n> (`oracle.py mutate
   --base <base> --spec <G>/ORACLE.json --ac AC-<n> --patch
   $EV/mutation-AC-<n>.diff`, exit 0 with `mutation: AC-<n> killed by <test>`);
+  for kind refactor or config and for an adopted PR, a kill in every changed
+  production file that has a mechanical mutant (oracle.py's auto_candidates),
+  from <G>/mutation-auto's `mutation file: <path> killed=<k> survived=<s>
+  inconclusive=<i>` lines (refactor, config: `--tests $G/guard-tests.json`,
+  a JSON list of {name, cmd} of the plan's tests or pinned guards, which the
+  run's `oracle: guard tests (--tests):` line repeats);
   area evidence $EV/prod-<AREA>-<n>.log of this gate with run_logged.py's
   exit and clean-env lines in it (PERF: p50=, p95=, p99= or count=, and
   data_size= or concurrency=; `indicative` prints `PERF: indicative`), or
@@ -257,6 +278,17 @@ AREA_CONTENT = {
                          r"\bcom\.android\.billingclient\b")],
     "UI": [re.compile(r"^\s*import\s+SwiftUI\b|:\s*View\s*\{|\bsome\s+View\b|@Composable\b|"
                       r"\bextends\s+(?:StatelessWidget|StatefulWidget)\b|\bWidget\s+build\(")],
+    # A new outbound HTTP or gRPC client call (C5): an HTTP client library call, a bare fetch(, a gRPC channel or stub.
+    "RELY": [re.compile(r"\b(?:requests|httpx|aiohttp|axios|got|ky|superagent|urllib3|reqwest|ureq)\.(?:get|post|put|"
+                        r"patch|delete|head|request|options|stream|Session|Client|AsyncClient|ClientSession|PoolManager)"
+                        r"\s*\(|(?<![\w.$])(?:fetch|axios)\(|\burlopen\(|\bhttp\.(?:Get|Post|PostForm|Head|NewRequest\w*)\(|"
+                        r"\bnew\s+(?:OkHttpClient|RestTemplate|HttpClient|XMLHttpRequest)\b|\bWebClient\.(?:create|builder)\(|"
+                        r"\bURLSession\.shared\b|\bAF\.request\(|\bgrpc\.(?:Dial|DialContext|NewClient|insecure_channel|"
+                        r"secure_channel)\(|\bManagedChannelBuilder\b|\b\w*pb\.New\w+Client\(|_pb2_grpc\.\w+Stub\(")],
+    # A new metric or tracing call (C5): a metrics or tracing client. A log call alone does not raise OBS.
+    "OBS": [re.compile(r"\b(?:metrics|statsd|meter|prometheus|prom|otel|opentelemetry|tracer|registry)\.(?:\w+\.)*"
+                       r"(?:counter|gauge|histogram|timer|summary|increment|incr|decrement|observe|record|inc|"
+                       r"start_span|startSpan|start_as_current_span|create_counter|create_histogram)\w*\(")],
     # Authentication and authorisation (merge risk SEC): read on added AND removed production lines.
     "SEC": [re.compile(r"(?i)authori[sz]|authenticat|permission|jwt|jsonwebtoken|(?<![a-z])sessions?(?![a-z])|"
                        r"csrf|xsrf|\bbcrypt\b|\bscrypt\b|\bargon2\w*|\bpbkdf2\w*|password_?hash|hash_?password|"
@@ -268,6 +300,48 @@ AREA_CONTENT = {
                        r"\bhasAuthority\(|\b(?:check|require|has|is)_?(?:any_?)?[Rr]oles?\b|"
                        r"\brole\s*(?:==|!=|===|!==)|\.roles?\s*(?:==|!=|===|!==|\.includes\(|\.contains\()")],
 }
+# C5: a SQL query (SELECT … FROM on one line, an upper-case SELECT that opens a line or a string, a lower-case
+# `select <x>` that opens a string, or an upper-case WHERE, JOIN, GROUP BY or ORDER BY line inside a string) on a
+# changed production line; either PERF or DATA declared active answers it. SQL_CONTEXT (S-m3): a changed line counts
+# too when the head file (the base file, for a removed line) holds a SQL keyword line within SQL_NEAR lines of it.
+SQL_QUERY = [re.compile(r"(?i)(?:^|[\"'`(])\s*select\s+(?:distinct\s+)?\S.*?\bfrom\s+[\w\"`\[\].]"),
+             re.compile(r"(?:^|[\"'`(])\s*SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w\"`.\[\]]+\s*(?:,|$))"),
+             re.compile(r"[\"'`]\s*select\s+\S"),
+             re.compile(r"(?:^|[\"'`(])\s*(?:WHERE|(?:(?:NATURAL|LEFT|RIGHT|FULL|INNER|OUTER|CROSS)\s+)*JOIN|"
+                        r"GROUP\s+BY|ORDER\s+BY)\s+[\w\"`\[(*]")]
+SQL_CONTEXT = re.compile(r"^\s*(?:[\w.\[\]]+\s*(?:=|\+=|:=)\s*)?\(?\s*[rbfuRBFU]{0,2}[\"'`]*\s*(?:SELECT|FROM|WHERE|"
+                         r"(?:(?:NATURAL|LEFT|RIGHT|FULL|INNER|OUTER|CROSS)\s+)*JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM|"
+                         r"GROUP\s+BY|ORDER\s+BY|HAVING|UNION)\s+[\w\"`\[(*]")
+SQL_NEAR = 3
+EITHER_CONTENT = [(("PERF", "DATA"), SQL_QUERY, "SQL query")]
+# C5: a removed or renamed field of a response type or serializer: a removed production line, not added back as it was,
+# that carries a serialisation name, or that declares a field in a file named for responses, serializers or DTOs.
+SERIAL_FIELD = re.compile(r"json:\"[^\"-]|@JsonProperty\b|@SerializedName\(|@SerialName\(|@Json\(\s*name\s*=|"
+                          r"\[JsonProperty(?:Name)?\(|serde\(\s*rename\s*=|\bserializers\.\w*Field\(|"
+                          r"\bfields\.(?:Str|String|Int|Integer|Float|Bool|Boolean|Nested|List|DateTime|Date|Dict|"
+                          r"Decimal|UUID|Email|Url|Method|Function)\(")
+SERIAL_FILE = re.compile(r"(?i)(?:^|/)(?:serializers?|responses?|dtos?)/|(?:serializer|response|dto)s?\.\w+$")
+FIELD_LINE = re.compile(r"^\s*(?:(?:pub|public|private|protected|internal|readonly|val|var|let|const|final|override|"
+                        r"open)\s+)*[A-Za-z_]\w*\??\s*:\s*[\w\[\]<>.|?\"' ]+?(?:\s*=.*?)?[,;]?\s*$|"
+                        r"^\s*(?:(?:public|private|protected|final|readonly)\s+)*[A-Z][\w.<>\[\]?,]*\s+[a-z_]\w*\s*;\s*$|"
+                        r"^\s*[A-Z]\w*\s+[\w.\[\]*]+\s*(?:`.*`)?\s*$")
+# C1: the default a line gives the plan's ROLLOUT flag, read after the flag's name: a value after `=` (not `==`), `:`,
+# `,`, `(`, `=>`, `??`, `||` or `default`, or a plist/XML value (`?:` is FLAG_NEGATED). FLAG_OPENS: the line only opens the entry
+# (`<key>…</key>`, `flag:`, `"flag": {`), so its value is on the next added lines of the hunk.
+VALUE_LEAD = r"(?:(?<![=!<>])=(?![=>~])|(?<!:):(?!:)|,|\(|=>|\?\?|\|\||\bdefault\w*)\s*\(?\s*[\"'`]?(?:[A-Za-z_]\w*\.)*"
+FLAG_OFF = re.compile(r"(?i)" + VALUE_LEAD + r"(?:false|off|disabled?|0)[\"'`]?(?![\w.])|<false\s*/>|"
+                      r">\s*(?:false|off|disabled|0)\s*<")
+FLAG_ON = re.compile(r"(?i)" + VALUE_LEAD + r"(?:true|on|enabled?|1)[\"'`]?(?![\w.])|<true\s*/>|"
+                     r">\s*(?:true|on|enabled|1)\s*<")
+FLAG_OPENS = re.compile(r"^[\"'`]?\s*(?:</key>|[:=]\s*[{(\[]?|[{(\[])?\s*,?\s*$")
+# S-M7: a mention of the flag on a line that negates or compares (`!=`, `==`, `not `, `!` before a call, `is False`,
+# `is not`, `?:`) cannot tell: the default it shows may be the state that runs the new code. FLAG_VALUE: the mention
+# is given a value right after it (`= x`, `: x`, `=> x`, `, x`); a value neither on nor off cannot tell either, and so
+# does a rollout share above zero (FLAG_SHARE: `percent(100)`, `rollout: 50`).
+FLAG_NEGATED = re.compile(r"!=|==|\bnot\s|(?<![\w!=<>)\]'\"`])!\s*(?=[\w$.(])|\bis\s+(?:False|not)\b|\?:")
+FLAG_VALUE = re.compile(r"^[\"'`]?\s*[\])]?\s*(?:(?<![=!<>])=(?![=>~])|(?<!:):(?!:)|=>|,)\s*\S")
+FLAG_SHARE = re.compile(r"(?i)\b(?:percent\w*|rollout\w*|ratio|weight|fraction|share)[\"'`]?\s*(?:=>|[:=(])\s*\(?\s*"
+                        r"(?:0*[1-9]|0*\.0*[1-9])")
 # Merge risk (J1): what makes a change unsafe to merge without a human, read from the diff itself.
 DATA_RISK = [
     (re.compile(r"(?is)\bdrop\s+(?:table|column|index|view|schema|database|constraint|type|sequence|trigger|"
@@ -349,6 +423,7 @@ STATE_WORDS = {"loading": re.compile(r"(?i)\bloading\b|\bisLoading\b|\bskeleton\
                                    r"\berrorMessage\b|\bretry\b")}
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")      # ui.md §3, the required measures
 ROOT_SCOPES = {".", "*", "**"}
+WAIT_CAP = 3600                 # C4: seconds; the --total of an oracle, mutation or CI-watch wait (cmd-*: gate_total_minutes)
 VERBOSE_FLAGS = {"--verbose", "-v", "-vv", "--info", "--debug", "--console=plain", "--nocapture", "--progress"}
 STANDARD_RUNNERS = [["cargo", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn", "test"], ["pytest"],
                     ["python", "-m", "pytest"], ["python3", "-m", "pytest"], ["go", "test"], ["./gradlew", "test"],
@@ -472,6 +547,62 @@ def is_doc(path):
 
 def is_lockfile(path):
     return os.path.basename(path) in LOCKFILES or path.endswith(".lock")
+
+
+def static_check_module():
+    """static_check.py, imported on first use (its comment and string reading); None when it does not import."""
+    try:
+        import static_check
+        return static_check
+    except Exception:                 # noqa: BLE001 — a broken import must not crash the receipt
+        return None
+
+
+def lf_comment(text):
+    """True when the line holds nothing but a comment (static_check.is_comment)."""
+    sc = static_check_module()
+    return sc.is_comment(text) if sc else bool(re.match(r"\s*(?://|#|/\*|\*|--\s|<!--)", text))
+
+
+MARKUP = (".xml", ".plist", ".html", ".htm", ".xhtml", ".svg")
+
+
+def strip_comments(path, text):
+    """`text` without its comments, its string literals kept: static_check.code_only's reading of quotes and comment
+    markers (`//`, `/* */`, `#` in hash-comment languages), plus `<!-- -->`; in markup only `<!-- -->` is a comment.
+    None when static_check.py does not import."""
+    sc = static_check_module()
+    if sc is None:
+        return None
+    if sc.is_comment(text):
+        return ""
+    markup = path.lower().endswith(MARKUP)
+    single, hash_line = path.endswith(sc.SINGLE_QUOTE_STRING), path.endswith(sc.HASH_LINE)
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("<!--", i):
+            j = text.find("-->", i + 4)
+            i = n if j < 0 else j + 3
+            continue
+        if not markup and ((text.startswith("//", i) and not hash_line) or (c == "#" and hash_line)):
+            break
+        if not markup and text.startswith("/*", i) and not hash_line:
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        if c == '"' or (c == "`" and not markup) or (c == "'" and (single or markup)):
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" and not markup else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def is_production(path, production_paths):
@@ -714,6 +845,12 @@ def maestro_calls(text):
     return [args for _, args in program_calls(text, {"maestro"})]
 
 
+def device_list(text):
+    """The device ids of an .adb-allowlist or .adb-denylist: each line cut at `#` and stripped, its non-empty tokens
+    kept (a commented-out device is not listed; a file of comments only lists none)."""
+    return [token for line in text.splitlines() for token in line.split("#", 1)[0].strip().split()]
+
+
 def adb_calls(text):
     """(serials, problems) of every `adb` call: a device is named only by a leading `-s <serial>`; any other way
     to pick one (`-d`, `-e`, `-t <id>`, `ANDROID_SERIAL`, none at all) blocks, except `devices`, `version`, `help`."""
@@ -763,17 +900,21 @@ def tool_args(args, value_opts, flags):
 
 def maestro_call(args):
     """(what, ids) of one call: what is None (drives no device), 'cloud' (ids: what sends data out),
-    'nodevice' or 'device' (ids: the device ids of --device/--udid, before or after the subcommand)."""
-    if any(a in ("-h", "--help", "-v", "--version") for a in args):
-        return None, []
-    sub, skip, ids = None, False, []
+    'nodevice' or 'device' (ids: the device ids of --device/--udid, before or after the subcommand). The cloud check
+    runs first, always; `-h`, `--help`, `-v` and `--version` are harmless only with no subcommand (`maestro
+    --version`), and `-h`/`--help` after a subcommand only when no flow path follows it (`maestro test --help`);
+    anything else that carries them is read as a device call."""
+    sub, skip, ids, pos = None, False, [], []
     for i, a in enumerate(args):
         if skip:
             skip = False
         elif a in MAESTRO_VALUE_OPTS:
             skip = True
-        elif sub is None and not a.startswith("-"):
-            sub = a
+        elif not a.startswith("-"):
+            if sub is None:
+                sub = a
+            else:
+                pos.append(a)
         if a in ("--device", "--udid") and i + 1 < len(args):
             ids += args[i + 1].split(",")
         elif a.startswith(("--device=", "--udid=")):
@@ -781,6 +922,10 @@ def maestro_call(args):
     out = [f for f in MAESTRO_CLOUD_FLAGS if any(a == f or a.startswith(f + "=") for a in args)]
     if sub in MAESTRO_CLOUD or out:
         return "cloud", [f"`maestro {sub}`" if sub in MAESTRO_CLOUD else f"`{out[0]}`"]
+    if sub is None and any(a in ("-h", "--help", "-v", "--version") for a in args):
+        return None, []
+    if sub is not None and not pos and any(a in ("-h", "--help") for a in args):
+        return None, []
     if sub in MAESTRO_NO_DEVICE:
         return None, []
     ids = [i.strip() for i in ids if i.strip()]
@@ -952,8 +1097,11 @@ class Gate:
         tool = os.path.join(HERE, "check_plan.py")
         if not os.path.isfile(tool):
             raise BadInput("check_plan.py is missing beside gate_receipt.py")
+        # C2: an adopted PR's plan must list every file of its diff: --head is the head under gate (with a trial
+        # merge, the merge commit, so the diff read is receipt base..receipt head)
+        head = ["--head", self.head] if self.adopted_pr() else []
         p = subprocess.run([sys.executable, "-B", tool, "selfcheck", self.args.plan, "--journal", self.args.journal,
-                            "--base", self.base], capture_output=True, text=True)
+                            "--base", self.base] + head, capture_output=True, text=True)
         try:
             data = json.loads(p.stdout)
         except ValueError:
@@ -967,6 +1115,13 @@ class Gate:
         else:
             why = (p.stderr.strip().splitlines() or ["no message"])[-1]
             self.reason("BLOCKED", f"plan: check_plan.py selfcheck did not run (exit {p.returncode}: {why})", 1)
+
+    def adopted_pr(self):
+        """True for an adopted PR (handover.md, "Landing open PRs"): the task slug, the journal's file name, is
+        pr-<n>, or the journal holds `red_seen: adopted <sha>`."""
+        slug = os.path.basename(self.args.journal)
+        slug = slug[:-3] if slug.endswith(".md") else slug
+        return bool(re.fullmatch(r"pr-\d+", slug)) or bool(getattr(self, "adopted", None))
 
     def verify_approved(self):
         """J6j: `check_plan.py verify-approved` for every kind and tier: plan_approved: sha256 equals the plan file, not
@@ -1129,7 +1284,7 @@ class Gate:
         """{area: '<path>:<line>'}: the first added production line whose content shows the area (AREA_CONTENT); for
         SEC a removed production line counts too (`<path>:<base line> (removed)`)."""
         found, self.content_match = {}, {}
-        for path, old, side, line, text, _ in self.diff_lines():
+        for path, old, side, line, text, _ in sorted(self.diff_lines(), key=lambda d: d[2] != "+"):   # added first
             where = path if side == "+" else old
             if not where or not is_production(where, self.production_paths):
                 continue
@@ -1140,7 +1295,50 @@ class Gate:
                 if hit:
                     found[area] = f"{where}:{line}" + (" (removed)" if side == "-" else "")
                     self.content_match[area] = hit.group(0).strip()
+        if "API" not in found:          # C5: a removed or renamed response or serializer field
+            added = {(p, " ".join(t.split())) for p, _, s, _, t, _ in self.diff_lines() if s == "+"}
+            for path, old, side, line, text, _ in self.diff_lines():
+                if side != "-" or not old or not is_production(old, self.production_paths) or is_doc(old) or \
+                        not text.strip() or (path, " ".join(text.split())) in added or lf_comment(text):
+                    continue
+                if SERIAL_FIELD.search(text) or (SERIAL_FILE.search(old) and FIELD_LINE.search(text)):
+                    found["API"] = f"{old}:{line} (removed field)"
+                    self.content_match["API"] = text.strip()[:60]
+                    break
         return found
+
+    def either_areas(self):
+        """{(area, area): ('<path>:<line>', what)}: C5 content triggers that either of two declared areas answers. A
+        changed production line counts when its own text matches, or (S-m3) when a SQL keyword line sits within
+        SQL_NEAR lines of it in the head file (the base file, for a removed line)."""
+        found = {}
+        for path, old, side, line, text, _ in sorted(self.diff_lines(), key=lambda d: d[2] != "+"):   # added first
+            where = path if side == "+" else old
+            if not where or not is_production(where, self.production_paths) or is_doc(where):
+                continue
+            for pair, patterns, what in EITHER_CONTENT:
+                if pair in found:
+                    continue
+                at = f"{where}:{line}" + ("" if side == "+" else " (removed)")
+                if side == "+" and any(p.search(text) for p in patterns):
+                    found[pair] = (at, what)
+                elif patterns is SQL_QUERY:
+                    near = self.sql_near(self.head if side == "+" else self.base, where, line)
+                    if near:
+                        found[pair] = (at, f"{what}: line {near} near it")
+        return found
+
+    def sql_near(self, commit, path, line):
+        """S-m3: the number of a line within SQL_NEAR lines of <line> in <commit>:<path> that holds a SQL keyword
+        line (SQL_CONTEXT) or a SQL query (SQL_QUERY), or None."""
+        cache = self.__dict__.setdefault("_sql_files", {})
+        if (commit, path) not in cache:
+            cache[(commit, path)] = git("show", f"{commit}:{path}", check=False).splitlines()
+        text = cache[(commit, path)]
+        for n in range(max(1, line - SQL_NEAR), min(len(text), line + SQL_NEAR) + 1):
+            if SQL_CONTEXT.search(text[n - 1]) or any(p.search(text[n - 1]) for p in SQL_QUERY):
+                return n
+        return None
 
     # ---- J1: merge risk from the diff ------------------------------------------------------------
     def statements(self, side, prod_only=True):
@@ -1247,13 +1445,8 @@ class Gate:
             risk["ROLLOUT"] = ("none", "")
         else:
             flag = self.plan_flag()
-            added = "\n".join(t for _, _, s, _, t, _ in self.diff_lines() if s == "+")
-            if not flag:
-                risk["ROLLOUT"] = ("cannot tell", "the plan's ROLLOUT entry names no flag")
-            elif re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", added):
-                risk["ROLLOUT"] = ("none", f"flag {flag} in the diff")
-            else:
-                risk["ROLLOUT"] = ("found", f"the plan's flag {flag} is not in the diff")
+            risk["ROLLOUT"] = ("cannot tell", "the plan's ROLLOUT entry names no flag") if not flag else \
+                self.rollout_default(flag)
         risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in risk.items()}     # one line, `;` between areas
         self.risk = risk
         shown = []
@@ -1281,6 +1474,62 @@ class Gate:
             if m:
                 return m.group(1)
         return None
+
+    def rollout_default(self, flag):
+        """C1, S-M7: (result, evidence) for the plan's flag, read only on added production lines with comments taken
+        out (strings kept: a flag is often a string key). `found` when the flag is absent or a line gives it a default
+        of true/on/1/enabled; `cannot tell` when a line that mentions it negates or compares (FLAG_NEGATED), when a
+        value given to it is neither on nor off or is a rollout share above zero, or when no default can be seen;
+        `none` only for a literal default of false/off/0/disabled (a remote-config default included: the value may
+        sit on one of the next three added lines of the same hunk, as in a plist or YAML entry) and no such line."""
+        name = re.compile(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])")
+        lines = [(p, line, text, hunk) for p, _, s, line, text, hunk in self.diff_lines()
+                 if s == "+" and p and is_production(p, self.production_paths) and not is_doc(p)]
+        code = []
+        for p, line, text, hunk in lines:
+            bare = strip_comments(p, text)
+            if bare is None:
+                return "cannot tell", "static_check.py did not import, so comments cannot be told from code"
+            code.append((p, line, bare, hunk))
+        hits = [i for i, (_, _, bare, _) in enumerate(code) if name.search(bare)]
+        if not hits:
+            return "found", f"the plan's flag {flag} is not in the diff's added production code (comments not " \
+                           "counted)"
+        on, off, unclear = None, None, None
+        for i in hits:
+            p, line, bare, hunk = code[i]
+            if FLAG_NEGATED.search(bare):
+                unclear = unclear or (f"{p}:{line}", "negates or compares it")
+            found = list(name.finditer(bare))
+            for k, m in enumerate(found):          # each mention: what follows it, up to the next mention
+                tail = bare[m.end():found[k + 1].start() if k + 1 < len(found) else len(bare)]
+                after = [c[2] for c in code[i + 1:i + 4] if c[0] == p and c[3] == hunk] \
+                    if k + 1 == len(found) and FLAG_OPENS.match(tail) else []
+                texts = [tail]
+                for text in after:
+                    if name.search(text):
+                        break                                # another entry of the same flag decides for itself
+                    texts.append(text)
+                if not any(FLAG_ON.search(t) for t in texts) and any(FLAG_SHARE.search(t) for t in texts):
+                    unclear = unclear or (f"{p}:{line}", "gives it a rollout share above zero")
+                for text in texts:
+                    if FLAG_ON.search(text):
+                        on = on or f"{p}:{line}"
+                        break
+                    if FLAG_OFF.search(text):
+                        off = off or f"{p}:{line}"
+                        break
+                    if text is tail and FLAG_VALUE.match(text):
+                        unclear = unclear or (f"{p}:{line}", "gives it a value that is neither on nor off")
+                        break
+        if on:
+            return "found", f"flag {flag} defaults on at {on}"
+        if unclear:
+            return "cannot tell", f"flag {flag}: the line at {unclear[0]} {unclear[1]}, so its default may run the " \
+                                  "new code"
+        if off:
+            return "none", f"flag {flag} defaults off at {off}"
+        return "cannot tell", f"flag {flag} is in the diff, but no added line shows its default off"
 
     def api_break(self):
         """The first breaking API change the diff shows (J1), or None. Sets _api_unsure when an exported symbol is
@@ -1389,6 +1638,9 @@ class Gate:
         self.triggers = self.path_areas()
         for area, where in self.content_areas().items():
             self.triggers.setdefault(area, f"{where} (content)")
+        for pair, (where, what) in self.either_areas().items():        # C5: either area of the pair answers it
+            have = [a for a in pair if a in declared or a in self.triggers]
+            self.triggers.setdefault(have[0] if have else pair[0], f"{where} (content: {what}; {' or '.join(pair)})")
         undeclared = [a for a in AREAS if a in self.triggers and a not in declared]
         for area in undeclared:
             self.reason("BLOCKED", f"plan: undeclared risk area {area} ({self.triggers[area]})", 2)
@@ -1543,6 +1795,19 @@ class Gate:
     def earlier_runs(self, name, codes):
         """The earlier runs of <name> (not the newest) that exited with one of `codes`: a rerun never wipes them."""
         return [os.path.basename(path) for _, path in self.all_runs(name)[:-1] if self.run_facts(path)[0] in codes]
+
+    def earlier_on_head(self, name, keep):
+        """S-m6: [(run name, exit code)] of the earlier runs of <name> (not the newest) for which keep(code) holds,
+        unless the run's recorded head (run_logged.py's <dir>/head) names another commit than this receipt's head."""
+        out = []
+        for _, path in self.all_runs(name)[:-1]:
+            head = (self.run_file(path, "head") or "").strip()
+            code = self.run_facts(path)[0]
+            if head and head != "none" and head != self.head:
+                continue
+            if keep(code):
+                out.append((os.path.basename(path), code))
+        return out
 
     def config_list(self, key):
         """The comma list of `key:` in the main checkout's .aas/config; [] without the file or the key."""
@@ -1950,7 +2215,9 @@ class Gate:
         self.store_line = lines[-1] if len(lines) == 1 else \
             lines[0] + " · merged manifest: " + "; ".join(l[len("store: "):] for l in lines[1:])
         if critical:
-            self.reason("BLOCKED", f"store compliance: {critical} critical finding(s)", 5)
+            pre = sum(int(p or 0) for text, _ in runs for *_, p, _u in STORE.findall(text)[-1:])
+            self.reason("BLOCKED", f"store compliance: {critical} critical finding(s)" +
+                        (f", {pre} pre-existing (store.md §2: a separate task first, or needs_human)" if pre else ""), 5)
 
     # ---- run directories -----------------------------------------------------------------------
     def run_facts(self, run):
@@ -2043,6 +2310,17 @@ class Gate:
             self.reason("BLOCKED", f"{label} failed (exit {code})", step)
         return False
 
+    def wait_cap_check(self, label, run, code, elapsed, step=8):
+        """C4: an oracle, mutation or CI-watch wait is capped at WAIT_CAP seconds (gate_total_minutes caps only
+        cmd-* runs): a larger --total, or a run that lasted longer without being killed, is UNVERIFIED."""
+        total = Gate.run_file(self, run, "total")
+        if total and re.fullmatch(r"\d+", total) and int(total) > WAIT_CAP:
+            self.reason("UNVERIFIED", f"{label}: waited with --total {total}, more than the {WAIT_CAP} s cap of "
+                                      "oracle, mutation and CI-watch waits", step)
+        elif elapsed is not None and code not in (124, 125) and elapsed > WAIT_CAP + 60:
+            self.reason("UNVERIFIED", f"{label}: ran {elapsed // 60} min, longer than the {WAIT_CAP} s cap of oracle, "
+                                      "mutation and CI-watch waits", step)
+
     # ---- step 7: commands ------------------------------------------------------------------------
     def run_file(self, run, name):
         """The stripped text of a one-line file run_logged.py wrote into a run directory, or None."""
@@ -2060,8 +2338,11 @@ class Gate:
             return recorded
         if os.path.realpath(self.args.runs) != os.path.realpath(self.g):
             raise BadInput(f"--runs {self.args.runs}: give the gate directory <G> itself")
+        self.source_fixes = []
         for name in names:
-            for _, run in self.all_runs(name):
+            runs = self.all_runs(name)
+            srcs = []
+            for _, run in runs:
                 role = self.run_file(run, "role")
                 if role is not None and role not in ROLES:
                     raise BadInput(f"{os.path.basename(run)}/role: `{role}` is not one of {', '.join(sorted(ROLES))}")
@@ -2070,17 +2351,60 @@ class Gate:
                                               f"{roles[name]}", 7)
                 elif role:
                     roles.setdefault(name, role)
-                src = (self.run_file(run, "source") or "").split("\n")[0].strip()
-                if src:
-                    if name in recorded and recorded[name] != src:
-                        self.reason("UNVERIFIED", f"--runs: the runs of {name} record different sources "
-                                                  f"({recorded[name]}, {src})", 7)
-                    recorded.setdefault(name, src)
+                srcs.append((run, (self.run_file(run, "source") or "").split("\n")[0].strip()))
+            # E-L13: the newest run's source is the command's source. An earlier run that recorded another source is
+            # excused only when it exited 0 and a later run of it on the same head (this receipt's) records the
+            # newest source: it stays on the receipt as `source corrected:`. Any other difference is UNVERIFIED.
+            final = srcs[-1][1] if srcs and srcs[-1][1] else next((src for _, src in reversed(srcs) if src), "")
+            for k, (run, src) in enumerate(srcs):
+                if not src or src == final:
+                    continue
+                head = (self.run_file(run, "head") or "").strip()
+                later = [r for r, s2 in srcs[k + 1:] if s2 == final and
+                         (self.run_file(r, "head") or "").strip() == head]
+                if self.run_facts(run)[0] == 0 and head == self.head and later:
+                    self.source_fixes.append(f"source corrected: {os.path.basename(run)} (exit 0, --source {src}) "
+                                             f"→ {os.path.basename(later[0])} (--source {final}); the earlier run "
+                                             "stays in <G>")
+                else:
+                    self.reason("UNVERIFIED", f"--runs: the runs of {name} record different sources "
+                                              f"({src}, {final})", 7)
+            if final:
+                recorded[name] = final
         given = set(self.args.source)
         for name, src in sorted(recorded.items()):
             if given and src not in given:
                 self.reason("UNVERIFIED", f"--runs: {name} records source {src}, which no --source flag names", 7)
         return recorded
+
+    def register_check(self):
+        """E-M5: with --runs-register "$RUNS", every run directory under <G> that the register lists (one line per
+        `run_logged.py start --register`: `<time> <directory> <pid>`) must still exist: a deleted run (a failed cmd-1
+        removed before a rerun) is UNVERIFIED. Directories outside <G> are not this gate's."""
+        path = self.args.runs_register
+        if not path:
+            return
+        try:
+            lines = read(path).splitlines()
+        except FileNotFoundError:
+            self.reason("UNVERIFIED", f"runs register: {path} does not exist, so the runs this gate started cannot be "
+                                      "checked (gate.md step 7: `start … --register \"$RUNS\"`)", 7)
+            return
+        root = os.path.realpath(self.g)
+        gone = []
+        for line in lines:
+            parts = line.split(" ")
+            if len(parts) < 3 or not parts[-1].isdigit():
+                continue
+            work = " ".join(parts[1:-1])
+            real = os.path.realpath(work)
+            if real != root and real.startswith(root + os.sep) and not os.path.isdir(work):
+                rel = os.path.relpath(real, root)
+                if rel not in gone:
+                    gone.append(rel)
+        for rel in gone:
+            self.reason("UNVERIFIED", f"runs register: $G/{rel} was started (listed in {path}) but its run directory "
+                                      "is gone: an earlier run is never deleted (gate.md step 7)", 7)
 
     def total_limit(self):
         """gate_total_minutes of .aas/config (default 30): the longest a gate command may run."""
@@ -2403,6 +2727,10 @@ class Gate:
                     committed = files
             if data["conclusion"] != "success":
                 self.reason("BLOCKED", f"ci run #{rid}: conclusion {data['conclusion']}", 7)
+            watch = os.path.join(os.path.dirname(path), f"ci-run-{rid}-watch")
+            if os.path.isdir(watch):         # C4: the watch's wait is capped like the oracle's
+                wcode, welapsed, _ = self.run_facts(watch)
+                self.wait_cap_check(f"ci run #{rid} watch", watch, wcode, welapsed, 7)
             self.ci_lines.append(f"ci run: {data['workflowName']} #{rid} {data['conclusion']} on {head}" +
                                  (f", {committed} files committed from its artifact" if committed else ""))
 
@@ -2601,8 +2929,8 @@ class Gate:
 
     def device_problems(self, ids):
         """Each device id against the base's .adb-allowlist and .adb-denylist (adb serial, emulator, simulator)."""
-        allow = git("show", f"{self.base}:.adb-allowlist", check=False).split()
-        deny = git("show", f"{self.base}:.adb-denylist", check=False).split()
+        allow = device_list(git("show", f"{self.base}:.adb-allowlist", check=False))
+        deny = device_list(git("show", f"{self.base}:.adb-denylist", check=False))
         problems = []
         for serial in ids:
             if serial in deny:
@@ -2856,8 +3184,9 @@ class Gate:
                 os.path.isfile(os.path.join(HERE, "check_plan.py")):
             self.fresh_spec(os.path.join(HERE, "check_plan.py"))       # say why there is no ORACLE.json
         if run:
-            code, _, cmd = self.run_facts(run)
+            code, elapsed, cmd = self.run_facts(run)
             self.env_check("oracle", run)
+            self.wait_cap_check("oracle", run, code, elapsed)
             problem = self.oracle_call_problem(cmd)
             if problem:
                 self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py <base> --spec "
@@ -2865,6 +3194,10 @@ class Gate:
             for earlier in self.earlier_runs("oracle", (2, 3)):
                 self.reason("BLOCKED", f"oracle: {earlier} did not prove the tests, and the oracle's runs are never "
                                        "retried (gate.md step 7)", 8)
+            for earlier, ecode in self.earlier_on_head("oracle", lambda c: c not in (0, 2, 3)):
+                self.reason("UNVERIFIED", f"oracle: an earlier run {earlier} on this head exited "
+                                          f"{'with no exit code' if ecode is None else ecode}: it stays visible, a "
+                                          "rerun does not replace it (it counts as UNVERIFIED unless the head changed)", 8)
             text = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
             out_lines = [l for l in text.splitlines() if not l.startswith("  … ")]
             out_lines.append(f"exit {code}")
@@ -2885,6 +3218,9 @@ class Gate:
                 for line in lines or [f"{cls}: oracle: exit {code}"]:
                     self.reason(cls, line.split(": ", 1)[1], 8)
                 self.oracle_line = f"oracle: {cls} (exit {code})"
+            elif code == 124:           # C4: killed at the wait cap: not proven, and not a red either
+                self.reason("UNVERIFIED", "oracle: timeout — killed at its --total wait cap (exit 124)", 8)
+                self.oracle_line = "oracle: timeout"
             else:
                 self.reason("UNVERIFIED", "oracle did not run" + (f" (exit {code})" if code is not None else
                                                                   " (no exit code: call `wait` again)"), 8)
@@ -3144,7 +3480,7 @@ class Gate:
                 return "it is not `oracle.py mutate`"
             rest = rest[1:]
         if ac == "auto":
-            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out"},
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out", "--tests"},
                                {"--allow-credential-env", "--auto"})
             if parsed is None or "--auto" not in parsed[1]:
                 return "it is not `oracle.py mutate --auto` with the options of gate.md step 8"
@@ -3153,6 +3489,15 @@ class Gate:
                 return "its --out is not $EV/mutation-auto.json"
             parsed[1].pop("--auto")
             parsed[1].pop("--out")
+            # C3/H4: --tests FILE, the guard tests the mutants also run against: tests of the plan or pinned guards
+            tests = parsed[1].pop("--tests", [])
+            if len(tests) > 1:
+                return "an option given twice"
+            self.guard_test_names = None
+            if tests:
+                problem = self.guard_tests_problem(tests[0])
+                if problem:
+                    return problem
         else:
             parsed = tool_args(rest, {"--spec", "--head", "--pass-env"} | ({"--base", "--ac", "--patch"} if ac else
                                                                              {"--compile-red"}),
@@ -3188,6 +3533,32 @@ class Gate:
                 return f"its --compile-red is not {want[0]} (oracle_compile_red of .aas/config, default block)"
         return None
 
+    def guard_tests_problem(self, path):
+        """Why --tests FILE of `mutate --auto` is not $G/guard-tests.json holding only tests of the plan (its
+        existing_unchanged, guard or red→green entries, with the plan's cmd) or pinned guards; None when it is.
+        Sets guard_test_names, which the run's out.log line `oracle: guard tests (--tests): …` must repeat."""
+        want = os.path.join(self.g, "guard-tests.json")
+        if os.path.realpath(path) != os.path.realpath(want):
+            return "its --tests is not $G/guard-tests.json"
+        try:
+            data = json.loads(read(want))
+        except (OSError, ValueError):
+            return "its --tests file $G/guard-tests.json is missing or does not parse"
+        if not isinstance(data, list) or not data or not all(
+                isinstance(t, dict) and set(t) == {"name", "cmd"} and all(isinstance(t[k], str) for k in t)
+                for t in data):
+            return "its --tests file is not a JSON list of {\"name\", \"cmd\"}"
+        self.source(want)
+        plan = {str(t["name"]): str(t.get("cmd") or "") for t in self.plan_tests() if t.get("name")}
+        pinned = set(self.pins) | {n for p in self.pins for n in self.guard_names(p)}
+        for test in data:
+            if test["name"] not in plan and test["name"] not in pinned:
+                return f"its --tests names {test['name']}, not a test of the plan or a pinned guard"
+            if plan.get(test["name"]) and " ".join(plan[test["name"]].split()) != " ".join(test["cmd"].split()):
+                return f"its --tests entry {test['name']} does not run the plan's cmd for it"
+        self.guard_test_names = [t["name"] for t in data]
+        return None
+
     def mutation(self):
         """J2/J9, tiers M and L (P0 included), kind behaviour: every AC with a red→green entry in the plan kills at
         least one mechanical mutant of `oracle.py mutate --auto` (<G>/mutation-auto, $EV/mutation-auto.json), else
@@ -3217,8 +3588,9 @@ class Gate:
                     self.reason("UNVERIFIED", f"oracle: mutation check missing for {ac}: no auto mutant killed by it "
                                               f"and no $EV/mutation-{ac}.diff run", 8)
                 continue
-            code, _, cmd = self.run_facts(run)
+            code, elapsed, cmd = self.run_facts(run)
             self.env_check(f"mutation run {os.path.basename(run)}", run)
+            self.wait_cap_check(f"oracle: {os.path.basename(run)}", run, code, elapsed)
             for earlier in self.earlier_runs(f"mutation-{ac}", (1,)):
                 self.reason("BLOCKED", f"oracle: mutation survived in {earlier}; a rerun does not wipe it", 8)
             patch = os.path.join(self.ev, f"mutation-{ac}.diff")
@@ -3235,6 +3607,10 @@ class Gate:
             if code == 0 and by and by[-1] in ac_tests[ac]:
                 patched.append(ac)
                 patch_parts.append(f"{ac} killed")
+            elif code == 124:
+                patch_parts.append(f"{ac} timeout")
+                self.reason("UNVERIFIED", f"oracle: mutation run for {ac} timeout — killed at its --total wait cap "
+                                          "(exit 124)", 8)
             elif code == 1:
                 patch_parts.append(f"{ac} survived")
                 self.reason("BLOCKED", f"oracle: mutation survived — the test for {ac} still passes", 8)
@@ -3248,42 +3624,141 @@ class Gate:
                                           "kill", 8)
         self.mutation_line = "mutation: " + auto_part + (f"; patch {', '.join(patch_parts)}" if patch_parts else "")
 
+    def mutable_files(self):
+        """{path} of the changed production files that have at least one mechanical mutant (oracle.py's own
+        auto_candidates, so the receipt and the mutants agree on "a mutable line"); None when that cannot be read."""
+        try:
+            import oracle as orc
+            root = git("rev-parse", "--show-toplevel").strip()
+            found = orc.auto_candidates(root, self.base, self.head, set(self.production_paths))
+            return {path for path, mutants in found.items() if mutants}
+        except Exception:                 # noqa: BLE001 — unreadable: every changed production file is asked
+            return None
+
+    def file_kills(self):
+        """C3: kind refactor or config, and every adopted PR: each changed production file that has a mechanical
+        mutant needs at least one of them killed in <G>/mutation-auto (`oracle.py mutate --auto`; for refactor and
+        config with `--tests <the plan's guard tests>`), read from its out.log line `mutation file: <path>
+        killed=<k> survived=<s> inconclusive=<i>`, which must agree with its `mutant i/n` lines. Else UNVERIFIED."""
+        self.file_kill_line = None
+        why = f"kind {self.kind}" if self.kind in ("refactor", "config") else \
+            "an adopted PR" if self.adopted_pr() else None
+        if not why or self.fast_path:
+            return
+        need = self.mutable_files()
+        if need is not None and not need:
+            self.file_kill_line = "mutation files: none needed (no changed production line has a mutant)"
+            return
+        if self.blocked_before(8):
+            self.file_kill_line = "mutation files: not run — an earlier step blocked"
+            return
+        if self.kind == "behaviour" and not self.proven:
+            self.file_kill_line = "mutation files: not run — the oracle is not proven"
+            self.reason("UNVERIFIED", f"oracle: {why} needs `oracle.py mutate --auto` with a kill in every changed "
+                                      "production file, which runs only after red_green=proven", 8)
+            return
+        logged, log, data = self.auto_run(False)
+        if logged is None:
+            self.file_kill_line = f"mutation files: {log}"
+            if log == "auto not run":
+                self.reason("UNVERIFIED", f"oracle: {why} needs `oracle.py mutate --auto"
+                                          f"{' --tests $G/guard-tests.json' if self.kind != 'behaviour' else ''}` with a "
+                                          "kill in every changed production file: no <G>/mutation-auto run", 8)
+            return
+        per = {m.group(1): tuple(int(m.group(i)) for i in (2, 3, 4)) for m in re.finditer(
+            r"^mutation file: (.+?) killed=(\d+) survived=(\d+) inconclusive=(\d+)\s*$", log, re.M)}
+        derived = {}
+        for path, _, _, result in logged:
+            derived.setdefault(path, [0, 0, 0])[("killed", "survived", "inconclusive").index(result)] += 1
+        stated = data.get("per_file") if isinstance(data.get("per_file"), dict) else {}
+        stated = {p: tuple(v.get(k) for k in ("killed", "survived", "inconclusive")) for p, v in stated.items()
+                  if isinstance(v, dict)}
+        off = sorted(p for p in set(per) | set(derived) | set(stated)
+                     if per.get(p) != tuple(derived.get(p, (0, 0, 0))) or (stated and stated.get(p, per.get(p)) !=
+                                                                           per.get(p)))
+        if off:
+            self.reason("UNVERIFIED", "oracle: the `mutation file:` lines of mutation-auto/out.log do not agree with "
+                                      f"its mutant lines or its JSON per_file ({', '.join(off[:3])})", 8)
+            self.file_kill_line = "mutation files: not counted"
+            return
+        files = sorted(need) if need is not None else sorted(
+            p for p in self.paths if is_production(p, self.production_paths) and not is_doc(p))
+        shown = []
+        for path in files:
+            if path not in per:
+                self.reason("UNVERIFIED", f"oracle: no `mutation file: {path} …` line in mutation-auto/out.log ({why} "
+                                          "needs a kill in every changed production file)", 8)
+                shown.append(f"{path} no line")
+                continue
+            killed, survived, unclear = per[path]
+            if not killed + survived + unclear and need is None:
+                shown.append(f"{path} no mutable line")      # oracle.py gives every file with a mutable line a mutant
+                continue
+            if not killed + survived + unclear:
+                self.reason("UNVERIFIED", f"oracle: no mechanical mutant of {path} ran (it has a mutable line)", 8)
+            elif not killed:
+                self.reason("UNVERIFIED", f"oracle: no mechanical mutant of {path} was killed ({survived} survived, "
+                                          f"{unclear} inconclusive): {why} needs its tests to kill one", 8)
+            shown.append(f"{path} {killed}/{killed + survived + unclear} killed")
+        self.file_kill_line = "mutation files: " + " · ".join(shown)
+
     def auto_mutants(self, acs):
         """({AC: mutants it killed}, receipt text) from <G>/mutation-auto and $EV/mutation-auto.json (J2)."""
+        logged, _, _ = found = Gate.auto_run(self, True)     # through the class: a stubbed Gate reads it too
+        if logged is None:
+            return {}, found[1]
+        per_ac = {ac: sum(1 for m in logged if m[3] == "killed" and ac in m[2]) for ac in acs}
+        killed = sum(1 for m in logged if m[3] == "killed")
+        return per_ac, f"auto {killed}/{len(logged)} killed; " + ", ".join(f"{ac} {per_ac[ac]}" for ac in acs)
+
+    def auto_run(self, per_ac=True):
+        """(mutant lines [(file, line, killers, result)], out.log text, JSON object) of <G>/mutation-auto, checked
+        against $EV/mutation-auto.json (J2); (None, receipt text, None) when it is not counted, with the reason
+        written. `per_ac`: the JSON must hold per_ac (every AC mutation check; C3 reads mutants and per_file)."""
         run = self.newest_run("mutation-auto")
         path = os.path.join(self.ev, "mutation-auto.json")
         if not run:
-            return {}, "auto not run"
-        code, _, cmd = self.run_facts(run)
+            return None, "auto not run", None
+        code, elapsed, cmd = self.run_facts(run)
+        for earlier, ecode in Gate.earlier_on_head(self, "mutation-auto", lambda c: True):
+            self.reason("UNVERIFIED", f"oracle: an earlier mutation-auto run {earlier} on this head (exit "
+                                      f"{'none' if ecode is None else ecode}) stays visible: a rerun does not replace "
+                                      "it (it counts as UNVERIFIED unless the head changed)", 8)
         self.env_check(f"mutation run {os.path.basename(run)}", run)
+        Gate.wait_cap_check(self, f"oracle: {os.path.basename(run)}", run, code, elapsed)
         problem = self.oracle_call_problem(cmd, "auto")
         if problem:
             self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --auto --base <base> "
                                       f"--spec $G/ORACLE.json --out $EV/mutation-auto.json`: {problem}", 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
+        if code == 124:                 # C4: killed at the wait cap
+            self.reason("UNVERIFIED", "oracle: mutation-auto timeout — killed at its --total wait cap (exit 124)", 8)
+            return None, "auto timeout", None
         if code != 0:
             self.reason("UNVERIFIED", f"oracle: mutation-auto inconclusive (exit {code})", 8)
-            return {}, f"auto inconclusive (exit {code})"
+            return None, f"auto inconclusive (exit {code})", None
         try:
             data = json.loads(read(path))
         except (OSError, ValueError):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is missing or does not parse", 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
         self.source(path)
         # oracle.py's schema: an object with base, head, mutants (a list of objects) and per_ac (an object)
-        missing = [k for k in ("base", "head", "mutants", "per_ac") if k not in data] if isinstance(data, dict) else None
+        keys = ("base", "head", "mutants", "per_ac") if per_ac else ("base", "head", "mutants")
+        missing = [k for k in keys if k not in data] if isinstance(data, dict) else None
         if missing is None or missing or not isinstance(data["mutants"], list) or \
-                not all(isinstance(m, dict) for m in data["mutants"]) or not isinstance(data["per_ac"], dict):
+                not all(isinstance(m, dict) for m in data["mutants"]) or \
+                not isinstance(data.get("per_ac", {}), dict):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not oracle.py's object (base, head, mutants "
                                       "list, per_ac)" + (f": missing {', '.join(missing)}" if missing else ""), 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
         mutants = data["mutants"]
         if not self.fresh(path):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json was written before this gate", 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
         if not self.same_commit(str(data["head"]), self.head) or not self.same_commit(str(data["base"]), self.base):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is for another base or head", 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
         # m2: the kills are counted from the run's own out.log, one `mutant <i>/<n> <file>:<line> <op>: killed by
         # AC-x[,AC-y] | survived | inconclusive` line per mutant, and the JSON is bound to it by the last line
         # `mutation: auto json sha256 <hex>`; the JSON must agree mutant by mutant.
@@ -3292,7 +3767,7 @@ class Gate:
         if not sums or sums[-1] != sha256_file(path):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not the file its run wrote (no `mutation: "
                                       "auto json sha256` line in its out.log, or another sha256)", 8)
-            return {}, "auto not counted"
+            return None, "auto not counted", None
         lines = re.findall(r"^mutant (\d+)/(\d+) (\S+):(\d+) .*?: (killed by (\S+)|survived|inconclusive)\s*$",
                            log, re.M)
         logged = [(m[2], int(m[3]), sorted(m[5].split(",")) if m[5] else [],
@@ -3302,10 +3777,14 @@ class Gate:
         if logged != stated or any(int(m[0]) != i or int(m[1]) != len(lines) for i, m in enumerate(lines, 1)):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json does not agree with the mutant lines of "
                                       f"{os.path.basename(run)}/out.log", 8)
-            return {}, "auto not counted"
-        per_ac = {ac: sum(1 for m in logged if m[3] == "killed" and ac in m[2]) for ac in acs}
-        killed = sum(1 for m in logged if m[3] == "killed")
-        return per_ac, f"auto {killed}/{len(logged)} killed; " + ", ".join(f"{ac} {per_ac[ac]}" for ac in acs)
+            return None, "auto not counted", None
+        names = getattr(self, "guard_test_names", None)
+        said = re.findall(r"^oracle: guard tests \(--tests\): (.*?)\s*$", log, re.M)
+        if names and said[-1:] != [", ".join(names)]:
+            self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)}/out.log does not name the guard tests of "
+                                      "$G/guard-tests.json (`oracle: guard tests (--tests): …`)", 8)
+            return None, "auto not counted", None
+        return logged, log, data
 
     # ---- step 10: area evidence -------------------------------------------------------------------
     def area_evidence(self):
@@ -3396,7 +3875,7 @@ class Gate:
         lines.append(getattr(self, "approval_line", "plan approval: not checked"))
         lines.append(f"commands (text from {', '.join(a.source)} at {self.base[:12]}):" if a.source else
                      "commands (no --source given):")
-        lines += self.cmd_lines + getattr(self, "retried", [])
+        lines += self.cmd_lines + getattr(self, "retried", []) + getattr(self, "source_fixes", [])
         if self.scoped_line:
             lines.append(self.scoped_line)
         if getattr(self, "home_line", None):
@@ -3419,7 +3898,8 @@ class Gate:
                   self.proof_line] + ([self.ui_line] if self.ui_line else []) + [self.oracle_line,
                   getattr(self, "spec_line", "oracle spec: no ORACLE.json")] + \
             ([self.test_first_line] if getattr(self, "test_first_line", None) else []) + [
-                  self.mutation_line, f"evidence: {self.g}"]
+                  self.mutation_line] + ([self.file_kill_line] if getattr(self, "file_kill_line", None) else []) + [
+                  f"evidence: {self.g}"]
         if only:
             lines.append(only)
         if result != "CLEAR":
@@ -3453,14 +3933,16 @@ def main(argv):
     parser.add_argument("--sec002-confirmed", action="append", default=[])
     parser.add_argument("--ci-run", action="append", default=[])
     parser.add_argument("--runs")
+    parser.add_argument("--runs-register")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 2
     if args.repo:
         args.ci_run = [os.path.abspath(c) if os.path.exists(c) else c for c in args.ci_run]
-        if args.runs:
-            args.runs = os.path.abspath(args.runs)
+        for key in ("runs", "runs_register"):
+            if getattr(args, key):
+                setattr(args, key, os.path.abspath(getattr(args, key)))
         for key in ("gate_dir", "journal", "plan", "ev"):
             if getattr(args, key):
                 setattr(args, key, os.path.abspath(getattr(args, key)))
@@ -3495,10 +3977,12 @@ def main(argv):
         gate.commands()
         gate.home_check()
         gate.ci_runs()
+        gate.register_check()
         gate.device_check()
         gate.proof()
         gate.oracle()
         gate.mutation()
+        gate.file_kills()
         gate.area_evidence()
         result, receipt = gate.build()
     except (BadInput, OSError) as err:

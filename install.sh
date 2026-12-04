@@ -68,10 +68,21 @@ command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required" >&2; e
 say() { printf '%s\n' "$*"; }
 run() { if [ "$DRY" = 1 ]; then say "  (dry-run) $*"; else "$@"; fi; }
 
+# SHA-256 in `<hex>  <name>` form: shasum (macOS, Perl) or sha256sum (coreutils, minimal Linux).
+# Both print the same line, so a stamp written with one matches a hash taken with the other.
+if command -v shasum >/dev/null 2>&1 && shasum -a 256 </dev/null >/dev/null 2>&1; then
+  SHA256="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then
+  SHA256="sha256sum"
+else
+  echo "error: shasum or sha256sum is required" >&2; exit 1
+fi
+
 # Content hash of a skill folder, ignoring the install stamp.
 tree_hash() {
+  # $SHA256 is unquoted on purpose: "shasum -a 256" is a command and its arguments.
   ( cd "$1" && find . -type f ! -name "$STAMP" ! -name '.DS_Store' ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z \
-      | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1 )
+      | xargs -0 $SHA256 | $SHA256 | cut -d' ' -f1 )
 }
 
 SKIPPED=0

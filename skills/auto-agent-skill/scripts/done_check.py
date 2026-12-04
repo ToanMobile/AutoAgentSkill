@@ -103,12 +103,52 @@ ROLLOUT <..>` (gate_receipt.py, from the diff): each area whose value is not
 blocker `merge risk <AREA>: <value>`, and so is an area missing from the
 line or a receipt without it. An active SEC area is a blocker in every case.
 
-The review seats' check files (agy C5): `diff_verified` true; on tiers M and L
+The review seats' check files (agy C5): `diff_verified` true; on tiers XS, M and L
 `plan_sha256` equal to the newest `plan_approved: … sha256=<h>` and to the
-plan file beside the journal (<slug>.plan.md), PLAN-OMISSION and DIFF-SCOPE
-in `ids_asked`, and the plan's `changed_signatures` in `signatures_required`.
+plan file beside the journal (<slug>.plan.md); on M and L PLAN-OMISSION and
+DIFF-SCOPE in `ids_asked` and the plan's `changed_signatures` in
+`signatures_required`; on XS PLAN-TEST and PLAN-COMPLETENESS in `ids_asked`.
+An image-only answer's `images_run_dir` is re-verified like the seat's run.
 Each seat's `run_dir` is the `run=` of the newest journal `call:` line naming
-its answer file, by that seat's agent, and lies under a `tmp:` directory.
+its answer file, by that seat's agent, and lies under a `tmp:` directory; it
+is re-verified as a verdict's is: its out.log has the seat's `answer_sha256`,
+its `exit` is 0, its `cmdline` is the check's `run_cmdline` and runs
+`preflight.py wrap --agent <agent> -- <its CLI>`, and its `prompt` or `stdin`
+record holds the check's non-null `prompt_sha256`. So is every file of
+`bound`, through the run of its newest `call:` line (name
+adjudication|rebuttal-w<k>-r<n>-<agent>.out, that agent's CLI, a recorded
+prompt; `bound_prompts`, when merge writes it, names the prompt). A seat
+whose provider, derived from `run_cmdline`, is an author's (see "Merge
+verdict") is a stand-in whatever its file says: a merge blocker, and an item
+on tier XS or L, priority P0 or `standin: deny`; an author that cannot be
+told is an item. A `PASS after adjudication` holds only when every blocking
+finding of the rejecting seat can be rebutted (check_review.rebuttable) and
+has a REBUT with evidence in the passing seat's bound adjudication answer and
+a WITHDRAW in the rejecting seat's bound rebuttal answer.
+
+The re-check (S-M5): each seat's check file must be what `check_review.py
+check` prints when its recorded call (`argv`, every other file it names
+unchanged by `inputs_sha256`) is replayed here, in process, with the pinned
+inputs: the
+answer in --ev, its run_dir, --receipt, the approved plan, the numbered diff
+of the receipt's base..head in --repo, REQUEST and SPEC built from the journal
+by build_prompt.request_block / spec_block (S-M4: the check's
+`request_sha256` and `spec_sha256` must be theirs), and the prompt file its
+run recorded, which must still exist (an image-only answer: the prompt of
+`images_prompt_sha256`, recorded by its own run). review-merged.json must be
+what its recorded `merge` call prints for those check files and the bound
+answers (`journal_sha256` aside: the journal grows). No `argv` is an item.
+The path keys (argv, inputs_sha256, callers_file, proof_dir) are left out of
+the equality; the files are compared by their sha256 keys. A difference, a refused input or a check_review.py that does not
+load is an item `re-check: …`.
+
+Who may receive the source ($ROOT/.aas/config, $ROOT from the journal's
+<root>/.aas/tasks/, else --repo): the agents of `providers` (default claude,
+grok, antigravity), antigravity only with `web_search_ok: antigravity`. A
+seat, bound answer, vote, plan-check seat or merge verdict of any other agent
+is an item. Fewer than two providers that may review and are not the
+author's is the merge blocker `one independent provider (<why>): a human
+clicks merge` (T-M3).
 Each `external_consumers` entry {consumer, contract} of that plan needs a
 `needs_human: confirm consumer <consumer> of <contract>` line, or a merge
 blocker is added.
@@ -178,7 +218,10 @@ receipt.
 
 Risk areas, read from the receipt's `risk areas:` line: every active area
 except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
-(the latter is an item of its own); `PERF`
+(the latter is an item of its own until a closed `needs_human: run <what>
+for <AREA>` line, `run a dependency audit …` for DEP, written after the
+newest `gate:` line shows the run was done elsewhere; it stays a merge
+blocker); `PERF`
 needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs the
 receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok`
 (gate_receipt.py checks the logs; any other value is an item).
@@ -193,8 +236,10 @@ Big decisions. A `decision:` line is big when it says `class: big`, or when
 its question or options read as one of SKILL.md's list (an AC dropped,
 deferred, narrowed or changed; the scope widened; a locked path; an open
 question; a T5 step; two product readings or interpretations; user-visible
-behaviour the request did not mention; `pass-env` or
-`allow-credential-env`), whatever class word it carries. Its votes:
+behaviour the request did not mention; a plan-challenge deadlock; `pass_env`,
+`home_allow` or `allow-credential-env`), whatever class word it carries. Only
+process phrases count: narrowing the task, request, AC, plan or spec; a
+locked file, path or test; widening the scope or adding to it. Its votes:
   - yours: `vote-Q<n>-w<k>-r<round>-<you>.out`, whose vote equals the newest
     `vote_self: Q<n> <agent> <option>`;
   - another agent's: `vote-Q<n>-w<k>-r<round>-<agent>[-retry].out` (not
@@ -220,7 +265,9 @@ winner, and its `votes:` must show each counted voter's option.
 `red_signal_amended:` lines count only after the newest `plan_approved:`;
 two for the same test is an item.
 
-Prints one JSON object: `report` (DONE or NOT DONE), `missing`,
+Prints one JSON object: `report` (DONE or NOT DONE), `report_first_line`
+(the report's line 1: NOT DONE, DONE, or DONE WITH WATCH when every open
+needs_human line is a `post-merge watch` line), `missing`,
 `merge_blockers`, `merge_verdict`, `merge_ok`, every needs_human line with
 its id, and what was read.
 Save it as `$EV/done-check.json`.
@@ -229,20 +276,26 @@ Exit codes: 0 the missing list is empty (DONE); 1 at least one item (NOT
 DONE); 2 usage error, or a file that cannot be read or parsed.
 """
 import argparse
+import contextlib
 import fnmatch
 import glob
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
+sys.dont_write_bytecode = True                   # imports beside this script never leave a __pycache__ in the skill
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import locked_files  # noqa: E402  (the CI definition list, one place)
 
 LINE = re.compile(r"^(?:\S+\s+)?(state|needs_human|unblocked|narrowed|review|vote_self|decision|repro|root_cause|"
-                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict):\s*(.*)$")
+                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict|gate)"
+                  r":\s*(.*)$")
 PASSING = ("Consensus PASS", "PASS after adjudication")
 TIER_S = "PASS (tier S, one reviewer)"
 TIER_XS = "PASS (tier XS, one reviewer)"
@@ -289,26 +342,49 @@ PROVIDER_OF = {"claude": "anthropic", "grok": "xai", "antigravity": "google"}
 AGENT_ALIAS = {"agy": "antigravity"}
 DEPLOY_WORDS = re.compile(r"(?i)\b(?:deploy|publish|release)\w*")
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")   # ui.md section 3, required items
+XS_ASKED = ("PLAN-TEST", "PLAN-COMPLETENESS")    # check_review.py's XS_ITEMS: the tier XS seat's plan items
 CI_GREEN, CI_NEUTRAL = {"SUCCESS"}, {"SKIPPED", "NEUTRAL"}
 CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"}
 VOTE_FILE = re.compile(r"^vote-(Q\d+)-w\d+-r(\d+)-(.+?)(-retry\d*|-discarded)?\.out$")
 # SKILL.md's big-decision list, read off a decision's question and options (not its votes, why or reversible).
 VERB_AC = r"(?i:drop|defer|narrow|rewrit|remov|chang|relax|replac|weaken|split)\w*"
-VERB_SCOPE = r"(?i:widen|broaden|expand|extend|add|includ|bring|grow|enlarg)\w*"
+# Process phrases only (Grok/agy C11): `narrow the type`, `row locked` or `add a field to scope` is no big decision.
+VERB_WIDEN = r"(?:widen|broaden|expand|extend|grow|enlarg)\w*"
+VERB_ADD = r"(?:add|includ|bring|pull|mov|put)\w*"
+OWNER = r"(?:the\s+|this\s+|its\s+|our\s+|their\s+)?(?:task|request|plan|change|PR|spec)?(?:'s)?\s*"
+THING = r"(?:task|request|ACs?|AC-\d+|plan|spec|scope)"
 BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
              re.compile(rf"\bAC(?:-\d+|s)?\b.*\b{VERB_AC}|\b{VERB_AC}.*\bAC(?:-\d+|s)?\b")),
-            ("the scope widened", re.compile(rf"(?i:\bscope\b).*\b{VERB_SCOPE}|\b{VERB_SCOPE}.*(?i:\bscope\b)")),
-            ("a locked path", re.compile(r"(?i:\blocked\b|\b(?:hard|soft|human)(?:-only)?[- ]tier\b)")),
+            ("the scope widened", re.compile(
+                rf"(?i:\b{VERB_WIDEN}\s+{OWNER}scope\b|\bscope\s+(?:is\s+|was\s+|gets\s+|got\s+)?{VERB_WIDEN}"
+                rf"|\b{VERB_ADD}\b.*?\b(?:to|into)\s+(?:the|this|its|our|their)\s+{OWNER}scope\b"
+                rf"|\b{VERB_ADD}\b.*?\binto\s+scope\b|\boutside\s+(?:of\s+)?{OWNER}scope\b|\bscope=\S"
+                # the auditor's r7 phrasings: `in scope?`, `add X to scope`, `out of scope`
+                rf"|\b(?:in|into|to)\s+(?:the\s+|this\s+)?scope\b|\bout[- ]of[- ]scope\b)")),
+            ("a locked path", re.compile(r"(?i:\blocked[ _-](?:files?|paths?|tests?|configs?)\b"
+                                         r"|\b(?:hard|soft|human)(?:-only)?[- ]tier\b"
+                                         r"|\b(?:is|are|was|were|it's|stays?)\s+locked\b|\(locked\)"
+                                         r"|\bhuman[- ]only\s+(?:files?|paths?|tests?|configs?)\b|\bunlock\w*)")),
             ("an open question", re.compile(r"(?i:\bopen[ _]questions?\b)")),
-            ("a T5 step", re.compile(r"\bT5\b|(?i:\bnarrow(?:s|ed|ing)?\b)")),
+            ("a plan-challenge deadlock", re.compile(
+                r"(?i:\b(?:plan|challenge)[- ](?:challenge[- ])?deadlock|\bdeadlock\s+(?:type|of\s+the\s+plan)"
+                r"|\bbreak(?:s|ing)?\s+(?:the\s+|a\s+)?deadlock)")),
+            ("a proposed fix put to a vote", re.compile(
+                r"(?i:\bapply(?:ing)?\s+the\s+fix\b.*\bkeep\s+the\s+plan\b|\bproposed[_ ]fix\b)")),
+            ("a T5 step", re.compile(rf"\bT5\b|(?i:\bnarrow(?:s|ed|ing)?\s+(?:down\s+)?(?:the\s+|this\s+|its\s+)?{THING}\b"
+                                     rf"|\b{THING}\s+(?:is\s+|was\s+|gets\s+)?narrowed\b"
+                                     rf"|\b(?:reduc|cut|shrink|trim|limit)\w*\s+(?:down\s+)?(?:the\s+|this\s+|its\s+)?scope\b"
+                                     rf"|\b{VERB_AC}\b.*?\brequirements?\b)")),
             ("two product readings", re.compile(
                 r"(?i:\binterpretations?\b|\binterpret(?:s|ed|ing)?\b|\bproduct readings?\b"
                 r"|\b(?:two|2|both|other|second|another)\s+readings?\b|\breadings?\s+(?:of|\(\d)|\breads?\s+as\b)")),
             ("user-visible behaviour the request did not mention", re.compile(
                 r"(?i:\buser[- ]visible\b|\bvisible to (?:the )?users?\b|\busers? (?:will )?(?:see|notice)s?\b"
                 r"|\b(?:not|never) (?:mentioned|asked for|requested|in the request)\b"
-                r"|\brequest (?:did not|does not|didn't|doesn't) (?:mention|ask|say)\b)")),
-            ("pass-env or allow-credential-env", re.compile(r"(?i:\bpass[-_]env\b|\ballow[-_]credential[-_]env\b)")))
+                r"|\brequest (?:did not|does not|didn't|doesn't) (?:mention|ask|say)\b"
+                r"|\bbeyond (?:what (?:was|is|we were|I was) (?:asked|requested)|the request)\b)")),
+            ("pass-env, home-allow or allow-credential-env", re.compile(
+                r"(?i:\bpass[-_ ]env\b|\bhome[-_ ]allow\b|\ballow[-_]credential[-_]env\b)")))
 NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible|class)\s*:", re.I)
 PRODUCTION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "production.md")
 
@@ -549,10 +625,8 @@ def call_run(journal, run_dir, answer, agent, role=None):
     return None
 
 
-def prompt_bound(run_dir, digest):
-    """None when the run directory's `prompt` or `stdin` record (run_logged.py) holds digest, else why not."""
-    if not re.fullmatch(r"[0-9a-f]{64}", str(digest or "")):
-        return "it has no `prompt_sha256`: check_review.py verdict ran without --prompt"
+def prompts_recorded(run_dir):
+    """The prompt hashes the run directory's `prompt` and `stdin` records (run_logged.py) hold."""
     recorded = []
     for name in ("prompt", "stdin"):
         try:
@@ -560,7 +634,67 @@ def prompt_bound(run_dir, digest):
                          if line.split()]
         except BadInput:
             pass
-    return None if digest in recorded else f"its `prompt_sha256` is not a prompt its run read ({run_dir}/prompt, /stdin)"
+    return recorded
+
+
+def prompt_bound(run_dir, digest, tool="check_review.py verdict"):
+    """None when the run directory's `prompt` or `stdin` record (run_logged.py) holds digest, else why not."""
+    if not re.fullmatch(r"[0-9a-f]{64}", str(digest or "")):
+        return f"it has no `prompt_sha256`: {tool} ran without --prompt"
+    return None if digest in prompts_recorded(run_dir) else \
+        f"its `prompt_sha256` is not a prompt its run read ({run_dir}/prompt, /stdin)"
+
+
+def read_run(run):
+    """(out.log bytes, exit code text, cmdline list) of a run_logged.py run directory; BadInput when incomplete."""
+    try:
+        out = raw(os.path.join(run, "out.log"))
+    except OSError:
+        raise BadInput(f"its run directory {run or '(none)'} is gone or incomplete (out.log, exit, cmdline)")
+    try:
+        code = read(os.path.join(run, "exit"), "run exit").strip()
+        cmdline = [re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), line)   # run_logged escapes
+                   for line in read(os.path.join(run, "cmdline"), "run cmdline").split("\n") if line]
+    except BadInput:
+        raise BadInput(f"its run directory {run or '(none)'} is gone or incomplete (out.log, exit, cmdline)")
+    return out, code, cmdline
+
+
+def config_of(journal_path, repo):
+    """The keys of $ROOT/.aas/config that decide who may receive the source: ($ROOT from the journal's
+    <root>/.aas/tasks/<slug>.md, else --repo). No file: the defaults."""
+    tasks = os.path.dirname(os.path.abspath(journal_path))
+    aas = os.path.dirname(tasks)
+    root = os.path.dirname(aas) if os.path.basename(tasks) == "tasks" and os.path.basename(aas) == ".aas" else repo
+    keys, path = {}, os.path.join(root, ".aas", "config") if root else None
+    if path and os.path.isfile(path):
+        for line in read(path, ".aas/config").splitlines():
+            found = re.match(r"\s*([a-z_]+)\s*:\s*(.*?)\s*$", line)
+            if found and not line.lstrip().startswith("#"):
+                if found.group(1) == "providers" and "providers" in keys:
+                    raise BadInput(f"{path} sets providers twice")
+                keys.setdefault(found.group(1), found.group(2))
+    return keys
+
+
+def allowed_agents(config):
+    """{agent: why it may not receive the source}: the agents of `providers` (default claude, grok, and antigravity
+    only with `web_search_ok: antigravity`, whose web search cannot be turned off; SKILL.md, config)."""
+    listed = [a.strip().lower() for a in config["providers"].split(",") if a.strip()] if "providers" in config else None
+    search_ok = {a.strip().lower() for a in config.get("web_search_ok", "").split(",") if a.strip()}
+    why = {}
+    for agent in PROVIDER_OF:
+        if listed is not None and agent not in listed:
+            why[agent] = "not in providers (.aas/config)"
+        elif agent == "antigravity" and "antigravity" not in search_ok:
+            why[agent] = "web search not accepted (.aas/config has no `web_search_ok: antigravity`)"
+    return why
+
+
+def not_allowed(agent, excluded):
+    """Why `agent` (any name agent_of reads) may not receive the task's source, or None."""
+    name = agent_of(agent)
+    return f"{name} received the task's source but may not: {excluded[name]}" if name in excluded else None
 
 
 # What `check_review.py check` prints and merge copies onto each seat of review-merged.json.
@@ -648,7 +782,7 @@ def seat_inputs(checks, tier, plan_facts):
         if check.get("diff_verified") is not True:
             items.append(f"the check of {who} did not verify its numbered diff against the repo (`diff_verified` is not "
                          "true: check_review.py check --repo)")
-        if tier in ("S", "XS"):
+        if tier == "S":
             continue
         if why:
             items.append(f"the check of {who} cannot be compared with the approved plan: {why}")
@@ -657,6 +791,11 @@ def seat_inputs(checks, tier, plan_facts):
         elif check.get("plan_sha256") != digest:
             items.append(f"the check of {who} was made against another plan than the approved one (`plan_sha256`)")
         asked = set(map(str, check.get("ids_asked") or []))
+        if tier == "XS":                       # the one XS reviewer answers check_review.XS_ITEMS from the plan (A2)
+            for need in XS_ASKED:
+                if need not in asked:
+                    items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier XS")
+            continue
         for need in ("PLAN-OMISSION", "DIFF-SCOPE"):
             if need not in asked:
                 items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier {tier or '?'}")
@@ -669,8 +808,32 @@ def seat_inputs(checks, tier, plan_facts):
     return items
 
 
-def seat_runs(checks, journal):
-    """Items where a seat's run directory is not the one its `call:` line names, under a `tmp:` directory (e2e L8)."""
+def run_problems(run, digest, agent, excluded):
+    """Why a reviewer run does not stand behind an answer of sha256 `digest`, recomputed as verdict_binding does: its
+    out.log has that sha256, its `exit` is 0, its cmdline runs `preflight.py wrap --agent <agent> -- <its CLI>`, and
+    the agent may receive the source. Returns (problems, cmdline or None)."""
+    try:
+        out, code, cmdline = read_run(run)
+    except BadInput as err:
+        return [str(err)], None
+    why = []
+    if hashlib.sha256(out).hexdigest() != digest:
+        why.append(f"the out.log of {run} is not the answer its sha256 names")
+    if code != "0":
+        why.append(f"its run exited {code}, not 0")
+    called = verdict_call(cmdline)
+    if called is None or called != agent_of(agent):
+        why.append(f"its run is not `preflight.py wrap --agent {agent} -- <its CLI>`")
+    refused = not_allowed(called or agent, excluded)
+    if refused:
+        why.append(refused)
+    return why, cmdline
+
+
+def seat_runs(checks, journal, excluded=None):
+    """Items where a seat's run directory is not the one its `call:` line names, under a `tmp:` directory (e2e L8),
+    or does not stand behind its answer (agy C5): out.log, exit 0, its cmdline that of the check, the agent's CLI
+    under `wrap`, and a `prompt_sha256` the run read."""
     items = []
     for i, check in enumerate(checks):
         who, run = check.get("agent") or f"seat {i + 1}", str(check.get("run_dir") or "")
@@ -678,11 +841,365 @@ def seat_runs(checks, journal):
             "its check names no `run_dir`"
         if why:
             items.append(f"the review of {who} is not bound to its call: {why}")
+        if not run:
+            continue
+        problems, cmdline = run_problems(run, check.get("answer_sha256"), str(check.get("agent") or ""), excluded or {})
+        if cmdline is not None and cmdline != check.get("run_cmdline"):
+            problems.append("its run's cmdline is not the `run_cmdline` its check recorded")
+        if cmdline is not None:
+            unbound = prompt_bound(run, check.get("prompt_sha256"), "check_review.py check")
+            if unbound:
+                problems.append(unbound)
+        # the image-only answer (reviewers.md, route 2): its own run, re-verified the same way
+        images, images_run = check.get("images_answer_file"), str(check.get("images_run_dir") or "")
+        if images and not images_run:
+            problems.append(f"its image-only answer {images} names no `images_run_dir`")
+        elif images:
+            more, images_cmd = run_problems(images_run, check.get("images_answer_sha256"), str(check.get("agent") or ""),
+                                            excluded or {})
+            bound = call_run(journal, images_run, str(images), str(check.get("agent") or ""))
+            more += [bound] if bound else []
+            if images_cmd is not None and not prompts_recorded(images_run):
+                more.append(f"its run {images_run} records no prompt")
+            problems += [f"image-only answer {images}: {why}" for why in more]
+        items += [f"the review of {who} does not count: {why}" for why in problems]
     return items
 
 
-def merged_unsupported(merged, ev, receipt_sha, tier):
-    """Items where review-merged.json says what the seats' check files in the evidence directory do not support."""
+def seat_standins(checks, author_providers):
+    """The agents of the seats whose provider, derived from the recorded run command line, is an author's: stand-ins,
+    whatever their check file says (agy C5)."""
+    found = []
+    for check in checks:
+        agent = verdict_call(check.get("run_cmdline") or []) if isinstance(check.get("run_cmdline"), list) else None
+        if agent and PROVIDER_OF[agent] in author_providers:
+            found.append(agent)
+    return found
+
+
+BOUND_FILE = re.compile(r"^(adjudication|rebuttal)-w\d+-r\d+-([a-z]+)(?:-retry)?\.out$")
+
+
+def bound_runs(merged, journal, excluded):
+    """Items where an adjudication or rebuttal answer of `bound` is not the out.log of the run its newest `call:` line
+    names (exit 0, that agent's CLI under `wrap`, under a `tmp:` directory, with a recorded prompt)."""
+    items, prompts = [], merged.get("bound_prompts") if isinstance(merged.get("bound_prompts"), dict) else {}
+    for name, digest in sorted((merged.get("bound") or {}).items()):
+        found = BOUND_FILE.match(str(name))
+        if not found:
+            items.append(f"the bound answer {name} is not named adjudication|rebuttal-w<wave>-r<round>-<agent>.out")
+            continue
+        agent = found.group(2)
+        calls = [text for prefix, text in journal if prefix == "call" and names(name, text)]
+        run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
+        if not run:
+            items.append(f"the bound answer {name} does not count: no `call:` line names it with `run=<run dir>`")
+            continue
+        problems, cmdline = run_problems(run.group(1), digest, agent, excluded)
+        bound = call_run(journal, run.group(1), name, agent)
+        problems += [bound] if bound else []
+        if cmdline is not None:
+            unbound = (prompt_bound(run.group(1), prompts.get(name), "check_review.py merge") if name in prompts else
+                       None if prompts_recorded(run.group(1)) else f"its run {run.group(1)} records no prompt")
+            problems += [unbound] if unbound else []
+        items += [f"the bound answer {name} does not count: {why}" for why in problems]
+    return items
+
+
+def adjudication_holds(checks, merged, ev, receipt):
+    """Items where a `PASS after adjudication` does not hold on re-check (agy C5): every blocking finding of the
+    rejecting seat is rebuttable (review.md section 10, check_review.rebuttable: never a P0, SPEC-DRIFT, ORACLE-RED,
+    BEHAVIOUR-CHANGE, PROD-UNDECLARED, SCOPE-HARD or a hard-tier or human-only file) and has a REBUT with evidence in
+    the passing seat's bound adjudication answer and a WITHDRAW in the rejecting seat's bound rebuttal answer."""
+    try:
+        import check_review                       # one rule for what can be rebutted, as merge applies it
+    except Exception as err:                      # noqa: BLE001  (fail closed: no re-check, no PASS)
+        return [f"PASS after adjudication cannot be re-checked: check_review.py does not load ({type(err).__name__})"]
+    rejecting = [c for c in checks if c.get("verdict") == "REJECT"]
+    passing = [c for c in checks if c.get("verdict") == "PASS"]
+    if len(rejecting) != 1 or len(passing) != 1:
+        return ["PASS after adjudication needs one rejecting and one passing seat"]
+    rejecting, passing = rejecting[0], passing[0]
+    try:
+        locked = check_review.locked_paths(receipt)
+    except check_review.BadInput as err:
+        return [f"PASS after adjudication cannot be re-checked: {err}"]
+    blocking = [f for f in rejecting.get("findings_verified") or [] if isinstance(f, dict) and f.get("severity") != "P2"]
+    if not blocking:
+        return [f"PASS after adjudication: the check of {rejecting.get('agent')} lists no blocking finding "
+                "(`findings_verified`) to re-check"]
+    answers = {}
+    for role, seat in (("adjudication", passing), ("rebuttal", rejecting)):
+        files = [n for n in (merged.get("bound") or {}) if (BOUND_FILE.match(str(n)) or [None] * 3)[1] == role
+                 and agent_of(BOUND_FILE.match(n).group(2)) == agent_of(seat.get("agent"))]
+        if len(files) != 1:
+            answers[role] = {}
+            continue
+        try:
+            answers[role] = check_review.json_any(raw(os.path.join(ev, files[0])).decode("utf-8", "replace")) or {}
+        except OSError:
+            answers[role] = {}
+    rebuts = {str(e.get("issue_id")): e for e in answers["adjudication"].get("adjudication") or [] if isinstance(e, dict)}
+    withdrawn = {str(e.get("issue_id")) for e in answers["rebuttal"].get("rebuttal_response") or []
+                 if isinstance(e, dict) and str(e.get("decision", "")).upper() == "WITHDRAW"}
+    items = []
+    for finding in blocking:
+        name, category = str(finding.get("id")), str(finding.get("category") or finding.get("id"))
+        try:
+            ok = check_review.rebuttable(dict(finding, id=name, severity=finding.get("severity")), passing, locked)
+        except (KeyError, TypeError):
+            ok = False
+        rebut = rebuts.get(name, {})
+        evidence = str(rebut.get("evidence", "")).strip()
+        if not ok:
+            items.append(f"PASS after adjudication: finding {name} ({category}) of {rejecting.get('agent')} cannot be "
+                         "rebutted (review.md section 10)")
+        elif (str(rebut.get("decision", "")).upper() != "REBUT" or not evidence
+              or ("UI-VISUAL" in (name, category) and not evidence.lower().startswith("image:"))):
+            items.append(f"PASS after adjudication: finding {name} of {rejecting.get('agent')} has no REBUT with "
+                         f"evidence in the bound adjudication answer of {passing.get('agent')}")
+        elif name not in withdrawn:
+            items.append(f"PASS after adjudication: finding {name} of {rejecting.get('agent')} has no WITHDRAW in its "
+                         "bound rebuttal answer")
+    return items
+
+
+RECHECK = "re-check: "      # the items of the in-process re-run of check_review.py (S-M5); one prefix for all
+# Keys of check_review's output that hold paths: a replay with the pinned files names other paths; the files'
+# contents are compared through the sha256 keys (plan_sha256, diff_sha256, prompt_sha256, callers_sha256, …).
+PATH_KEYS = {"argv", "inputs_sha256", "callers_file", "proof_dir"}
+
+
+def review_tools():
+    """(check_review, build_prompt) imported beside this script, without writing bytecode into the skill."""
+    sys.dont_write_bytecode = True
+    import check_review                     # noqa: E402  (the checker itself: one rule, never a copy of it)
+    import build_prompt                     # noqa: E402  (the one REQUEST and SPEC builder)
+    return check_review, build_prompt
+
+
+def recorded_prompt(run_dir, digest):
+    """The path of the prompt file the run recorded with sha256 `digest` (`<run dir>/prompt` or `/stdin`), when that
+    file still exists with those bytes; else (None, why)."""
+    lines = []
+    for name in ("prompt", "stdin"):
+        try:
+            lines += read(os.path.join(run_dir, name), "prompt record").splitlines()
+        except BadInput:
+            pass
+    paths = [line.split(None, 1)[1].strip() for line in lines
+             if len(line.split(None, 1)) == 2 and line.split()[0] == digest]
+    if not re.fullmatch(r"[0-9a-f]{64}", str(digest or "")) or not paths:
+        return None, f"its run {run_dir} records no prompt of sha256 {str(digest or 'none')[:12]}"
+    for path in paths:
+        if os.path.isfile(path) and sha256(path) == digest:
+            return path, None
+    return None, f"the prompt file its run recorded ({paths[0]}) no longer exists with that sha256: it cannot be re-checked"
+
+
+def call_json(tool, argv):
+    """(exit code, parsed stdout or {}, stderr text) of check_review.main(argv), run in this process."""
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tool.main(argv)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001  (a crash or SystemExit is a failed re-check, never a pass)
+        return 2, {}, f"{type(exc).__name__}: {exc}"
+    try:
+        parsed = json.loads(out.getvalue())
+    except ValueError:
+        parsed = {}
+    return code, parsed if isinstance(parsed, dict) else {}, err.getvalue().strip()
+
+
+def differing(fresh, saved):
+    """The keys on which a re-run output and the saved one differ (every key of either)."""
+    return sorted(k for k in set(fresh) | set(saved) if fresh.get(k) != saved.get(k))
+
+
+class Recheck:
+    """Re-runs `check_review.py check` for every seat and `merge` for the merged result, in process, from the files
+    the task pins (S-M5): the answer in $EV, the run directory, the gate receipt, the approved plan, REQUEST and SPEC
+    built from the journal by build_prompt.request_block and spec_block, and the prompt file the run recorded."""
+
+    def __init__(self, args, journal, plan_facts, tier):
+        self.args, self.journal, self.tier = args, journal, tier
+        self.plan_path, self.plan_digest = plan_facts[1], plan_facts[2]
+        self.items, self.tmp = [], tempfile.mkdtemp(prefix="done-check-recheck-")
+        self.diff = None
+        try:
+            self.cr, bp = review_tools()
+        except Exception as err:            # noqa: BLE001  (fail closed: no re-check, no seat counts)
+            self.cr, self.why = None, f"check_review.py or build_prompt.py does not load ({type(err).__name__}: {err})"
+            return
+        self.why = None
+        text = read(args.journal, "journal")
+        self.blocks = {}
+        for name, build in (("REQUEST", bp.request_block), ("SPEC", bp.spec_block)):
+            try:
+                self.blocks[name] = build(text)
+            except ValueError as err:
+                self.blocks[name] = None
+                self.items.append(f"{RECHECK}the {name} block cannot be built from the journal: {err}")
+        receipt = read(args.receipt, "receipt")
+        base, head, _ = self.cr.receipt_range(receipt)
+        if not args.repo:
+            self.why = "done_check.py ran without --repo: the numbered diff cannot be rebuilt"
+        elif not base:
+            self.why = "the receipt has no `base: <sha> head: <sha>` line"
+        else:
+            done = subprocess.run(["git", "-C", args.repo, "diff", base, head], capture_output=True)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "numbered_diff.py")
+            numbered = subprocess.run([sys.executable, "-B", script], input=done.stdout, capture_output=True) \
+                if done.returncode == 0 else None
+            if numbered is None or numbered.returncode != 0:
+                self.why = f"`git diff {base[:12]} {head[:12]} | numbered_diff.py` fails in --repo {args.repo}"
+            else:
+                self.diff = self.write("diff.txt", numbered.stdout)
+        self.base, self.head = base, head
+
+    def write(self, name, data):
+        path = os.path.join(self.tmp, name)
+        with open(path, "wb") as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return path
+
+    def done(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def replay(self, saved, pinned, what):
+        """The recorded call `saved["argv"]` with each flag of `pinned` ({flag: path}; one value, or a list for a
+        repeated flag) given the pinned file instead, every other file argument still the file it was (its sha256 in
+        `inputs_sha256`), every other argument as given. Returns (argv, None) or (None, why)."""
+        argv, hashes = saved.get("argv"), saved.get("inputs_sha256")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) \
+                or not isinstance(hashes, dict):
+            return None, f"{what} records no `argv` and `inputs_sha256`: check it again with this check_review.py"
+        out, used, i = [argv[0]], {}, 1
+        while i < len(argv):
+            arg = argv[i]
+            flag, eq, value = arg.partition("=") if arg.startswith("--") else (arg, "", None)
+            if not eq:
+                value = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") else None
+                i += 1 if value is None else 2
+            else:
+                i += 1
+            if flag in pinned:
+                given = pinned[flag]
+                k = used.get(flag, 0)
+                used[flag] = k + 1
+                given = given[k] if isinstance(given, list) and k < len(given) else given
+                if isinstance(given, list) or given is None:
+                    return None, f"{what}: its argv gives {flag} more often than the task pins it"
+                out += [flag, given]
+                continue
+            if value is not None and value in hashes:
+                if not os.path.isfile(value) or sha256(value) != hashes[value]:
+                    return None, f"{what}: the file {value} its call was given ({flag}) is gone or changed"
+            out += [flag] if value is None else [flag, value]
+        lacking = [f for f in pinned if f not in used and f not in ("--ev", "--repo")]
+        if lacking:
+            return None, f"{what}: its argv lacks {', '.join(sorted(lacking))}"
+        return out, None
+
+    def seat(self, check):
+        """Items where `check` (a seat's check file) is not what check_review.py check prints for its recorded call,
+        replayed with the inputs the task pins."""
+        who = check.get("agent") or "a seat"
+        if self.cr is None or self.why:
+            return [f"{RECHECK}the check of {who} cannot be re-run: {self.why}"]
+        items, pinned = [], {}
+        # S-M4: the REQUEST and SPEC the seat was sent are the journal's (the sha256 of the UTF-8 block body)
+        for name, key in (("REQUEST", "request_sha256"), ("SPEC", "spec_sha256")):
+            body = self.blocks.get(name)
+            if body is None:
+                return [f"{RECHECK}the check of {who} cannot be re-run without the journal's {name} block"]
+            if check.get(key) != hashlib.sha256(body.encode("utf-8")).hexdigest():
+                items.append(f"{RECHECK}the check of {who} was sent another {name} than the journal gives (`{key}` "
+                             f"is not the sha256 of build_prompt.py {name.lower()}-block --journal)")
+            pinned[f"--{name.lower()}"] = self.write(f"{name.lower()}.txt", body + "\n")
+        run = str(check.get("run_dir") or "")
+        prompt, why = recorded_prompt(run, check.get("prompt_sha256")) if run else (None, "its check names no run_dir")
+        if why:
+            return items + [f"{RECHECK}the check of {who} cannot be re-run: {why}"]
+        pinned.update({"--answer": os.path.join(self.args.ev, os.path.basename(str(check.get("answer_file") or ""))),
+                       "--run-dir": run, "--diff": self.diff, "--receipt": self.args.receipt, "--prompt": prompt,
+                       "--repo": self.args.repo, "--ev": self.args.ev})
+        if check.get("plan_sha256") is not None:
+            if check.get("plan_sha256") != self.plan_digest:
+                return items + [f"{RECHECK}the check of {who} was not made against the approved plan"]
+            pinned["--plan"] = self.plan_path
+        if check.get("images_answer_file"):
+            # S-m7: the image-only answer is bound to its own prompt, recorded by its own run
+            images_run = str(check.get("images_run_dir") or "")
+            images_prompt, why = recorded_prompt(images_run, check.get("images_prompt_sha256")) if images_run else \
+                (None, "its check names no images_run_dir")
+            if why:
+                return items + [f"{RECHECK}the image-only answer of {who} is not bound to its prompt: {why}"]
+            pinned.update({"--images-answer": os.path.join(self.args.ev, os.path.basename(
+                str(check["images_answer_file"]))), "--images-run-dir": images_run, "--images-prompt": images_prompt})
+        argv, why = self.replay(check, pinned, f"the check of {who}")
+        if why:
+            return items + [f"{RECHECK}{why}"]
+        if "--ev" not in argv:              # pinned flags the call may have left out: the re-run adds them
+            argv += ["--ev", self.args.ev]
+        if "--repo" not in argv:
+            argv += ["--repo", self.args.repo]
+        code, fresh, err = call_json(self.cr, argv)
+        if code == 2 or not fresh:
+            return items + [f"{RECHECK}check_review.py check refuses the inputs of {who}'s seat: "
+                            f"{(err or 'no output').splitlines()[-1][:300]}"]
+        keys = differing({k: v for k, v in fresh.items() if k not in PATH_KEYS},
+                         {k: v for k, v in check.items() if k not in PATH_KEYS})
+        if keys:
+            items.append(f"{RECHECK}the check file of {who} is not what check_review.py check prints for its answer, "
+                         f"run, prompt, receipt, plan and the journal's REQUEST and SPEC (differs in: {', '.join(keys)})")
+        return items
+
+    def merge(self, merged, journal):
+        """Items where review-merged.json is not what check_review.py merge prints for its recorded call, replayed on
+        the seats' check files in $EV and the bound adjudication and rebuttal answers (their runs from their `call:`
+        lines, their prompts recorded)."""
+        if self.cr is None or self.why:
+            return [f"{RECHECK}review-merged.json cannot be re-run: {self.why}"]
+        files = [str(seat.get("check_file") or "") for seat in merged.get("reviewers") or []]
+        if not files or len(files) > 2 or any(not f or "/" in f for f in files):
+            return [f"{RECHECK}review-merged.json names no one or two seat check files"]
+        pinned = {"--a": os.path.join(self.args.ev, files[0]), "--head": self.args.head,
+                  "--diff": self.args.fingerprint, "--receipt": self.args.receipt, "--journal": self.args.journal}
+        if len(files) == 2:
+            pinned["--b"] = os.path.join(self.args.ev, files[1])
+        prompts = merged.get("bound_prompts") if isinstance(merged.get("bound_prompts"), dict) else {}
+        for name in sorted(merged.get("bound") or {}):
+            found = BOUND_FILE.match(str(name))
+            calls = [text for prefix, text in journal if prefix == "call" and names(str(name), text)]
+            run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
+            if not found or not run:
+                return [f"{RECHECK}the bound answer {name} has no `call:` line with its run: merge cannot be re-run"]
+            prompt, why = recorded_prompt(run.group(1), prompts.get(name))
+            if why:
+                return [f"{RECHECK}the bound answer {name} cannot be re-checked: {why}"]
+            role = found.group(1)
+            pinned.update({f"--{role}": os.path.join(self.args.ev, str(name)), f"--{role}-run-dir": run.group(1),
+                           f"--{role}-prompt": prompt, "--numbered-diff": self.diff, "--repo": self.args.repo})
+        argv, why = self.replay(merged, pinned, "review-merged.json")
+        if why:
+            return [f"{RECHECK}{why}"]
+        code, fresh, err = call_json(self.cr, argv)
+        if code == 2 or not fresh:
+            return [f"{RECHECK}check_review.py merge refuses the seats and bound answers of review-merged.json: "
+                    f"{(err or 'no output').splitlines()[-1][:300]}"]
+        # the journal grows after the merge (handover lines): its sha256 is not compared, the authors it gives are
+        skip = PATH_KEYS | {"journal_sha256"}
+        keys = differing({k: v for k, v in fresh.items() if k not in skip},
+                         {k: v for k, v in merged.items() if k not in skip})
+        return [f"{RECHECK}review-merged.json is not what check_review.py merge prints for its seats and bound answers "
+                f"(differs in: {', '.join(keys)})"] if keys else []
+
+
+def merged_unsupported(merged, ev, receipt_sha, tier, standins=()):
+    """Items where review-merged.json says what the seats' check files in the evidence directory do not support.
+    `standins`: the agents whose seat is the author's provider, stand-ins whatever their check file says (B1)."""
     items, checks = [], []
     seats = merged["reviewers"] or []
     if not 1 <= len(seats) <= 2:
@@ -729,7 +1246,8 @@ def merged_unsupported(merged, ev, receipt_sha, tier):
     result = merged["result"]
     if result not in PASSING + (TIER_S, TIER_XS, ONE_INDEPENDENT):
         return items
-    expected, seat = derived_pass(checks, merged, tier)
+    expected, seat = derived_pass([dict(c, stand_in=True) if agent_of(c.get("agent")) in standins else c
+                                   for c in checks], merged, tier)
     if expected != result:
         return items + [f"review-merged.json says {result}; the seats' check files support "
                         f"{expected or 'no PASS'} ({', '.join(c['verdict'] for c in checks)})"]
@@ -957,6 +1475,9 @@ def verdict_binding(args, journal, specs, k, data):
         why.append(f"its run is not `preflight.py wrap --agent {data.get('agent')} -- <its CLI>`")
     elif PROVIDER_OF[agent] != str(data.get("provider") or "").lower():
         why.append(f"the verdict names provider {data.get('provider')}; agent {agent} is {PROVIDER_OF[agent]}")
+    refused = not_allowed(agent or named, getattr(args, "excluded", {}))
+    if refused:
+        why.append(refused)
     if any(re.fullmatch(r"--(?:reasoning-)?effort(?:=low)?", a) and (a.endswith("=low") or nxt == "low")
            for a, nxt in zip(cmdline, cmdline[1:] + [""])):
         why.append("its run was at low effort: a verdict is asked at medium or the agent's default")
@@ -1160,6 +1681,23 @@ def build(args):
     elif not (args.ci_file and args.pr_file):
         raise BadInput("pass --ci-file and --pr-file (the saved forge output), or --no-forge REASON")
     production_always = always_areas()
+    config = config_of(args.journal, args.repo)
+    args.excluded = allowed_agents(config)            # who may receive the source (B7: antigravity is opt-in)
+    specs = [text for prefix, text in journal if prefix == "spec"]
+    # the seats' check files, and the seats that are the author's provider: stand-ins whatever they say (agy C5)
+    seats = merged.get("reviewers") or []
+    seat_checks = []
+    for seat in seats:
+        name = str(seat.get("check_file") or "")
+        try:
+            loaded = json.loads(read(os.path.join(args.ev, name), "check file")) if name and "/" not in name else None
+        except (BadInput, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            seat_checks.append(loaded)
+    author_providers, author_unknown = authors(journal, specs, args.ev)
+    standins = [] if author_unknown else seat_standins(seat_checks, author_providers)
+    any_standin = bool(merged.get("stand_in")) or bool(standins)
 
     # state
     states = [re.search(r"(?:→|->)\s*([a-z_]+)", text) for prefix, text in journal if prefix == "state"]
@@ -1225,7 +1763,7 @@ def build(args):
     # locked_files.py prints the tier word `human`; the receipt template writes `human-only tier`. Both are human-only.
     tiers = {"human-only" if tier.startswith("human") else tier
              for tier in re.findall(r"\b(human(?:-only)?|hard|soft)[- ]tier\b", receipt)}
-    hard_below = "hard" in tiers and (merged["result"] != "Consensus PASS" or merged.get("stand_in"))
+    hard_below = "hard" in tiers and (merged["result"] != "Consensus PASS" or any_standin)
     human_ok, hard_ok = approved("human_only"), approved("hard_lock")
     waiting = WAITING.search(receipt) if result == "BLOCKED" else None
     counts_as_clear = False
@@ -1311,20 +1849,46 @@ def build(args):
         missing.append(f"CI: {ci}")
 
     # review
-    seats = merged.get("reviewers") or []
-    missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier)
+    missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins)
     plan_facts = approved_plan(args.journal, journal)
-    seat_checks = []
-    for seat in seats:
-        name = str(seat.get("check_file") or "")
-        try:
-            loaded = json.loads(read(os.path.join(args.ev, name), "check file")) if name and "/" not in name else None
-        except (BadInput, ValueError):
-            loaded = None
-        if isinstance(loaded, dict):
-            seat_checks.append(loaded)
     missing += seat_inputs(seat_checks, receipt_tier, plan_facts)
-    missing += seat_runs(seat_checks, journal)
+    missing += seat_runs(seat_checks, journal, args.excluded)
+    missing += bound_runs(merged, journal, args.excluded)
+    # S-M5: every seat's check, and the merged result, re-run in process from the pinned inputs
+    recheck = Recheck(args, journal, plan_facts, receipt_tier)
+    try:
+        missing += recheck.items
+        if len(seat_checks) != len(merged.get("reviewers") or []):
+            missing.append(f"{RECHECK}a seat of review-merged.json has no readable check file in $EV")
+        for check in seat_checks:
+            missing += recheck.seat(check)
+        missing += recheck.merge(merged, journal)
+    finally:
+        recheck.done()
+    if merged["result"] == "PASS after adjudication" and len(seat_checks) == 2:
+        missing += adjudication_holds(seat_checks, merged, args.ev, receipt)
+    # every seat against the author (agy C5): a seat of the author's provider is a stand-in
+    priority = re.search(r"\bpriority=(P\d)\b", specs[-1]) if specs else None
+    strict = [why for why, holds in ((f"tier {receipt_tier}", receipt_tier in ("XS", "L")),
+                                     ("priority P0", bool(priority and priority.group(1) == "P0")),
+                                     ("standin: deny", config.get("standin", "").strip().lower() == "deny")) if holds]
+    if author_unknown:
+        missing.append(f"the review seats cannot be checked against the author: {author_unknown}")
+    for agent in standins:
+        blockers.append(f"a stand-in was seated: {agent} is the author's provider ({PROVIDER_OF[agent]})")
+        if strict:
+            missing.append(f"a stand-in sat ({agent} is the author's provider, {PROVIDER_OF[agent]}), and "
+                           f"{' and '.join(strict)} allows none (reviewers.md, \"The stand-in\")")
+    # T-M3: a merge needs two independent reviewers whose provider differs from the author's; with the default
+    # providers that takes `web_search_ok: antigravity` (handover.md, line 3)
+    independent = sorted({PROVIDER_OF[a] for a in PROVIDER_OF if a not in args.excluded}
+                         - set(author_providers or ()))
+    if not author_unknown and len(independent) < 2:
+        why = ("web_search_ok not set" if "antigravity" in args.excluded
+               and "web_search_ok" in args.excluded["antigravity"] else
+               "providers in .aas/config" if any("providers" in w for w in args.excluded.values())
+               else "the author's provider")
+        blockers.append(f"one independent provider ({why}): a human clicks merge")
     # plan.md external_consumers: each consumer of a published contract needs its own confirmation line
     consumers = plan_facts[0].get("external_consumers") if isinstance(plan_facts[0], dict) else None
     for entry in consumers if isinstance(consumers, list) else []:
@@ -1434,7 +1998,10 @@ def build(args):
             missing.append("mech-score.json does not match the mechanical score of the merged result")
 
     # UI images, locks
-    if merged.get("ui_images_viewed_by") == "none" and not approved("ui_images"):
+    true_viewers = [c for c in seat_checks if c.get("ui_visual") == "viewed" and not c.get("stand_in")
+                    and agent_of(c.get("agent")) not in standins]       # a stand-in is no independent viewer
+    if (merged.get("ui_images_viewed_by") == "none" or (merged.get("ui_images_viewed_by") not in (None, "not applicable")
+                                                         and not true_viewers)) and not approved("ui_images"):
         missing.append("UI proof images were viewed by no independent reviewer: a human views them and closes "
                        "`needs_human: view the proof images …` by its id")
     if ("human-only" in tiers or "awaiting human approval" in receipt) and not human_ok:
@@ -1469,10 +2036,21 @@ def build(args):
     if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
         missing.append(f"area {' and '.join(sorted(set(areas) & set(WATCH_AREAS)))}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
+    gates_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "gate"]
     for path in sorted(glob.glob(os.path.join(args.ev, "prod-*-unavailable.log"))):
         area = os.path.basename(path)[5:-16]
-        if not glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
-            missing.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)")
+        if glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
+            continue
+        # Run elsewhere (agy C9): a closed `needs_human: run <what> for <AREA>` (DEP: `run a dependency audit …`)
+        # written after the newest `gate:` line ends the item, as a closed UI measure line does; never auto-merged.
+        asked = re.compile(r"run a dependency audit\b" if area == "DEP" else rf"run .+ for {re.escape(area)}\b", re.I)
+        done_elsewhere = [line for line in nh if asked.match(line["text"]) and line["closed_at"] is not None
+                          and line["at"] > (gates_at[-1] if gates_at else -1)]
+        blockers.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)"
+                        + (f"; a human ran it elsewhere ({done_elsewhere[-1]['id']})" if done_elsewhere else ""))
+        if not done_elsewhere:
+            missing.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log), and "
+                           f"no closed `needs_human: run <what> for {area}` line written after the newest `gate:` line")
     if "PERF" in areas:
         body = os.path.join(args.ev, "pr-body.md")
         if not os.path.isfile(body) or not re.search(r"^\W*load test:\s*\S", read(body, "PR body"), re.M | re.I):
@@ -1486,7 +2064,6 @@ def build(args):
                 missing.append(f"area UI: the receipt's `ui measures:` line gives {item}="
                                f"{values.get(item, '(absent)')}, not ok (ui.md §3), and no closed "
                                f"`needs_human: measure {item} …` or `needs_human: UI measures for …`")
-    specs = [text for prefix, text in journal if prefix == "spec"]
     deploy = re.search(r"\bcontinuous_deploy=(yes|no)\b", specs[-1]) if specs else None
     if not deploy or deploy.group(1) == "yes":
         blockers.append("the base deploys continuously" if deploy else
@@ -1510,6 +2087,17 @@ def build(args):
             files[key] = path
     in_round = {}
     for path in sorted(glob.glob(os.path.join(args.ev, "plan-check-w*-r*-*.json"))):
+        # S-m1: every plan-check seat, counted or not, sent the plan and the source to its agent: the config must allow it
+        named = re.match(r"^plan-check-w\d+-r\d+-(.+?)(?:-retry\d*)?\.json$", os.path.basename(path))
+        try:
+            seat = json.loads(read(path, "plan check"))
+        except (BadInput, ValueError):
+            seat = None
+        for who in {agent_of(str(w)) for w in ((seat or {}).get("agent") if isinstance(seat, dict) else None,
+                                                 named.group(1) if named else None) if w}:
+            refused = not_allowed(who, args.excluded)
+            if refused:
+                missing.append(f"plan-check seat {os.path.basename(path)}: {refused}")
         try:
             check = json.loads(read(path, "plan check"))
             answer = os.path.join(args.ev, os.path.basename(str(check.get("answer_file") or "")))
@@ -1574,7 +2162,7 @@ def build(args):
         for (q, r, agent), path in sorted(files.items()):
             if q != name or r != rnd or agent == author:
                 continue
-            why = bound_to_run(path, agent, journal)
+            why = bound_to_run(path, agent, journal) or not_allowed(agent, args.excluded)
             vote, conservative = (None, None) if why else vote_in(path, name, options)
             if why:
                 missing.append(f"{who}: the vote of {agent} does not count: {why}")
@@ -1591,7 +2179,7 @@ def build(args):
                 missing.append(f"{who}: the in-round vote of {agent} was called before its vote_self: line")
             elif (calls and calls[0] < at and agent != author and agent not in counted
                   and ((early and len(own) == 1) or own[-1][0] < calls[0])):
-                why = bound_to_run(answer, agent, journal)
+                why = bound_to_run(answer, agent, journal) or not_allowed(agent, args.excluded)
                 if why:
                     missing.append(f"{who}: the in-round vote of {agent} does not count: {why}")
                 elif vote in options and conservative in options:
@@ -1643,7 +2231,15 @@ def build(args):
 
     if missing:
         blockers.insert(0, "the report is NOT DONE")
-    return {"report": "NOT DONE" if missing else "DONE", "missing": missing, "merge_blockers": blockers,
+    # The report's first line (Grok C10): an open post-merge watch, the only open line a DONE report can have, is
+    # handed to a human but not done, so it reads DONE WITH WATCH.
+    # S-m11: DONE WITH WATCH only when every open needs_human line is a watch line; any other open line is NOT DONE.
+    still_open = [line for line in nh if line["closed_by"] is None]
+    watching = bool(still_open) and all(WATCH.match(line["text"]) for line in still_open)
+    first_line = ("NOT DONE" if missing or (still_open and not watching) else "DONE WITH WATCH" if watching
+                  else "DONE")
+    return {"report": "NOT DONE" if missing else "DONE", "report_first_line": first_line,
+            "missing": missing, "merge_blockers": blockers,
             "merge_verdict": verdict, "merge_ok": not missing and not blockers and verdict == "APPROVE_MERGE",
             "merge_verdict_read": verdict_facts,
             "head": args.head, "diff": args.fingerprint, "state": state, "gate": f"{result} ({mode})",

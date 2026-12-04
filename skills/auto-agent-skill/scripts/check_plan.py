@@ -47,7 +47,11 @@ selfcheck  plan.md section 4: every deterministic item, by name. It also
            --repo defaults to the root above the journal; --base defaults to
            origin/<spec base>, else <spec base>. --head <rev> (an adopted
            PR): every file of merge-base(base, rev)..rev must be in
-           files_to_change (item `files`).
+           files_to_change (item `files`); safe docs are judged on the base
+           and on --head (else the checkout's HEAD). It also prints `priority_words`
+           (item `priority`: impact words that hold P2/P3 to P1) and
+           `context_sentences` (the `not covered: "<s>" — context (…)`
+           sentences, which the report lists).
 check      one challenger answer (plan.md section 5), fail closed (exit 2 on
            a repo-root scope without tier L and its decision line). The answer
            file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
@@ -77,13 +81,22 @@ merge      plan.md sections 6 and 7 on one or two check outputs and the
            Round 1 is refused when its selfcheck fails any item but
            `not-covered`. --single <reason> when only one challenger sat:
            the policy reason (`not in providers`, `file access not
-           confined …`) of a `reviewer_down:` line in force in the journal
-           beside the plan.
+           confined …`, `web search not accepted (config)`) of a
+           `reviewer_down:` line in force in the journal beside the plan.
+           A seat whose agent .aas/config takes out (not in `providers`,
+           antigravity without `web_search_ok: antigravity`) is refused.
+           Each seat's provider is derived from its run's command line: a
+           seat of an author's provider (spec `author=`, `session: start`,
+           preflight.json) is a stand-in, refused unless checked with
+           --stand-in; two seats of one provider, and any stand-in on tier
+           L, P0, `standin: deny` (spec line or .aas/config) or a --single
+           round, are refused.
 oracle-spec
            prints ORACLE.json for gate step 8 from the approved plan: one entry
            per red->green test (name, ac_ref, test_path, cmd, red_signal; the
            red_signal replaced only by one `red_signal_amended:` line written
-           after the approval whose old value is the plan's), unchanged_guards
+           after the approval whose old value is the plan's and whose new
+           value still contains the plan's red_condition), unchanged_guards
            with `pinned_at` from the newest `guard_pinned:` line of each guard
            test, production_paths, and --timeout / --setup when given. Refuses
            when the plan's sha256 is not the one on the newest `plan_approved:`
@@ -171,7 +184,39 @@ PROOF_SPEC = re.compile(r"^proof:[A-Za-z0-9._-]+$")   # a visual entry's test_pa
 NA = re.compile(r"^\s*N/A\s*(?:—|--|-)\s*(\S.*)$", re.S)
 OBLIGATION = re.compile(r"(?i)\b(add|fix|must|should|shall|when|if|ensure)\b")
 OUT_OF_SCOPE = re.compile(r'^out of scope per\s+"(.+)"', re.S)
-POLICY_DOWN = ("not in providers", "file access not confined")   # reviewers.md: a seat empty by policy
+# plan.md section 4, `not-covered`: a sentence that only gives context. `when` and `if` are allowed in it; a request
+# word, a leading verb that asks for a change, a question or an exclamation is not.
+CONTEXT_WHY = re.compile(r"^context \((describes current behaviour|reproduction step|background)\)\s*$")
+REQUEST_WORDS = re.compile(r"(?i)\b(must|should|shall|need|needs|needed|please|want|wants|wanted|make|add|fix|remove|"
+                           r"change|support|allow|ensure|expect|expects|expected|supposed|has to|have to|are to|is to|"
+                           r"required|require|requires|would|like|wish|hope|prefer|ideally|ought|goal|"
+                           r"cần|phải|hãy|nên|muốn|vui lòng|làm ơn|thêm|sửa|xóa|xoá|đổi|cho phép|hỗ trợ)\b")
+WHEN_IF = re.compile(r"(?i)\b(when|if)\b")   # on tiers M and L such a context sentence also needs a challenger's quote
+CHANGE_VERBS = {"add", "fix", "make", "remove", "change", "support", "allow", "ensure", "update", "implement", "rename",
+                "refactor", "replace", "prevent", "avoid", "stop", "handle", "reject", "validate", "return", "raise",
+                "throw", "show", "display", "hide", "enable", "disable", "use", "let", "keep", "set", "move", "migrate",
+                "convert", "document", "log", "expose", "limit", "restrict", "require", "improve", "optimize",
+                "optimise", "increase", "decrease", "reduce", "bump", "upgrade", "downgrade", "delete", "drop",
+                "include", "exclude", "accept", "sort", "filter", "cache", "retry", "warn", "notify", "redirect",
+                "block", "write", "do", "don't", "never", "always", "try", "can", "could", "would", "will", "let's"}
+# plan.md section 3: words of a security hole, data loss, a money error or an outage; P2 or P3 fails on them
+PRIORITY_WORDS = {
+    "security": r"security|vulnerab\w*|exploit\w*|CVE-\d{4}-\d+|injection|XSS|CSRF|SSRF|privilege escalation|"
+                r"auth\w* bypass|(?:credential|password|token|secret)s? (?:leak|expos)\w*|"
+                r"other (?:users|tenants|customers)'s?|another (?:user|tenant|customer)'s|accepts? any password|"
+                r"(?:token|link|session|password|key|cookie|credential)s? (?:\w+ )?never expire[sd]?|"
+                r"bảo mật|lỗ hổng|rò rỉ",
+    "data loss": r"data loss|(?:lose|loses|lost|losing) (?:\w+ ){0,2}data|data corruption|corrupt\w*|wipe[sd]?|"
+                 r"delet\w* (?:\w+ ){0,2}(?:all|every)|overwrit\w*|mất dữ liệu|hỏng dữ liệu",
+    "payment": r"payments?|billing|overcharg\w*|double[- ]charg\w*|charged twice|"
+               r"charg\w* (?:\w+ ){0,3}(?:twice|again)|refunds?|thanh toán|hoàn tiền",
+    "outage": r"outage|downtime|(?:site|service|server|app|api|production) (?:is |was )?down|"
+              r"crash\w* (?:\w+ ){0,2}(?:on launch|on start(?:up)?|for all|for every)|sập|ngừng hoạt động",
+}
+PRIORITY_RE = {k: re.compile(r"(?i)(?<![\w./-])(?:" + v + r")(?![\w/-]|\.\w)") for k, v in PRIORITY_WORDS.items()}
+STATED_PRIORITY = re.compile(r"(?i)\bP[0-3]\b|priorit|severity|ưu tiên")
+POLICY_DOWN = ("not in providers", "file access not confined",   # reviewers.md: a seat empty by policy
+               "web search not accepted")
 ROOT_SCOPE = re.compile(r"^[./*]*$")
 RED_SEEN = re.compile(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", re.S)
 ADOPTED = re.compile(r"^adopted\s+([0-9a-fA-F]{7,40})$")   # P1: an adopted PR's commits stand as station 3's
@@ -181,6 +226,7 @@ SPEC_FIELDS = ("priority", "kind", "scope", "base")
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NOT_SAFE_DIRS = {"res", "assets", "resources", "raw", "testdata", "fixtures", "golden", "snapshots", "schemas", "test",
                  "tests", "__tests__", "spec", "specs", "templates"}
+EMBED_LINES = r"doctest-glob|testfile\(|include_str!|include_bytes!|go:embed"   # gate_receipt.py embedded()
 RISK_WORDS = {"sandbox", "hook", "hooks", "auth", "security", "migration", "migrations", "schema", "lock"}
 GUARD_CONDITION = "no behaviour change"
 VAGUE_CONDITIONS = {"fails", "fail", "passes", "pass", "red", "green", "works", "it works", "it fails", "broken",
@@ -250,7 +296,8 @@ def load_json(path, what):
 
 
 JOURNAL_PREFIXES = ("request", "spec", "plan_approved", "plan_round", "guard_pinned", "red_signal_amended", "derived",
-                    "state", "steer", "narrowed", "red_seen", "gate", "decision", "reviewer_down", "reviewer_up")
+                    "state", "steer", "narrowed", "red_seen", "gate", "decision", "reviewer_down", "reviewer_up",
+                    "session")
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
 ENTRY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?(" + "|".join(JOURNAL_PREFIXES) + r"):\s?(.*)$")
 
@@ -460,8 +507,32 @@ class Repo:
             return []
         return [line.split(":", 1)[1] for line in out.decode("utf-8", "replace").splitlines() if ":" in line]
 
+    def embed_patterns(self):
+        """As gate_receipt.py embedded() reads the tree: (the base has a book.toml, the file-name patterns an
+        include_str!/include_bytes!/go:embed/doctest-glob/testfile( line names)."""
+        if not hasattr(self, "_embed"):
+            tree = (self.git("ls-tree", "-r", "--name-only", self.sha) or b"").decode("utf-8", "replace").splitlines()
+            book = any(posixpath.basename(p) == "book.toml" for p in tree)
+            hits = (self.git("grep", "-h", "-I", "-E", EMBED_LINES, self.sha, "--") or b"").decode("utf-8", "replace")
+            pats = {posixpath.basename(t) for t in re.findall(r"[\w./*?\-]*[*?][\w./*?\-]*|[\w./\-]+\.\w+", hits)}
+            self._embed = (book, {p for p in pats if p})
+        return self._embed
+
 
 def open_repo(args, spec, root):
+    repo = _open_base(args, spec, root)
+    # safe_doc reads the head too (gate_receipt.py reads HEAD): --head when given, else the checkout's HEAD
+    for rev in [getattr(args, "head", None) or "HEAD"]:
+        try:
+            other = Repo(root, rev)
+        except BadInput:
+            continue
+        if other.sha != repo.sha:
+            repo.also = [other]
+    return repo
+
+
+def _open_base(args, spec, root):
     if args.base:
         return Repo(root, args.base)
     base = spec.get("base")
@@ -596,6 +667,11 @@ def risk_entries(plan):
             elif name is None and entry.get("promoted") is not True:
                 errors.append("risk_areas ROLLOUT: name the default-off flag as `\"flag\": \"<name>\"`, or say "
                               "`\"promoted\": true` (a rollout with no default-off flag, section 3)")
+        if area == "SEC":   # production.md SEC: the threat note (asset, entry point, abuse, what stops it)
+            threat = entry.get("threat")
+            if not (nonempty(threat) and len(re.findall(r"\w+", threat)) >= 3 and len(threat.strip().splitlines()) <= 5):
+                errors.append("risk_areas SEC: an active SEC area needs `\"threat\"`: which asset, which entry point, "
+                              "which abuse, what stops it (at least three words, at most 5 lines)")
         if area == "UI" and "states" in entry:   # required-state images the gate adds (gate_receipt required_states)
             states = entry.get("states")
             if not isinstance(states, list) or not all(
@@ -676,12 +752,28 @@ def root_scope_problem(spec, tier, entries):
 
 
 def safe_doc(path, repo):
+    """plan.md section 3, as gate_receipt.py decides it: a doc no code or build step embeds or runs."""
     if not is_doc(path) or locked_pattern(path):
         return False
     if any(part.lower() in NOT_SAFE_DIRS for part in path.split("/")[:-1]):
         return False
     name = path.rsplit("/", 1)[-1]
-    return not any(not is_doc(hit) for hit in repo.mentions(name) if hit != path)
+    for tree in [repo] + list(getattr(repo, "also", [])):   # the base and the head: embedded in either is unsafe
+        book, patterns = tree.embed_patterns()
+        if book or any(fnmatch.fnmatch(name, p) for p in patterns):
+            return False
+        if any(not is_doc(hit) for hit in tree.mentions(name) if hit != path):
+            return False
+    return True
+
+
+def named_in_request(path, request_text):
+    """The request names the exact file, or a directory that holds it written with its slash (`config/`), as
+    gate_receipt.py names_in_request() reads it."""
+    parts = path.split("/")
+    exact = r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])"
+    dirs = [r"(?<![\w./-])" + re.escape("/".join(parts[:i]) + "/") for i in range(1, len(parts))]
+    return any(re.search(p, request_text) for p in [exact] + dirs)
 
 
 def challenger_citations(ev):
@@ -723,14 +815,15 @@ LANDING_WHY = re.compile(r"^the landing request \(steer\)\s*$")
 
 def restates_problem(sentence, other, sources, spec):
     """`not covered: "<s>" — restates "<t>"` (e.g. an issue title restating its body): t is verbatim in a source,
-    a different sentence that an AC traces, and at least half the words of s (3+ characters) appear in t."""
+    a different sentence that an AC traces, and at least half the words of s (2+ letters or digits, any script)
+    appear in t."""
     if not any(norm(other) in norm(src) for src in sources):
         return "the restated sentence is not verbatim in the request, a steer: line or REQUEST_REF"
     if overlaps(other, sentence) and norm(other) == norm(sentence):
         return "a sentence cannot restate itself"
     if not any(overlaps(other, a["trace"]) for a in spec["acs"] if a["trace"]):
         return "the restated sentence is traced by no AC"
-    words = lambda text: re.findall(r"[a-z0-9]{3,}", text.lower())  # noqa: E731
+    words = lambda text: re.findall(r"(?u)[^\W_]{2,}", text.lower())  # noqa: E731
     mine, theirs = words(sentence), words(other)
     shared = [w for w in mine if any(t.startswith(w) or w.startswith(t) for t in theirs)]
     if not mine or 2 * len(shared) < len(mine):
@@ -828,7 +921,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     edited = set(files) | {t.get("test_path") for t in tests if not t.get("existing_unchanged") and clean_path(
         t.get("test_path")) and not is_proof_spec(t)}
     for p in sorted(edited):
-        named = re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", request_text) is not None
+        named = named_in_request(p, request_text)
         if _MATCHES(p, _LOCK_LISTS["SENSITIVE"]):
             c.fail("locked", f"{p}: sensitive path — never planned; write needs_human (plan.md section 1)")
         elif _MATCHES(p, [".aas/**"]) or (_MATCHES(p, _LOCK_LISTS["HUMAN"]) and _MATCHES(p, _LOCK_LISTS["AGENT"])):
@@ -969,7 +1062,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     if code_task:
         for edge in EDGES:
             kinds, areas = EDGE_NEEDS[edge]
-            why = ([f"kind {kind}"] if kind in kinds and effective != "XS" else []) + sorted(active & areas)
+            why = ([f"kind {kind}"] if kind in kinds else []) + sorted(active & areas)   # every tier, XS included
             if why and f"edge:{edge}" not in covered:
                 c.fail("edges", f"edge:{edge} is required by {', '.join(why)} (plan.md section 2): add an "
                        "invariants_and_edge_cases entry with a test, or `N/A — <why>`")
@@ -1062,7 +1155,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         if area in active and area not in nfr_seen:
             c.fail("traces", f"risk area {area} is active: the spec: line needs `AC-NFR-{area}: <number or named "
                    "policy> | trace: \"…\"` (or `| derived: <source>`)")
-    citations = None
+    citations, context = None, []
     for nc in spec["not_covered"]:
         if nc["sentence"] is None:
             c.fail("traces", f"not covered entry is not `\"<sentence>\" — <why>`: {nc.get('raw', '')[:80]!r}")
@@ -1086,6 +1179,20 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             if sibling.group(1) not in siblings:
                 c.fail("not-covered", f"`covered by subtask {sibling.group(1)}`: not a split sibling of this subtask "
                        f"(a `split:` line of the root journal, not this task): {nc['sentence'][:80]!r}")
+            continue
+        if CONTEXT_WHY.match(nc["why"]):
+            quoted = False
+            if WHEN_IF.search(nc["sentence"]) and effective not in ("XS", "S"):
+                if citations is None:
+                    citations = challenger_citations(ev)
+                key = norm(nc["sentence"]).rstrip(".!?。！？ ").lower()
+                quoted = any(key in text and "context" in text for text in citations)
+            problem = context_problem(nc["sentence"], effective, quoted)
+            if problem:
+                c.fail("not-covered", f"`context ({CONTEXT_WHY.match(nc['why']).group(1)})`: {problem}; a sentence "
+                       f"that asks for something is traced or settled as any other: {nc['sentence'][:80]!r}")
+            else:
+                context.append({"sentence": nc["sentence"], "why": nc["why"]})
             continue
         if not OBLIGATION.search(nc["sentence"]):
             continue
@@ -1144,7 +1251,45 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             c.fail("derived", f"the newest derived: {field} = {dvalue} differs from the spec's {value}")
         if source is not None and not any(norm(source) in norm(s) for s in sources):
             c.fail("derived", f"derived: {field}: the source sentence is not verbatim in the request: {source[:80]!r}")
+    # 17. priority (plan.md section 3): impact words in the user's words hold P2 or P3 to at least P1
+    c.context, c.priority_words = context, []
+    stated = derived.get("priority", (None, None))[1]
+    stated = stated if stated is not None and STATED_PRIORITY.search(stated) else None
+    if spec.get("priority") in ("P2", "P3") and kind != "docs":
+        for text in [request_text] + steer_texts + [prose(r) for r in ref_texts]:
+            for impact, pattern in PRIORITY_RE.items():
+                c.priority_words += [(impact, m.group(0)) for m in pattern.finditer(text)]
+        c.priority_words = sorted(set(c.priority_words))
+        if c.priority_words and not stated:
+            c.fail("priority", f"priority={spec['priority']}, but the request holds "
+                   + ", ".join(f"{impact} word {word!r}" for impact, word in c.priority_words[:4])
+                   + ": a security hole, data loss, a money error or an outage is at least P1 (plan.md sections 1 "
+                   "and 3), unless the user stated the priority (`derived: priority = … — from \"<their sentence "
+                   "naming it>\"`)")
     return c, tier, effective, tier_reasons, facts, active, questions
+
+
+IMPERATIVE_LEAD = re.compile(r"^[\s\-*•>#\d.)(\"'`]*([^\W\d_][\w']*)", re.U)
+
+
+def context_problem(sentence, tier=None, quoted=False):
+    """Why a `not covered: "<s>" — context (…)` sentence is not context (None: it is): a request word, a leading
+    verb that asks for a change, a question or an exclamation. `when` and `if` are allowed on tiers XS and S (the
+    report lists the sentence); on M and L (and an unknown tier) only once a challenger's PLAN-SPEC evidence quotes
+    it as context (`quoted`)."""
+    found = REQUEST_WORDS.search(sentence)
+    if found:
+        return f"it holds the request word {found.group(1)!r}"
+    lead = IMPERATIVE_LEAD.match(sentence)
+    if lead and lead.group(1).lower() in CHANGE_VERBS:
+        return f"it starts with the verb {lead.group(1)!r}"
+    if sentence.rstrip().endswith(("?", "!", "？", "！")):
+        return "it is a question or an exclamation"
+    found = WHEN_IF.search(sentence)
+    if found and tier not in ("XS", "S") and not quoted:
+        return (f"it holds {found.group(1)!r}: on tier {tier or 'M or L'} a challenger's PLAN-SPEC evidence must quote "
+                "it as context (from round 2)")
+    return None
 
 
 def same_value(field, a, b, spec):
@@ -1228,6 +1373,8 @@ def cmd_selfcheck(args):
         "visual_only": bool(plan.get("kind") == "behaviour" and any(t.get("visual") for t in obj_list(
             plan.get("red_green_tests"))) and not any(is_red_green(t) for t in obj_list(plan.get("red_green_tests")))),
         "priority": spec.get("priority"),
+        "priority_words": [{"impact": i, "word": w} for i, w in getattr(c, "priority_words", [])],
+        "context_sentences": getattr(c, "context", []),   # not covered as context: the report lists them
     }
     if diff_files is not None:
         out["head_diff_files"] = diff_files
@@ -1572,15 +1719,105 @@ def loc_key(issue):
     return issue.get("category"), loc
 
 
-def empty_seat(sc, reason, sitting):
-    """plan.md section 5: one challenger only for a seat left empty by policy; the reason is that of a
-    `reviewer_down:` line of the task journal (beside the plan file the selfcheck read) that no `reviewer_up:`
-    followed."""
+def task_journal(sc, flag):
+    """The task journal beside the plan file the selfcheck read (`<slug>.plan[.draft].md` → `<slug>.md`)."""
     plan_file = str(sc.get("plan_file", ""))
     slug = re.sub(r"\.plan(?:\.draft)?\.md$", "", os.path.basename(plan_file))
     journal = os.path.join(os.path.dirname(plan_file), slug + ".md")
     if slug == os.path.basename(plan_file) or not os.path.isfile(journal):
-        raise BadInput(f"--single: no task journal {journal} beside the plan file the selfcheck read")
+        raise BadInput(f"{flag}: no task journal {journal} beside the plan file the selfcheck read")
+    return journal
+
+
+def seat_provider(seat):
+    """The provider of the CLI the seat's recorded run called after `preflight.py wrap … --`, or None."""
+    cmd = seat.get("run_cmdline")
+    if not isinstance(cmd, list) or "--" not in cmd:
+        return None
+    cli = cmd[cmd.index("--") + 1:]
+    return next((prov for c, prov in AGENT_CLI.values() if cli and os.path.basename(str(cli[0])) == c), None)
+
+
+def author_providers(journal):
+    """(providers of every author of the task: the spec line's `author=`, each `session: start <agent>` line and
+    preflight.json's `author`; why they cannot be told, or None), as done_check.py authors() reads them."""
+    entries = load_journal(journal)
+    spec = newest(entries, "spec")
+    found = re.search(r"\bauthor=([\w.-]+)", spec[2]) if spec else None
+    words = [found.group(1)] if found else []
+    words += [e[2].split()[1] for e in entries
+              if e[1] == "session" and len(e[2].split()) > 1 and e[2].split()[0] == "start"]
+    _, ev = paths_from_journal(journal)
+    try:
+        recorded = json.loads(read_text(os.path.join(ev, "preflight.json"), "preflight.json")).get("author")
+        if recorded:
+            words.append(str(recorded))
+    except (BadInput, ValueError, AttributeError):
+        pass
+    if not words:
+        return set(), "the author is not recorded (`author=` on the spec: line, or `session: start <agent>`)"
+    provs = {next((p for a, (_, p) in AGENT_CLI.items() if w.lower() == a or w.lower().startswith(a + "-")), None)
+             for w in words}
+    if None in provs:
+        return set(), f"the author's provider cannot be told from {', '.join(words)}"
+    return provs, None
+
+
+def excluded_by_config(journal):
+    """{provider: why} for each agent `.aas/config` takes out (SKILL.md, config; reviewers.md, "Who may be called"):
+    not in `providers` when that key is set, and antigravity without `web_search_ok: antigravity` (its web search
+    cannot be turned off). No file: the defaults, so antigravity is out."""
+    root, _ = paths_from_journal(journal)
+    keys = {}
+    try:
+        text = read_text(os.path.join(root or "", ".aas", "config"), "the config")
+    except BadInput:
+        text = ""
+    for line in text.splitlines():
+        found = re.match(r"\s*([a-z_]+)\s*:\s*(.*?)\s*$", line)
+        if found and not line.lstrip().startswith("#"):
+            if found.group(1) in keys and found.group(1) in ("providers", "web_search_ok"):
+                raise BadInput(f".aas/config sets {found.group(1)} twice")
+            keys.setdefault(found.group(1), found.group(2))
+    names = lambda v: {AGENT_CLI.get(a.strip().lower(), (None, a.strip().lower()))[1]  # noqa: E731
+                       for a in v.split(",") if a.strip()}
+    listed = names(keys["providers"]) if "providers" in keys else None
+    search_ok = names(keys.get("web_search_ok", ""))
+    why = {}
+    for prov in ("claude", "grok", "antigravity"):
+        if listed is not None and prov not in listed:
+            why[prov] = "not in providers (.aas/config)"
+        elif prov == "antigravity" and prov not in search_ok:
+            why[prov] = "web search not accepted (.aas/config has no `web_search_ok: antigravity`)"
+    return why
+
+
+def standin_forbidden(sc, journal):
+    """Why a stand-in seat may not sit in this round (tier L, P0, `standin: deny`), or None (reviewers.md)."""
+    entries = load_journal(journal)
+    spec = parse_spec(newest(entries, "spec")[2]) if newest(entries, "spec") else {}
+    if "L" in (predicted_tier(sc), sc.get("declared_tier")):
+        return "tier L"
+    if "P0" in (sc.get("priority"), spec.get("priority")):
+        return "priority P0"
+    raw = (newest(entries, "spec") or (0, "", ""))[2]
+    if re.search(r"\bstandin\s*=\s*deny\b", raw):
+        return "standin=deny on the spec: line"
+    root, _ = paths_from_journal(journal)
+    try:
+        config = read_text(os.path.join(root or "", ".aas", "config"), "the config")
+    except BadInput:
+        config = ""
+    if re.search(r"(?m)^\s*standin\s*:\s*deny\b", config):
+        return "standin: deny in .aas/config"
+    return None
+
+
+def empty_seat(sc, reason, sitting):
+    """plan.md section 5: one challenger only for a seat left empty by policy; the reason is that of a
+    `reviewer_down:` line of the task journal (beside the plan file the selfcheck read) that no `reviewer_up:`
+    followed."""
+    journal = task_journal(sc, "--single")
     down = {}
     for _, prefix, text in load_journal(journal):
         agent = (text.split() or [""])[0].lower()
@@ -1635,6 +1872,32 @@ def cmd_merge(args):
             raise BadInput(f"{s.get('agent')}: checked another plan than the selfcheck (contract hash differs)")
     if len(seats) == 2 and seats[0].get("agent") == seats[1].get("agent"):
         raise BadInput("--a and --b are the same agent")
+    # reviewers.md, "The stand-in": a seat is a stand-in when its run's provider is an author's, whatever it says
+    journal = task_journal(sc, "merge")
+    authors, why = author_providers(journal)
+    if why:
+        raise BadInput(f"merge: {why}; a seat cannot be told from a stand-in")
+    providers, excluded = [], excluded_by_config(journal)
+    for s in seats:
+        prov = seat_provider(s)
+        if prov is None:
+            raise BadInput(f"{s.get('agent')}: the provider of its run cannot be told from run_cmdline (check it "
+                           "again with this script)")
+        if prov in excluded:
+            raise BadInput(f"{s.get('agent')}: {prov} may not be called — {excluded[prov]}; its answer is no seat "
+                           "(reviewers.md, \"Who may be called\")")
+        if prov in authors and not s.get("stand_in"):
+            raise BadInput(f"{s.get('agent')}: its run is {prov}, the author's provider: a stand-in, whatever its "
+                           "answer says; check it again with --stand-in")
+        s["_stand_in"] = bool(s.get("stand_in")) or prov in authors
+        providers.append(prov)
+    if len(set(providers)) != len(providers):
+        raise BadInput(f"--a and --b ran the same provider ({providers[0]}): two seats need two providers")
+    if any(s["_stand_in"] for s in seats):
+        forbidden = "one challenger only (no stand-in)" if args.single else standin_forbidden(sc, journal)
+        if forbidden:
+            raise BadInput(f"a stand-in seat is not allowed here ({forbidden}): reviewers.md, \"The stand-in\"; with "
+                           "no other provider the round is `blocked` (infra) or one independent challenger (policy)")
     previous = load_json(args.previous, "the previous round") if args.previous else None
     if rnd > 1 and (previous is None or previous.get("wave") != wave or previous.get("round") != rnd - 1):
         raise BadInput(f"round {rnd} needs --previous: the plan-round JSON of wave {wave} round {rnd - 1}")
@@ -1737,7 +2000,7 @@ def cmd_merge(args):
     caller = "own" if "own" in searches else ("author_file_only" if "author_file" in searches else "not_required")
     reopened = any("PLAN-COMPLETENESS" in s.get("checklist_failed", []) for s in seats) or any(
         i["category"] == "PLAN-COMPLETENESS" for i in open_issues)
-    labels = ",".join(f"{s.get('agent')}{'(stand-in)' if s.get('stand_in') else ''}:{s.get('verdict')}"
+    labels = ",".join(f"{s.get('agent')}{'(stand-in)' if s['_stand_in'] else ''}:{s.get('verdict')}"
                       for s in seats)
     line = (f"plan_round: wave={wave} round={rnd} open={','.join(i['id'] for i in open_issues) or 'none'} "
             f"verdict={labels} result={result} deadlock={deadlock or 'none'}")
@@ -1752,7 +2015,7 @@ def cmd_merge(args):
     out = {
         "tool": "check_plan.py merge", "wave": wave, "round": rnd, "contract_sha256": sc.get("contract_sha256"),
         "selfcheck_sha256": sha256(read_bytes(args.selfcheck, "--selfcheck")),
-        "seats": [{"agent": s.get("agent"), "verdict": s.get("verdict"), "stand_in": s.get("stand_in"),
+        "seats": [{"agent": s.get("agent"), "verdict": s.get("verdict"), "stand_in": s["_stand_in"], "provider": seat_provider(s),
                    "check_file": s["_file"], "check_sha256": s["_sha256"]} for s in seats],
         "conditions": conditions, "result": result, "deadlock": deadlock, "next": nxt,
         "open_issues": open_issues, "p2_open": [i["id"] for i in open_issues if i["severity"] == "P2"],
@@ -1923,6 +2186,11 @@ def cmd_oracle_spec(args):
                                f"{entry['red_signal']!r}")
             if not new or new not in observed:
                 raise BadInput(f"red_signal_amended for {entry['name']}: the new value is not in the observed line")
+            condition = norm(t.get("red_condition") or "").rstrip(".!?。 ").lower()
+            if condition and condition not in norm(new).lower():
+                raise BadInput(f"red_signal_amended for {entry['name']}: the new value {new!r} does not contain the "
+                               f"plan's red_condition {t.get('red_condition')!r}, so it may no longer show the planned "
+                               "failure: back to the plan for a new wave (plan.md section 2)")
             entry["red_signal"] = new
         red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2], adopted)
         tests.append(entry)

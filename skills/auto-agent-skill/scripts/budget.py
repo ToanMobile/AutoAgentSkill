@@ -42,8 +42,28 @@ Active minutes, computed twice; the larger counts:
            register's entry for that directory and it lasted at most 960 s; a
            call line without `run=`, or whose directory is not registered,
            takes nothing away.
-Two calls that ran in parallel are taken away once. Partial minutes are
-rounded up. A run outside every session interval is printed.
+Two calls that ran in parallel are taken away once. Both counts also take
+away the waits of the gate's own runs (unblock.md, Budget): a registered run
+whose directory is `<slug>.evidence/gate-<x>/<name>` beside the journal,
+<name> one of cmd-<n>, scan-<tool>, dependants, char-<n>[-head], oracle,
+mutation-auto, mutation-AC-<n> (each with an optional -r<k>), from its
+`started` file to the mtime of its `exit` file. The gate directory counts
+only when its receipt.json holds the sha256 of its receipt.txt
+(`receipt_sha256`) and a journal `gate:` line names its head; the run only
+when that receipt.json lists the run's `started` and `exit` files among its
+`sources`, with their current sha256. A wait ends at the first journal line
+written inside it. A run with no exit file, a gone directory or an
+unreadable `started` takes nothing away. A wait is capped at its own limit (cmd-<n>:
+`gate_total_minutes` of `.aas/config`, default 30; every other: 3600 s) plus
+60 s; the part above that stays active time. A run outside every session
+interval is printed.
+
+A dead session (no `session: end` line) ends at its last journal line. A
+`session: end … (inferred)` line, which a resuming session writes for the
+session that died (SKILL.md, "Resuming an unfinished task"), ends it there
+too, not at its own time; neither it nor an `exited:` line, both written by
+the resuming session before its `session: start`, extends a session.
+Partial minutes are rounded up.
 
 --subtasks N   optional check: the number of subtask journals found must
                be N. The minute limit 180 is multiplied by
@@ -109,6 +129,12 @@ NORMALISE = [
     (re.compile(r"\d+"), "<n>"),
 ]
 GATE_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-AC-\d+)(?:-r(\d+))?$")
+# The gate's own runs whose wait is not active time (unblock.md, Budget); `mutation-auto` included.
+WAIT_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-auto|mutation-AC-\d+)"
+                      r"(?:-r\d+)?$")
+WAIT_CAP = 3600          # oracle, mutation and every other gate run (gate.md); cmd-<n>: gate_total_minutes
+WAIT_SLACK = 60
+GATE_MINUTES = 30        # SKILL.md, configuration: the default of gate_total_minutes
 
 
 class BadInput(Exception):
@@ -342,6 +368,99 @@ def clip(spans, origin):
     return [(max(a, origin), b) for a, b in spans if b > max(a, origin)]
 
 
+def gate_minutes(journal):
+    """gate_total_minutes of `$ROOT/.aas/config` (the journal is `$ROOT/.aas/tasks/<slug>.md`), else 30."""
+    config = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(journal))), "config")
+    try:
+        with open(config, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                m = re.match(r"^\s*gate_total_minutes\s*:\s*(\d+)\s*$", line)
+                if m and int(m.group(1)) > 0:
+                    return int(m.group(1))
+    except OSError:
+        pass
+    return GATE_MINUTES
+
+
+def sha256_of(path):
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def receipt_sources(gate, entries):
+    """The `sources` of `<gate>/receipt.json`, or a reason the gate dir does not count: its receipt.json must hold
+    the sha256 of receipt.txt (`receipt_sha256`), and a journal `gate:` line must name its head."""
+    try:
+        with open(os.path.join(gate, "receipt.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+        sources, written = data["sources"], data["receipt_sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "no readable receipt.json with receipt_sha256 and sources"
+    if not isinstance(sources, dict) or written != sha256_of(os.path.join(gate, "receipt.txt")):
+        return None, "receipt.json does not match receipt.txt"
+    short = os.path.basename(gate)[len("gate-"):].lower()
+    heads = [m.group(1).lower() for _, text in entries if text.startswith("gate:")
+             for m in [re.search(r"\bhead=([0-9a-fA-F]{7,40})\b", text)] if m]
+    if len(short) < 7 or not any(h.startswith(short) or short.startswith(h) for h in heads):
+        return None, "no journal `gate:` line names this head"
+    return sources, None
+
+
+def gate_waits(journal, runs, out, tag="", minutes=None, entries=()):
+    """The waits of the gate's own registered runs under `<slug>.evidence/gate-*/` (unblock.md, Budget).
+
+    A gate dir counts only when its receipt.json holds receipt.txt's sha256 and a journal `gate:` line names its
+    head; a run only when that receipt.json lists its `started` and `exit` files among its sources with their
+    current sha256. A wait ends at the first journal line written inside it (the author was not waiting)."""
+    if not journal:
+        return []
+    evidence = os.path.realpath(os.path.abspath(journal)[:-3] + ".evidence")
+    minutes = gate_minutes(journal) if minutes is None else minutes
+    stamps = sorted(stamp for stamp, _ in entries)
+    waits, gates = [], {}
+    for work, (_, started, ended, gone) in sorted(runs.items()):
+        real = os.path.realpath(work)
+        gate, name = os.path.split(real)
+        if os.path.dirname(gate) != evidence or not os.path.basename(gate).startswith("gate-") \
+                or not WAIT_RUN.match(name):
+            continue
+        if gone or ended is None or not os.path.isfile(os.path.join(work, "exit")):
+            out.append(f"{tag}gate run wait not verifiable, none taken off: {work}")
+            continue
+        if gate not in gates:
+            gates[gate] = receipt_sources(gate, entries)
+        sources, why = gates[gate]
+        rel = os.path.relpath(real, evidence)
+        if sources is not None and any(sources.get(os.path.join(rel, f)) != sha256_of(os.path.join(real, f))
+                                       for f in ("started", "exit")):
+            why = "the receipt did not read this run"
+        if why:
+            out.append(f"{tag}gate run wait not verifiable ({why}), none taken off: {work}")
+            continue
+        try:
+            started = epoch(int(open(os.path.join(work, "started")).read().strip()))
+        except (OSError, ValueError):
+            out.append(f"{tag}gate run wait not verifiable, none taken off: {work}")
+            continue
+        cap = (minutes * 60 if name.startswith("cmd-") else WAIT_CAP) + WAIT_SLACK
+        end = min(ended, started + timedelta(seconds=cap))
+        if end < ended:
+            out.append(f"{tag}gate run wait capped at {cap} s: {work}")
+        inside = next((t for t in stamps if started < t < end), None)
+        if inside is not None:
+            end = inside
+            out.append(f"{tag}gate run wait cut at the journal line of {fmt(inside)}: {work}")
+        if end <= started:
+            continue
+        waits.append((started, end))
+        out.append(f"{tag}gate run wait taken off: {gate.rsplit(os.sep, 1)[-1]}/{name} "
+                   f"{(end - started).total_seconds() / 60:.1f} min")
+    return waits
+
+
 def journal_spans(entries, now, runs, out, tag):
     """(sessions, call-line waits, run-directory waits, call dirs) of one journal."""
     sessions, open_at, last = [], None, None
@@ -352,9 +471,16 @@ def journal_spans(entries, now, runs, out, tag):
                 if open_at is not None:
                     sessions.append((open_at, last))
                 open_at = stamp
+            elif word and word[0] == "end" and "(inferred)" in word:
+                if open_at is not None:     # the dead session ends at its own last line
+                    sessions.append((open_at, last if last is not None else open_at))
+                    open_at = None
+                continue
             elif word and word[0] == "end" and open_at is not None:
                 sessions.append((open_at, stamp))
                 open_at = None
+        elif text.startswith("exited:"):    # written by a resuming session before its `session: start`
+            continue
         last = stamp
     if open_at is not None:
         sessions.append((open_at, max(now, open_at)))
@@ -389,19 +515,23 @@ def journal_spans(entries, now, runs, out, tag):
     return sessions, line_waits, run_waits, call_dirs
 
 
-def compute(lines, subtasks, now, runs, subs=()):
-    """The budget of a root task. `subs`: (slug, journal lines, register runs) of each subtask journal."""
+def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
+    """The budget of a root task. `subs`: (slug, journal lines, register runs) of each subtask journal.
+    `path` and `sub_paths` ({slug: journal path}) locate the evidence directories whose gate runs are waits."""
     entries = parse(lines)
     first = origin_index(entries)
     origin, origin_text = entries[first]
     out = [f"counted from {fmt(origin)}: {origin_text[:100]}"]
     journals = [("", entries, first, origin, runs)]
+    gates = gate_waits(path, runs, out, "", None, entries)
     for slug, sub_lines, sub_runs in subs:
         sub_entries = parse(sub_lines)
         sub_first = origin_index(sub_entries)
         sub_origin = max(origin, sub_entries[sub_first][0])
         out.append(f"subtask {slug}: counted from {fmt(sub_origin)}")
         journals.append((f"[{slug}] ", sub_entries, sub_first, sub_origin, sub_runs))
+        gates += gate_waits((sub_paths or {}).get(slug), sub_runs, out, f"[{slug}] ",
+                            gate_minutes(path) if path else None, sub_entries)
 
     steps = 0
     for tag, ents, idx, o, _ in journals:
@@ -440,8 +570,8 @@ def compute(lines, subtasks, now, runs, subs=()):
             if end > o and not any(a <= started and end <= b for a, b in all_sessions):
                 out.append(f"{tag}run outside every session: {work} {fmt(started)} → {fmt(end)}")
 
-    by_journal = clipped_seconds(sessions, origin, union(line_waits))
-    by_runs = clipped_seconds(sessions + own_runs, origin, union(run_waits))
+    by_journal = clipped_seconds(sessions, origin, union(line_waits + gates))
+    by_runs = clipped_seconds(sessions + own_runs, origin, union(run_waits + gates))
     m_journal, m_runs = (math.ceil(s / 60 - 1e-9) for s in (by_journal, by_runs))
     minutes = max(m_journal, m_runs)
     out.append(f"active: journal {m_journal} min, runs {m_runs} min → {minutes} min counted")
@@ -504,7 +634,7 @@ def subtask_journals(path, lines, explicit, now):
         m = SUBTASK_OF.match(request or "")
         if not m or m.group(1) != root_slug:
             raise BadInput(f"{sub}: its first `request:` line must read `request: subtask of {root_slug} — <title>`")
-        found.append((os.path.basename(sub)[:-3], sub_lines, read_register(sub[:-3] + ".runs", now)))
+        found.append((os.path.basename(sub)[:-3], sub_lines, read_register(sub[:-3] + ".runs", now), sub))
     return found, notes
 
 
@@ -537,7 +667,8 @@ def main(argv):
     if subtasks is not None and subtasks != len(subs):
         raise BadInput(f"--subtasks {subtasks}, but {len(subs)} subtask journals were found "
                        f"(`split:` lines and --subtask-journal)")
-    out, fits, origin = compute(lines, len(subs), now, runs, subs)
+    out, fits, origin = compute(lines, len(subs), now, runs, [x[:3] for x in subs], path,
+                                {x[0]: x[3] for x in subs})
     out[1:1] = notes
     repeated = False
     if gate is not None:

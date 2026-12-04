@@ -5,7 +5,7 @@ Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn
                  [--pass-env NAME]... [--allow-credential-env]
        oracle.py mutate --base SHA --spec ORACLE.json --ac AC-<n> --patch FILE [--head HEAD]
                  [--pass-env NAME]... [--allow-credential-env]
-       oracle.py mutate --auto --base SHA --spec ORACLE.json --out FILE [--head HEAD]
+       oracle.py mutate --auto --base SHA --spec ORACLE.json --out FILE [--tests FILE] [--head HEAD]
                  [--pass-env NAME]... [--allow-credential-env]
 
 ORACLE.json, written from the approved plan:
@@ -21,7 +21,7 @@ ORACLE.json, written from the approved plan:
 
   timeout     seconds for each run of each command (default 600).
   setup       optional. A command run once in each of the two temporary
-              worktrees before any test. A fresh worktree holds tracked files
+              worktrees, before the tests of that tree (see the phases below). A fresh worktree holds tracked files
               only: no node_modules, no virtualenv, no build cache. Every `cmd`
               must work in such a clean checkout, after `setup`. It installs
               only inside the worktree (.venv, node_modules, target), never
@@ -89,14 +89,24 @@ In a file whose tests are read, a hunk that changes a line outside every test
 definition (a helper, a fixture, setUp, module level; blank lines, comments
 and added import lines aside) is UNVERIFIED the same way, unless the hunk
 names an entry with that `test_path` or the file is in `unchanged_guards`.
+The runs come in two phases, never interleaved: `setup` on the reverted tree,
+then steps 1 and 2 for every test; only when that whole phase holds, `setup`
+on the head tree, then step 3 for every test. A setup that installs into a
+resource both trees share (an emulator app, a local database or port) thus
+never replaces the build under test; a BLOCKED or UNVERIFIED in the reverted
+phase ends the run before `setup` on HEAD.
 For each test the script:
   1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason.
      A run that exits non-zero with a build or import error (SyntaxError,
      ImportError, error[E…], cannot find symbol…) is compile_red, even when
      the runner then reports 0 tests; a run that exits 0 after running a test
-     is a vacuous test, whatever else its output says;
-  2. runs it there once more: a pass, or a failure without red_signal, means
-     the test is flaky;
+     is a vacuous test, whatever else its output says. Otherwise a line of
+     the output must name the test as failed (the kill rule of `mutate`
+     below): a line that names it as passed is a vacuous test too (another
+     test failed the command), and no such line is UNVERIFIED;
+  2. runs it there once more: a pass, a failure without red_signal, or the
+     test named as passed means the test is flaky; again a line must name it
+     as failed;
   3. runs the same `cmd` on the head tree: it must PASS, by name, and must
      have executed at least one test.
 "By name" means the test's whole title, after colour codes are removed: the
@@ -109,14 +119,16 @@ Result line and exit code:
   oracle: red_green=proven                         0
   oracle: skipped (no production changes)          0  (and the spec lists no test)
   warning: oracle: compile_red; behavioral_red_unproven   0 (only with --compile-red warn; block is the default)
-  BLOCKED: oracle: ...                             2  (vacuous test, no test changes,
+  BLOCKED: oracle: ...                             2  (vacuous test (also: the named test
+                                                       passed while the command failed), no test changes,
                                                        tests listed but nothing put back to base,
                                                        test file not covered, changed test not in
                                                        the plan, guard changed after it was pinned,
                                                        worktree_copy_files refused, red_reason_mismatch,
                                                        compile_red with block, changed test is flaky)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
-                                                       name not found, not green on HEAD,
+                                                       name not found, a red run with no line
+                                                       naming the test as failed, not green on HEAD,
                                                        a test file whose tests are not read)
 Usage error, bad spec, a refused --pass-env, git error or interruption by a
 signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
@@ -178,46 +190,76 @@ comments is never mutated), one operator each:
   `|| -> &&` (and `and`/`or` in Python, Ruby and Elixir), `true -> false`,
   `false -> true` (and `True`/`False`), `remove !` (a leading `!`),
   `remove not` (Python, Ruby, Elixir), `int +1` and `int -1` (an integer
-  literal right beside a comparison operator).
+  literal right beside a comparison operator), `* -> /`, `+ -> -`, `- -> +`
+  (binary only: a word, `)` or `]`, one space, the operator, one space), and
+  `return -> None|nil|null`: the expression of a `return` that starts with
+  code and ends on its line (before a `;` or trailing comment, brackets
+  balanced, not ending in an operator) replaced by the language's null, in
+  Python (None), Ruby, Elixir, Lua (nil), JavaScript, TypeScript, PHP, Java,
+  Kotlin, C#, Dart, Groovy, Scala (null); never in Go, Rust, C, C++ or Swift.
 A deletion-only hunk of a production file (one whose removed lines are not all
 blank or comments) gets the mutant `reinsert`: its removed lines put back
 where they were; a deleted production file gets `reinsert` of the whole base
-file (line 0). At most 12 mutants: the slots are dealt over the files in turn;
+file (line 0). At most 12 mutants, or one per production file that has a
+mutant when more files have one: the slots are dealt over the files in turn;
 inside a file re-inserts come first, then the operators, spread evenly over
-the lines, one per line before a second one on the same line. Each mutant runs in its own temporary
-worktree of HEAD (worktree_copy_files, then `setup`), and for each AC with a
-red->green test (`ac_ref`) that AC's tests run in the clean environment until
-one is killed, by the same failure rule as `--patch`. First every one of
-those tests runs once on the unmutated HEAD in such a worktree: each must pass
-and be named there, otherwise no failure on a mutant could be told from a
-broken environment (exit 3). Per mutant:
+the lines, one per line before a second one on the same line.
+Every mutant runs in one temporary worktree of HEAD, set up once
+(worktree_copy_files, then `setup`), whose state is then taken with
+`git status --porcelain --ignored --untracked-files=all`. After every test
+run (the unmutated ones included) every new untracked or ignored file (a
+test database, a cache, a report) is removed and every tracked file the run
+changed goes back to HEAD (the mutated file aside, until its mutant is done);
+a tree that still differs ends the run (exit 3, no file). After a kill, each
+killing test runs once more on the unmutated tree: unless it passes there,
+named, the failure came from state, not the mutant, and the mutant is
+inconclusive. `setup` must not install a copy of the
+code (a non-editable install, a prebuilt bundle), and each `cmd` must build
+what it tests, or every mutant survives. For each AC with a red->green test
+(`ac_ref`) that AC's tests run in the clean environment until one is killed,
+by the same failure rule as `--patch`. --tests FILE adds guard tests, a JSON
+list of {"name", "cmd"} (a refactor's or config change's characterization or
+existing tests; they stay guard tests, never red->green ones): they run as one
+more group, `guards`, under the same rule, so --auto works for any kind of
+task, one with no `ac_ref` test included. First every one of those tests runs
+once on the unmutated HEAD in that worktree: each must pass and be named
+there, otherwise no failure on a mutant could be told from a broken
+environment (exit 3). After each mutant its file is put back (`git checkout
+-- <path>`; a re-inserted deleted file is removed) and given a newer mtime
+than any before, so no build or bytecode cache replays an earlier mutant;
+what a run left behind is named on an indented line. Per mutant:
   killed        at least one AC killed it (`killed_by` lists them);
   survived      every test of every AC passed;
-  inconclusive  no kill, and a run timed out or was killed, ran 0 tests,
+  inconclusive  no kill (or a kill whose test then failed on the unmutated
+                tree), and a run timed out or was killed, ran 0 tests,
                 failed without naming its test, did not build (never a kill
-                here), setup failed, or an AC's command lacks the build-cache
+                here), or an AC's command lacks the build-cache
                 flag above (Gradle --rerun-tasks/--no-build-cache, Bazel
                 --nocache_test_results).
-Tests without `ac_ref` are not run. --out FILE gets one JSON object, written
-only when every mutant has a result:
+Tests without `ac_ref` are not run (unless --tests names them). --out FILE
+gets one JSON object, written only when every mutant has a result:
   {"base": "<sha>", "head": "<sha>",
    "mutants": [{"file": "<path>", "line": <HEAD line; for reinsert the line
                 the lines go back after, 0 = top>, "op": "<operator>",
                 "killed_by": ["AC-1", …], "result": "killed|survived|inconclusive"}],
-   "per_ac": {"AC-1": <mutants it killed>, …}}   (every AC with a test, 0 included)
+   "per_ac": {"AC-1": <mutants it killed>, …},   (every AC with a test, 0 included; `guards` with --tests)
+   "per_file": {"<path>": {"killed": k, "survived": s, "inconclusive": i}, …}}
+               (every production file the task adds, modifies or deletes; 0/0/0 = it has no mutable line)
 Each mutant ends with exactly one line, at the start of the line:
-  mutant <i>/<n> <file>:<line> <op>: killed by AC-x[,AC-y…] | survived | inconclusive
-(details, a reason among them, are indented lines before it). Then a line
-`mutation: auto <AC> killed none — it needs mutate --patch` for each AC at 0,
+  mutant <i>/<n> <file>:<line> <op>: killed by AC-x[,AC-y…][,guards] | survived | inconclusive
+(details, a reason among them, are indented lines before it). Then one line
+per production file of per_file, in path order:
+  mutation file: <path> killed=<k> survived=<s> inconclusive=<i>
+then a line `mutation: auto <AC> killed none — it needs mutate --patch` for each AC at 0,
 then `mutation: auto <k>/<n> killed; AC-1 <k1>, AC-2 <k2>`, and last
 `mutation: auto json sha256 <sha256 of the --out file's bytes>`. Exit 0 when --out is written (whatever the kills: the receipt
 reads per_ac); 2 refused (`refused: <why>`: usage, bad spec, no test with an
-ac_ref, an --out whose folder does not exist, git error, worktree_copy_files
-refused); 3 `mutation: auto inconclusive (<why>)`: a test not green on the
-unmutated HEAD, or interrupted by a signal (no file).
+ac_ref and no --tests, a bad --tests file, an --out whose folder does not
+exist, git error, worktree_copy_files refused); 3 `mutation: auto
+inconclusive (<why>)`: a test not green on the unmutated HEAD, a shared
+worktree that cannot be made clean, or interrupted by a signal (no file).
 """
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -232,14 +274,15 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import clean_env  # noqa: E402
-from static_check import code_only, header_path, is_comment  # noqa: E402
+# is_test is the gate's one definition of a test file or test data (_paths.py, shared with static_check.py and
+# locked_files.py): goldens, __snapshots__ and the Maestro rule included, so the three scripts cannot drift.
+from static_check import HASH_LINE, code_only, header_path, is_comment  # noqa: E402
+from _paths import MAESTRO_CONFIG, TEST_DATA_DIRS, TEST_DIRS, is_test  # noqa: E402,F401
 import worktree_files  # noqa: E402
 
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NEUTRAL = {"LICENSE", "CHANGELOG", "CHANGELOG.md", ".gitignore"}
 LOCK_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Package.resolved"}
-TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro",
-             "testdata", "fixtures", "golden", "snapshots"}
 COMPILE_RED = [
     r"error\[E\d+", r"error TS\d+", r"cannot find symbol", r"could not compile", r"Compilation failed",
     r"SyntaxError", r"ImportError", r"ModuleNotFoundError", r"Cannot find module", r"undefined: \w+",
@@ -266,7 +309,6 @@ GENERIC_SIGNALS = {"fail", "failed", "failure", "error", "errors", "panic", "pan
 SPEC_KEYS = {"timeout", "setup", "tests", "unchanged_guards", "production_paths"}
 AC_ID = re.compile(r"AC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 HEARTBEAT = 60  # seconds between "still running" lines
-MAESTRO_CONFIG = "config.y*ml"  # .maestro/config.yaml is runner config, never a flow
 YAML_DOC_END = re.compile(r"^---[ \t]*$", re.M)
 YAML_NAME = re.compile(r"^name[ \t]*:[ \t]*(.*?)[ \t]*$", re.M)
 
@@ -290,17 +332,6 @@ def on_signal(signum, _frame):
 def git(*args, cwd=None):
     return subprocess.run(["git", "--literal-pathspecs", *args], check=True, capture_output=True,
                           cwd=cwd).stdout.decode("utf-8", "replace")
-
-
-def is_test(path):
-    """A test file or test data: the same definition as static_check.py and locked_files.py."""
-    parts = path.split("/")
-    name = parts[-1]
-    if len(parts) > 1 and parts[-2] == ".maestro" and fnmatch.fnmatchcase(name, MAESTRO_CONFIG):
-        return False
-    stem = name.rsplit(".", 1)[0]
-    return (any(p in TEST_DIRS for p in parts[:-1]) or name.startswith("test_")
-            or any(m in name for m in ("_test.", ".test.", ".spec.")) or stem.endswith(("Test", "Tests", "Spec")))
 
 
 def is_lock(path):
@@ -983,15 +1014,23 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     say(f"oracle: {len(reverted)} production file(s) put back to base: {', '.join(reverted[:5])}"
         + (f" (+ {len(locks)} lockfile(s))" if locks else ""))
 
-    if setup:
-        for label, tree in (("reverted", reverted_tree), ("HEAD", head_tree)):
-            code, out = run(setup, tree, timeout, f"setup on the {label} tree", env)
-            if code != 0:
-                why = "timeout" if code is None else f"exit {code}"
-                print(f"  setup on the {label} tree: {why}\n{tail(out)}")
-                print(f"UNVERIFIED: oracle: inconclusive (setup failed on {label} tree: {why})")
-                return 3
+    def set_up(label, tree):
+        """Run `setup` in `tree`; 0, or 3 after an UNVERIFIED line."""
+        if not setup:
+            return 0
+        code, out = run(setup, tree, timeout, f"setup on the {label} tree", env)
+        if code == 0:
+            return 0
+        why = "timeout" if code is None else f"exit {code}"
+        print(f"  setup on the {label} tree: {why}\n{tail(out)}")
+        print(f"UNVERIFIED: oracle: inconclusive (setup failed on {label} tree: {why})")
+        return 3
 
+    # Two phases, never interleaved: setup(reverted) and every test's runs on the reverted tree, then, only when
+    # that whole phase holds, setup(HEAD) and every test on HEAD. A resource outside the worktrees (an app
+    # installed on an emulator, a local database or port) then always holds the build of the phase being tested.
+    if set_up("reverted", reverted_tree):
+        return 3
     compile_red = False
     for test in tests:
         name, cmd, red_signal = test["name"], test["cmd"], test["red_signal"]
@@ -1024,10 +1063,9 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
                 print(f"  {name}: red (exit {code}) but the output lacks the planned red_signal\n{tail(out)}")
                 print(f"BLOCKED: oracle: red_reason_mismatch — {name} fails for a reason the plan did not state")
                 return 2
-            if not named(name, out):
-                print(f"  {name}: red (exit {code}) but the runner output does not name this test\n{tail(out)}")
-                print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
-                return 3
+            verdict = not_failing_by_name(name, out, code, "run 1")
+            if verdict:
+                return verdict
             code2, out2 = run(cmd, reverted_tree, timeout, f"{name}: run 2 on the reverted tree", env)
             if code2 is None or killed(code2):
                 print(f"  {name}: the rerun on the reverted tree timed out or was killed\n{tail(out2)}")
@@ -1041,8 +1079,19 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
                 print(f"  {name}: red twice, but the rerun lacks the red_signal\n{tail(out2)}")
                 print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base for a different reason on rerun")
                 return 2
-            print(f"  {name}: red on reverted tree (exit {code}, red_signal found)")
+            if passed_line(name, out2) and not failure_line(name, out2):
+                print(f"  {name}: the command failed on rerun, but this test passed\n{tail(out2)}")
+                print(f"BLOCKED: oracle: changed test is flaky — {name} failed on base once, then passed on rerun")
+                return 2
+            verdict = not_failing_by_name(name, out2, code2, "run 2")
+            if verdict:
+                return verdict
+            print(f"  {name}: red on reverted tree (exit {code}, red_signal found, failed by name)")
 
+    if set_up("HEAD", head_tree):
+        return 3
+    for test in tests:
+        name, cmd = test["name"], test["cmd"]
         code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree", env)
         if code3 is None or killed(code3):
             why = "timeout" if code3 is None else f"killed by a signal, exit {code3}"
@@ -1077,6 +1126,10 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
 
 class Refused(Exception):
     """The mutation patch or the request is refused (exit 2)."""
+
+
+class Unclean(Exception):
+    """mutate --auto: the shared worktree cannot be put back to its clean state (exit 3)."""
 
 
 FORBIDDEN_HEADERS = ("new file mode", "deleted file mode", "old mode", "new mode", "rename from", "rename to",
@@ -1323,6 +1376,35 @@ def failure_line(name, out):
     return found
 
 
+def passed_line(name, out):
+    """The first line of `out` that names `name` with a pass mark and no failure mark, or None."""
+    title = title_rx(name)
+    for line in plain_lines(out):
+        at = title.search(line)
+        if at:
+            rest = line[:at.start()] + " " + line[at.end():]
+            if PASS_WORD.search(rest) and not FAIL_WORD.search(rest):
+                return line.strip()
+    return None
+
+
+def not_failing_by_name(name, out, code, which):
+    """On the reverted tree: 0 when a line of `out` names `name` as failed (failure_line, as mutate's kill rule),
+    else print why and return the exit code: 2 when a line names it as passed (another test failed the command:
+    the planned test is vacuous), 3 when no line names it as failed."""
+    if failure_line(name, out):
+        return 0
+    if passed_line(name, out):
+        print(f"  {name}: {which} on the reverted tree exited {code}, but this test passed: "
+              f"{passed_line(name, out)}\n{tail(out)}")
+        print(f"BLOCKED: oracle: vacuous test — {name} passed after reverting production changes "
+              "(another test failed the command)")
+        return 2
+    print(f"  {name}: red (exit {code}) but no runner line names this test as failed\n{tail(out)}")
+    print(f"UNVERIFIED: oracle: inconclusive ({name} not shown failing in the runner output of {which})")
+    return 3
+
+
 def parse_mutate_args(argv):
     parser = argparse.ArgumentParser(prog="oracle.py mutate", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1332,6 +1414,8 @@ def parse_mutate_args(argv):
     parser.add_argument("--patch", help="the mutation, a unified diff against HEAD (with --ac)")
     parser.add_argument("--auto", action="store_true", help="make up to 12 mechanical mutants and run every AC")
     parser.add_argument("--out", help="with --auto: where the JSON result is written ($EV/mutation-auto.json)")
+    parser.add_argument("--tests", metavar="FILE",
+                        help="with --auto: the guard tests, a JSON list of {\"name\", \"cmd\"} ($G/guard-tests.json)")
     parser.add_argument("--head", default="HEAD", help="the commit under gate (default HEAD)")
     parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                         help="also pass this variable to setup and cmd (repeatable)")
@@ -1340,6 +1424,8 @@ def parse_mutate_args(argv):
     args = parser.parse_args(argv)
     if args.auto and (args.ac or args.patch or not args.out):
         parser.error("--auto takes --out and neither --ac nor --patch")
+    if args.tests and not args.auto:
+        parser.error("--tests goes with --auto")
     if not args.auto and (not args.ac or not args.patch or args.out):
         parser.error("give --ac and --patch, or --auto with --out")
     return args
@@ -1434,7 +1520,18 @@ OPERATORS = [
     ("false -> true", re.compile(r"(?<![\w.$])False(?![\w$])"), "True", None),
     ("remove !", re.compile(r"(?<![\w)\]}!?\"'`])!(?=[\w(!$@])"), "", None),
     ("remove not", re.compile(r"(?<![\w.])not\s+(?=[\w(\[{\"'-])"), "", WORD_LOGIC),
+    # Arithmetic, binary only: a word, `)` or `]`, one space, the operator, one space (`a * b`, `n - 1`), so a
+    # pointer, `**`, `++`, `+=`, a unary minus, a YAML or Markdown list dash and `import *` are never touched.
+    ("* -> /", re.compile(r"(?<=[\w)\]] )\*(?= )"), "/", None),
+    ("+ -> -", re.compile(r"(?<=[\w)\]] )\+(?= )"), "-", None),
+    ("- -> +", re.compile(r"(?<=[\w)\]] )-(?= )"), "+", None),
 ]
+# `return <expr>` -> `return <null>`, in languages where any return may be null at compile time or at run time.
+NULL_OF = [((".py", ".pyi"), "None"), ((".rb", ".ex", ".exs", ".lua"), "nil"),
+           ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".php", ".java", ".kt", ".kts", ".cs",
+             ".dart", ".groovy", ".scala"), "null")]
+RETURN_EXPR = re.compile(r"(?<![\w.$@])return[ \t]+(?=\S)")
+NULL_WORDS = {"None", "null", "nil", "undefined", "NULL"}
 INT_BESIDE_CMP = [re.compile(CMP + r"\s*(?P<num>-?\d+)(?![\w.])"), re.compile(r"(?<![\w.])(?P<num>-?\d+)\s*" + CMP)]
 
 
@@ -1449,6 +1546,7 @@ def line_mutants(path, text):
             continue
         for m in rx.finditer(bare):
             found.append((m.start(), op, m.start(), m.end(), repl))
+    found += return_mutants(path, text, bare)
     for rx in INT_BESIDE_CMP:
         for m in rx.finditer(bare):
             digits = m.group("num")
@@ -1463,6 +1561,34 @@ def line_mutants(path, text):
             seen.add((start, end, repl))
             result.append((op, start, end, repl))
     return result
+
+
+def return_mutants(path, text, bare):
+    """[(column, op, start, end, null)] for a `return <expr>` whose whole expression is on this line: the span is
+    the expression (up to a `;` or a trailing comment), with balanced brackets and not ending in an operator."""
+    null = next((word for exts, word in NULL_OF if path.endswith(exts)), None)
+    found = []
+    if not null:
+        return found
+    hash_comment = path.endswith(HASH_LINE)
+    for m in RETURN_EXPR.finditer(bare):
+        start = m.end()
+        semi = bare.find(";", start)
+        end = semi if semi >= 0 else len(text)
+        if semi < 0:                                   # a trailing comment is blank in `bare`: cut where it starts
+            for k in range(start, len(text)):
+                if not bare[k:].strip() and text[k:].lstrip().startswith(("#",) if hash_comment else ("//", "/*")):
+                    end = k
+                    break
+        while end > start and text[end - 1] in " \t":
+            end -= 1
+        code = bare[start:end]
+        expr = text[start:end].strip()
+        if not expr or expr in NULL_WORDS or code.rstrip()[-1:] in tuple("+-*/%&|=,.\\:?([{") or \
+                any(code.count(a) != code.count(b) for a, b in ("()", "[]", "{}")):
+            continue
+        found.append((start, f"return -> {null}", start, end, null))
+    return found
 
 
 def spread(items, count):
@@ -1561,13 +1687,16 @@ def write_mutant(tree, base, mutant):
     return bool(git("status", "--porcelain", "--", path, cwd=tree).strip())
 
 
-def run_ac(ac, ac_tests, tree, timeout, env, label):
+def run_ac(ac, ac_tests, tree, timeout, env, label, between=None):
     """Run one AC's tests on a mutant until one kills it. Return ("killed", name) | ("survived", None) |
     ("inconclusive", why)."""
     unclear = []
     for test in ac_tests:
         name = test["name"]
         code, out = run(test["cmd"], tree, timeout, f"{label} {ac} {name}", env)
+        problem = between() if between else None
+        if problem:
+            raise Unclean(problem)
         if code is None or killed(code):
             unclear.append(f"{name}: {'timeout' if code is None else f'killed, exit {code}'}")
         elif code != 0 and matches(COMPILE_RED, out):
@@ -1584,29 +1713,145 @@ def run_ac(ac, ac_tests, tree, timeout, env, label):
     return ("inconclusive", "; ".join(unclear)) if unclear else ("survived", None)
 
 
-def auto_baseline(by_ac, acs, tree, root, head, main_checkout, setup, timeout, env):
-    """Run every AC's tests once on the unmutated HEAD, in a worktree made as the mutants' are. Return why one is
-    not green there (then no failure on a mutant could be told from a broken environment), or None."""
-    git("worktree", "add", "--detach", tree, head, cwd=root)
+GUARDS = "guards"                                        # the label of the --tests guard tests
+
+
+def load_guard_tests(path):
+    """The guard tests of --tests FILE: a JSON list of {"name", "cmd"}, each a non-empty string. Raises Refused."""
     try:
-        if copy_local_files(main_checkout, tree):
-            raise Refused("worktree_copy_files refused")
-        if setup:
-            code, out = run(setup, tree, timeout, "setup on the unmutated HEAD", env)
-            if code != 0:
-                print(tail(out))
-                return f"setup failed on the unmutated HEAD: {'timeout' if code is None else f'exit {code}'}"
-        for ac in acs:
-            for test in by_ac[ac]:
-                code, out = run(test["cmd"], tree, timeout, f"unmutated HEAD {ac} {test['name']}", env)
-                if code != 0 or ran_no_tests(out) or not named(test["name"], out):
-                    print(tail(out))
-                    return (f"{ac} {test['name']} is not green on the unmutated HEAD: "
-                            + ("timeout" if code is None else f"exit {code}" if code else "0 tests ran or not named"))
-    finally:
-        subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=root, capture_output=True)
-        shutil.rmtree(tree, ignore_errors=True)
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise Refused(f"cannot read --tests {path}: {err}")
+    if not isinstance(data, list) or not data:
+        raise Refused("--tests must be a non-empty JSON list of {\"name\", \"cmd\"}")
+    for i, test in enumerate(data, 1):
+        if not isinstance(test, dict) or set(test) != {"name", "cmd"} or \
+                not all(isinstance(test[k], str) and test[k].strip() for k in ("name", "cmd")):
+            raise Refused(f"--tests entry {i} must be an object with exactly a non-empty name and cmd")
+    return data
+
+
+def tree_state(tree):
+    """`git status --porcelain --ignored --untracked-files=all` of `tree` as a set of entries: tracked changes,
+    every untracked file and every ignored file (each file of an ignored folder too)."""
+    out = subprocess.run(["git", "status", "--porcelain", "-z", "--ignored", "--untracked-files=all"], cwd=tree,
+                         capture_output=True, check=True).stdout
+    return set(out.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
+def restore_state(tree, head, clean, keep=None):
+    """Put `tree` back to the state `clean` (taken after setup, before the unmutated run): a new untracked or
+    ignored file (a test's database, a cache, a report) is removed, a tracked file the run changed goes back to
+    HEAD; `keep` (the mutated file, between two test runs of one mutant) is left alone. Return None, or why the
+    tree still differs (then no later run can be trusted)."""
+    new = {e for e in tree_state(tree) - clean if e[3:] != keep}
+    if new:
+        say(f"  put back in the shared worktree: {', '.join(sorted(e[3:] for e in new)[:5])}"
+            + (f" (+{len(new) - 5} more)" if len(new) > 5 else ""))
+    for entry in sorted(new, key=lambda e: -len(e)):
+        path = entry[3:]
+        target = os.path.normpath(os.path.join(tree, path))
+        if not target.startswith(os.path.join(tree, "")):
+            continue
+        if entry[:2] in ("??", "!!"):
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, ignore_errors=True)
+            elif os.path.lexists(target):
+                os.remove(target)
+        else:
+            git("reset", "-q", "--", path, cwd=tree)
+            if blob(tree, head, path) is not None:
+                git("checkout", "--", path, cwd=tree)
+                bump_mtime(target)
+            elif os.path.lexists(target):
+                os.remove(target)
+    now = tree_state(tree)
+    left = {e for e in now - clean if e[3:] != keep}
+    lost = {e for e in clean - now if e[:2] not in ("??", "!!")}   # a tracked change setup made, now gone
+    if left or lost:
+        return f"the shared worktree is not clean after a run: {', '.join(sorted(e[3:] for e in left | lost)[:5])}"
     return None
+
+
+_MTIME = [0]
+
+
+def bump_mtime(path):
+    """Give `path` a modification time later than any this run set before, a whole second apart: a build or
+    bytecode cache keyed on (mtime, size) can then never replay an earlier mutant (`==` -> `!=` keeps the size)."""
+    if os.path.isfile(path) and not os.path.islink(path):
+        stamp = max(int(time.time()), _MTIME[0] + 1)
+        _MTIME[0] = stamp
+        os.utime(path, (stamp, stamp))
+
+
+def put_back(tree, head, mutant, clean):
+    """Undo one mutant in the shared worktree: `git checkout -- <path>` (a re-inserted deleted file is removed),
+    then restore_state() to the state taken after setup. Return None, or why the tree could not be made clean."""
+    path = mutant["file"]
+    target = os.path.join(tree, path)
+    git("reset", "-q", "--", path, cwd=tree)
+    if blob(tree, head, path) is not None:
+        git("checkout", "--", path, cwd=tree)
+    elif os.path.lexists(target):
+        os.remove(target)
+    bump_mtime(target)
+    return restore_state(tree, head, clean)
+
+
+def auto_baseline(by_ac, acs, tree, head, main_checkout, setup, timeout, env):
+    """Set up the one shared worktree (worktree_copy_files, then `setup`, once), take its state (`clean`), run
+    every test once on the unmutated HEAD there and put the tree back to `clean`. Return (why a test is not green
+    or the tree cannot be put back, or None; clean)."""
+    if copy_local_files(main_checkout, tree):
+        raise Refused("worktree_copy_files refused")
+    if setup:
+        code, out = run(setup, tree, timeout, "setup on the unmutated HEAD (once, for every mutant)", env)
+        if code != 0:
+            print(tail(out))
+            return f"setup failed on the unmutated HEAD: {'timeout' if code is None else f'exit {code}'}", None
+    clean = tree_state(tree)
+    for ac in acs:
+        for test in by_ac[ac]:
+            code, out = run(test["cmd"], tree, timeout, f"unmutated HEAD {ac} {test['name']}", env)
+            if code != 0 or ran_no_tests(out) or not named(test["name"], out):
+                print(tail(out))
+                return (f"{ac} {test['name']} is not green on the unmutated HEAD: "
+                        + ("timeout" if code is None else f"exit {code}" if code else "0 tests ran or not named")), None
+            problem = restore_state(tree, head, clean)
+            if problem:
+                return problem, None
+    return None, clean
+
+
+def recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label):
+    """After a kill and put_back: run each killing test once more on the unmutated tree. It must pass, named;
+    otherwise the failure came from state the run left (a database, a cache), not from the mutant, and the mutant
+    is inconclusive. Return None, or why the tree could not be put back afterwards."""
+    for ac, name in kills:
+        test = next(t for t in by_ac[ac] if t["name"] == name)
+        code, out = run(test["cmd"], tree, timeout, f"{label}: recheck {ac} {name} on the unmutated tree", env)
+        problem = restore_state(tree, head, clean)
+        if code != 0 or ran_no_tests(out) or not named(name, out) or failure_line(name, out):
+            say(f"  {label}: {ac} {name} is not green on the unmutated tree after the kill "
+                f"({'timeout' if code is None else f'exit {code}'}): the kill is not counted\n{tail(out)}")
+            entry["killed_by"], entry["result"] = [], "inconclusive"
+            return problem
+        if problem:
+            return problem
+    return None
+
+
+def production_files(root, base, head, production_paths):
+    """Every production file the task adds, modifies or deletes (the files mutants come from)."""
+    allowed, _other = task_files(root, base, head, production_paths)
+    files = set(allowed)
+    raw = git("diff", "--name-status", "--no-renames", "-z", base, head, cwd=root).split("\0")
+    for i in range(0, len(raw) - 1, 2):
+        status, path = raw[i][0], raw[i + 1]
+        if status == "D" and (path in production_paths or not (is_test(path) or is_lock(path) or is_neutral(path))):
+            files.add(path)
+    return sorted(files)
 
 
 def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
@@ -1614,18 +1859,26 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
     for test in tests:
         if test.get("ac_ref"):
             by_ac.setdefault(test["ac_ref"], []).append(test)
-    if not by_ac:
-        raise Refused("ORACLE.json has no red->green test with an ac_ref")
+    guard_tests = load_guard_tests(args.tests) if args.tests else []
+    if not by_ac and not guard_tests:
+        raise Refused("ORACLE.json has no red->green test with an ac_ref (give the guard tests with --tests)")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
     head = git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=root).strip()
     acs = sorted(by_ac, key=lambda ac: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", ac)])
+    if guard_tests:
+        by_ac[GUARDS] = guard_tests
+        acs.append(GUARDS)
+        say(f"oracle: guard tests (--tests): {', '.join(t['name'] for t in guard_tests)}")
     candidates = auto_candidates(root, base, head, production_paths)
-    chosen = pick_mutants(candidates)
+    # Every file with a mutable line gets at least one mutant, so each can show a kill (mutation file: lines).
+    chosen = pick_mutants(candidates, max(AUTO_MAX, sum(1 for v in candidates.values() if v)))
     say(f"oracle: auto mutants: {len(chosen)} of {sum(len(v) for v in candidates.values())} candidate(s), "
         f"ACs {', '.join(acs)}")
     main_checkout, results = main_root(root), []
     if chosen:
-        why = auto_baseline(by_ac, acs, os.path.join(work, "head"), root, head, main_checkout, setup, timeout, env)
+        tree = os.path.join(work, "auto")
+        git("worktree", "add", "--detach", tree, head, cwd=root)
+        why, clean = auto_baseline(by_ac, acs, tree, head, main_checkout, setup, timeout, env)
         if why:
             print(f"mutation: auto inconclusive ({why})")
             return 3
@@ -1634,25 +1887,37 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
         entry = {"file": mutant["file"], "line": mutant["line"], "op": mutant["op"], "killed_by": [],
                  "result": "inconclusive"}
         results.append(entry)
-        tree = os.path.join(work, f"m{i}")
-        git("worktree", "add", "--detach", tree, head, cwd=root)
         try:
-            auto_one(entry, mutant, tree, base, by_ac, acs, main_checkout, setup, timeout, env, label)
-        finally:
-            subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=root, capture_output=True)
-            shutil.rmtree(tree, ignore_errors=True)
+            kills = auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label,
+                             lambda: restore_state(tree, head, clean, keep=mutant["file"]))
+            problem = put_back(tree, head, mutant, clean)
+        except Unclean as err:
+            kills, problem = [], str(err)
+            entry["killed_by"], entry["result"] = [], "inconclusive"
+        if kills and not problem:
+            problem = recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label)
         # The one result line of this mutant (gate_receipt.py counts the kills from these lines).
         say(f"{label}: " + (f"killed by {','.join(entry['killed_by'])}" if entry["result"] == "killed"
                             else entry["result"]))
+        if problem:
+            print(f"mutation: auto inconclusive ({problem})")
+            return 3
     per_ac = {ac: sum(1 for r in results if ac in r["killed_by"]) for ac in acs}
-    data = {"base": base, "head": head, "mutants": results, "per_ac": per_ac}
+    per_file = {path: {kind: sum(1 for r in results if r["file"] == path and r["result"] == kind)
+                       for kind in ("killed", "survived", "inconclusive")}
+                for path in sorted(set(production_files(root, base, head, production_paths))
+                                   | {r["file"] for r in results})}
+    data = {"base": base, "head": head, "mutants": results, "per_ac": per_ac, "per_file": per_file}
     body = (json.dumps(data, indent=1) + "\n").encode("utf-8")
     partial = args.out + ".partial"
     with open(partial, "wb") as handle:
         handle.write(body)
     os.replace(partial, args.out)
+    for path, count in per_file.items():
+        say(f"mutation file: {path} killed={count['killed']} survived={count['survived']} "
+            f"inconclusive={count['inconclusive']}")
     for ac in acs:
-        if not per_ac[ac]:
+        if not per_ac[ac] and ac != GUARDS:
             say(f"mutation: auto {ac} killed none — it needs mutate --patch")
     killed_count = sum(1 for r in results if r["result"] == "killed")
     say(f"mutation: auto {killed_count}/{len(results)} killed; "
@@ -1661,29 +1926,25 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
     return 0
 
 
-def auto_one(entry, mutant, tree, base, by_ac, acs, main_checkout, setup, timeout, env, label):
-    """Apply one mutant in `tree` and run every AC on it; fill entry's killed_by and result. Details are printed
-    as indented lines; the caller prints the mutant's one result line."""
+def auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label, between=None):
+    """Apply one mutant in the shared `tree` and run every AC on it; fill entry's killed_by and result. Details are
+    printed as indented lines; the caller puts the file back and prints the mutant's one result line."""
     if not write_mutant(tree, base, mutant):
         say(f"  {label}: the mutant changes nothing")
-        return
-    if copy_local_files(main_checkout, tree):
-        raise Refused("worktree_copy_files refused")
-    if setup:
-        code, out = run(setup, tree, timeout, f"{label}: setup", env)
-        if code != 0:
-            print(f"  {label}: setup failed: {'timeout' if code is None else f'exit {code}'}\n{tail(out)}")
-            return
-    unclear = []
+        return []
+    bump_mtime(os.path.join(tree, mutant["file"]))
+    unclear, kills = [], []
     for ac in acs:
-        verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label)
+        verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label, between)
         if verdict == "killed":
             entry["killed_by"].append(ac)
+            kills.append((ac, detail))
             say(f"  {label}: {ac} killed it ({detail})")
         elif verdict == "inconclusive":
             unclear.append(f"{ac}: {detail}")
             say(f"  {label}: {ac} inconclusive ({detail})")
     entry["result"] = "killed" if entry["killed_by"] else ("inconclusive" if unclear else "survived")
+    return kills
 
 
 def main_mutate(argv):

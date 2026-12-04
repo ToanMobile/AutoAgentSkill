@@ -35,8 +35,11 @@ Output: markdown (or JSON with --json): a first line
 `Friction: <n> items, <m> min, <c> calls (<j> journals)`, then counts,
 minutes and calls by kind and by the skill file or script an item names,
 then the top 10 items by cost, each with the task slugs it occurred in.
-Every output line passes through the credential list of _secrets.py (a hit
-becomes `[REDACTED]`), and absolute paths become `<path>`. Nothing is sent
+Every output line passes through the credential list of _secrets.py and
+the SEC-002 rule (memory.secret_spans: the value a secret-like name is given,
+quoted or not); a hit becomes `[REDACTED]`, and absolute paths become `<path>`.
+Tier XS writes no retro at station 7 (SKILL.md, the tier table); its
+journal is still read when the user runs this over `.aas/tasks/`. Nothing is sent
 anywhere: --out writes FILE (and prints the first line), otherwise the
 retro goes to standard output.
 
@@ -56,6 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import budget  # noqa: E402  (journal parsing: one parser for both scripts)
 from _secrets import CREDENTIALS  # noqa: E402
+from memory import secret_spans  # noqa: E402  (SEC-002 values, one rule with memory.py)
 
 KINDS = ("tool", "rule", "reviewer", "env", "wait")
 DASH = r"\s+(?:—|--|-)\s+"
@@ -86,8 +90,25 @@ NAMES = skill_names()
 NAME_RE = re.compile(r"(?<![\w.-])(" + "|".join(re.escape(n) for n in sorted(NAMES, key=len, reverse=True)) + r")\b")
 
 
+def redact_sec002(text):
+    for start, end in reversed(secret_spans(text)):
+        text = text[:start] + "[REDACTED]" + text[end:]
+    return text
+
+
 def clean(text):
-    return ABS_PATH.sub("<path>", SECRET.sub("[REDACTED]", text))
+    return ABS_PATH.sub("<path>", redact_sec002(SECRET.sub("[REDACTED]", text)))
+
+
+def deep_clean(value):
+    """clean() on every string of a JSON structure, before json.dumps escapes its quotes."""
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, dict):
+        return {clean(k) if isinstance(k, str) else k: deep_clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [deep_clean(v) for v in value]
+    return value
 
 
 def named_file(text, default):
@@ -286,7 +307,8 @@ def main(argv):
         raise BadInput("no task journal found")
     s = summarise(items, count)
     if as_json:
-        text = clean(json.dumps(dict(s, by_kind=dict(s["by_kind"]), by_file=dict(s["by_file"])), indent=1)) + "\n"
+        text = clean(json.dumps(deep_clean(dict(s, by_kind=dict(s["by_kind"]), by_file=dict(s["by_file"]))),
+                                indent=1)) + "\n"
     else:
         text = markdown(s)
     if out:
@@ -295,7 +317,7 @@ def main(argv):
                 handle.write(text)
         except OSError as err:
             raise BadInput(f"cannot write {out}: {err.strerror}")
-        print(SECRET.sub("[REDACTED]", f"{s['summary']} — {out}"))
+        print(redact_sec002(SECRET.sub("[REDACTED]", f"{s['summary']} — {out}")))
     else:
         sys.stdout.write(text)
     return 0

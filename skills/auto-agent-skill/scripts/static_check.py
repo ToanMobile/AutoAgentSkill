@@ -10,7 +10,8 @@ Prints `production paths: <paths|none>`, then `RULE severity path:line` per
 finding, then one summary line; the matched text is never printed, so a
 secret does not end up in a log or receipt.
 
-Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file)
+Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file only for a
+fixture placeholder value)
 LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) LOG-001
 TEST-SKIP ALLOW-001.
 
@@ -40,7 +41,9 @@ quoted value of 4 or more characters with at most one space; in a config file
 (.properties, .yaml, .yml, .toml, .ini, .cfg, .conf, .env*) an unquoted value
 of 4 or more characters counts too (not true/false/yes/no/on/off/null/none/~).
 It is critical on any added line outside a test file, docs and comments
-included; in a test file it is a warn. Not SEC-002: a value that is entirely
+included. In a test file it is critical too, unless every value it matched is a
+fixture placeholder (_secrets.is_placeholder: `example`, `dummy`, `test`,
+`fake`, `changeme`, `xxx…`, `***` …): then it is a warn. Not SEC-002: a value that is entirely
 one placeholder (the list above, or `${{ ... }}`); a name whose last word
 marks a label, setting or location (label, hint, title, type, header, name,
 field, url, uri, path, file, placeholder, prompt, text, message, msg, caption,
@@ -75,8 +78,8 @@ mech_score.py charges it like a marker that suppresses nothing.
 
 Suppression marker, on the line itself: `aaf:allow(<RULE>) <reason>`. It turns
 off exactly that rule on exactly that line, and only when a reason follows it
-inside the same comment. SEC-001, and SEC-002 outside test files, cannot be
-suppressed. Every added marker is reported as ALLOW-001 and counted in
+inside the same comment. SEC-001, and SEC-002 unless it is a test file's
+fixture-placeholder warn, cannot be suppressed. Every added marker is reported as ALLOW-001 and counted in
 `suppressions`, whether or not it suppressed anything.
 
 Exit codes: 0 no critical finding, 2 at least one critical finding,
@@ -84,7 +87,6 @@ Exit codes: 0 no critical finding, 2 at least one critical finding,
 among them).
 """
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -94,6 +96,13 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _secrets import CREDENTIALS, sec_002  # noqa: E402
+import _secrets  # noqa: E402
+
+try:
+    from _secrets import is_placeholder  # noqa: E402  (the fixture-placeholder list, _secrets.py)
+except ImportError:                       # an older _secrets.py: no value counts as a placeholder (stricter)
+    def is_placeholder(_value):
+        return False
 
 SKIP_DIRS = {"target", "build", "node_modules", "dist", ".gradle", "Pods"}
 LOCKFILES = {
@@ -101,10 +110,9 @@ LOCKFILES = {
     "Cargo.lock", "Gemfile.lock", "poetry.lock", "composer.lock", "Podfile.lock",
 }
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
-# The one definition of "test file" of the gate. locked_files.py carries the same lines.
-TEST_DIRS = {"tests", "test", "__tests__", "androidTest", "integrationTest", "spec", "e2e", ".maestro"}
-TEST_DATA_DIRS = {"testdata", "fixtures", "golden", "goldens", "snapshots", "__snapshots__"}
-MAESTRO_CONFIG = "config.y*ml"  # .maestro/config.yaml is runner config, never a flow
+# The one definition of "test file" of the gate is _paths.py (shared with locked_files.py and oracle.py); the names
+# stay here as aliases for importers (build_prompt.py).
+from _paths import MAESTRO_CONFIG, TEST_DATA_DIRS, TEST_DIRS, is_test  # noqa: E402,F401
 # A line that holds nothing but a comment starts with one of these.
 COMMENT = re.compile(r"^(//|#(?!\[)|\*(?=\s|/|$)|/\*|--(?=\s|$)|<!--|;)")
 MARKER = re.compile(r"aaf:allow\(([^)\n]*)(\)?)")
@@ -163,21 +171,6 @@ REPO = "."  # the repository read, set by --repo
 
 def git(*args):
     return subprocess.run(["git", "-C", REPO, *args], check=True, capture_output=True).stdout.decode("utf-8", "replace")
-
-
-def is_test(path):
-    """A test file or test data: the same definition in static_check.py and locked_files.py."""
-    parts = path.split("/")
-    name = parts[-1]
-    if len(parts) > 1 and parts[-2] == ".maestro" and fnmatch.fnmatchcase(name, MAESTRO_CONFIG):
-        return False
-    stem = name.rsplit(".", 1)[0]
-    return (
-        any(p in TEST_DIRS or p in TEST_DATA_DIRS for p in parts[:-1])
-        or name.startswith("test_")
-        or any(m in name for m in ("_test.", ".test.", ".spec."))
-        or stem.endswith(("Test", "Tests", "Spec"))
-    )
 
 
 def is_lockfile(path):
@@ -340,6 +333,28 @@ def unwrap_hit(path, text):
     return any(rx.search(code) for rx in rules)
 
 
+def sec_002_values(path, text):
+    """The values that make `sec_002(path, text)` true (_secrets.sec_002_values, else read with its patterns)."""
+    if hasattr(_secrets, "sec_002_values"):
+        return _secrets.sec_002_values(path, text)
+    found = [m.group("dq") or m.group("sq") for m in _secrets.SEC_002.finditer(text)
+             if _secrets.secret_name(m.group("key"))
+             and not _secrets.SEC_002_PLACEHOLDER.fullmatch(m.group("dq") or m.group("sq"))]
+    name = (path or "").rsplit("/", 1)[-1].lower()
+    if name and (name.endswith(_secrets.CONFIG_FILES) or name.startswith(".env")):
+        m = _secrets.SEC_002_BARE.match(text)
+        if m and _secrets.secret_name(m.group("key")):
+            found.append(m.group("val").rstrip(","))
+    return found
+
+
+def fixture_only(path, text):
+    """True when every SEC-002 value on the line is a fixture placeholder. A hit whose values cannot be read is
+    never one (the finding stays critical)."""
+    values = sec_002_values(path, text)
+    return bool(values) and all(is_placeholder(v) for v in values)
+
+
 def suppressed_rules(text):
     """Rules a marker on this line turns off: a known rule name, then a reason in the same comment."""
     rules = set()
@@ -388,10 +403,10 @@ def check(base, head, production=frozenset()):
         if secret:
             report("SEC-001", "critical")
         if sec_002(path, text):
-            if test:
-                report("SEC-002", "warn", allowed)
+            if test and fixture_only(path, text):
+                report("SEC-002", "warn", allowed)     # a fixture placeholder in a test file
             else:
-                report("SEC-002", "critical")
+                report("SEC-002", "critical")          # a real-looking value: critical in tests too
         if any(re.search(p, text, re.I) for p in PLACEHOLDER_TEXT):
             report("LAZY-001", "critical", allowed)
         elif not prose and any(re.search(p, text) for p in PLACEHOLDER_CODE):

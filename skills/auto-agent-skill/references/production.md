@@ -23,7 +23,7 @@ The areas are used in three places: the plan declares `risk_areas` (station 1), 
 | `INFRA` | Infrastructure as code (Terraform, CloudFormation, Pulumi, Helm charts, Kubernetes manifests); Dockerfiles and container images; deploy pipeline definitions; runtime configuration (environment defaults, resource limits, autoscaling, network policy, IAM roles and policies) |
 | `UI` | Screens, components, styles, interface assets. The rules are in `ui.md` |
 
-When you are unsure whether an area applies, it applies. Challengers audit the declaration under `PLAN-PROD`; the gate recomputes the areas from the real diff's paths and from its added lines — SQL or migration statements (`DATA`), route declarations (`API`), payment SDK calls (`MONEY`), SwiftUI, Compose or Flutter views (`UI`) — and blocks on any it finds that `risk_areas` does not declare (`gate.md` step 2); reviewers catch a missed area with `PROD-UNDECLARED`.
+When you are unsure whether an area applies, it applies. Challengers audit the declaration under `PLAN-PROD`; the gate recomputes the areas from the real diff's paths and from its changed lines — SQL or migration statements (`DATA`), a changed SQL query (`DATA` or `PERF`), route declarations (`API`), a removed or renamed field of a response type or serializer (`API`), a new outbound HTTP or gRPC call (`RELY`), a new metric or tracing-span call (`OBS`; a log call alone does not raise it), payment SDK calls (`MONEY`), SwiftUI, Compose or Flutter views (`UI`) — and blocks on any it finds that `risk_areas` does not declare (`gate.md` step 2); reviewers catch a missed area with `PROD-UNDECLARED`.
 
 Many `INFRA` and `DEP` files are also locked files (`gate.md` step 4). The lock tier applies on top of the area rules; an area never lowers a lock.
 
@@ -37,14 +37,14 @@ Evidence is `[ran]` only when it comes from a command run through `run_logged.py
 
 | Area | The run that is required | When |
 |---|---|---|
-| `DATA` | The migration test: up, down, up again on data with edge rows, and the lock each statement takes, named from its SQL or the planner's output; for a stored format, a test that reads data written by the old code | The diff holds a migration, DDL or a stored-format change |
+| `DATA` | The migration test: up, down, up again on data with edge rows, and the lock each statement takes, named from its SQL or the planner's output; the log first prints the engine and version it ran on (DATA below); for a stored format, a test that reads data written by the old code | The diff holds a migration, DDL or a stored-format change |
 | `API` | The contract test: old-style requests and responses, or an old-shape payload fed to the new consumer | The diff changes a contract that has callers |
 | `PERF` | The before-and-after measurement, by the procedure under PERF below | The diff touches a hot path, a query or a cache |
 | `RELY` | A fault-injection test: the dependency errors or times out | The diff adds or changes an outbound call, a retry, a job or a consumer |
 | `OBS` | A test or captured output showing the new logs and metrics, with sensitive fields masked | The diff adds a path that logs, or changes logs or metrics |
 | `SEC` | The tests for the refused cases | Always |
 | `MONEY` | The repeated-call, concurrent-request and rounding tests | Always |
-| `DEP` | The stack's audit tool | Always |
+| `DEP` | The stack's audit tool; for a new dependency, also the stack's licence checker (DEP below) | Always |
 | `INFRA` | The read-only planner or renderer | Always |
 | `PRIV` | A test that each new personal-data field is covered by the account-deletion path and the data-export path | The diff adds a field that holds personal data |
 | `ROLLOUT` | The tests run with the flag off (the old behaviour, unchanged) and with it on; without a flag mechanism, the rollback rehearsal: the tests run on the revert of the change (`git revert --no-commit` in a temporary worktree) | Always |
@@ -76,7 +76,8 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - **Replicas lag.** A read that must see a write just made (read-your-own-write after a create or a payment, a uniqueness check, a permission just granted) goes to the primary or waits for the replica to catch up; it never assumes a replica is current. A migration or backfill is paced so that replica lag stays inside the limit the repo or its runbook states; when none is stated, say so in "Open gaps".
 - **Tables that only grow need an end.** A new append-only table or stream (events, audit rows, logs, outbox, history) states its retention: a TTL, a partition-drop schedule or an archival job, and the index or partition key that makes deletion cheap. "Kept forever" is allowed only as a stated decision with the expected growth per day. Deleting or shortening retention of existing data is its own task.
 - Run migrations only against a local or throwaway database (§5). Running one on a shared or production database is human work.
-- Evidence: the command and result of the migration test, with the lock of each statement; the answer to "if the code is rolled back to the previous version, is the newly written data still readable".
+- **The local engine is production's engine.** The migration run's log starts with the engine and version it ran on, printed by the database itself (`SELECT version();`, `SELECT sqlite_version();`, `mysql --version` of the server), and, when the repo states production's (a `docker-compose` image tag, a runbook, a Terraform `engine_version`), that version with its source. A different engine, or a different major version, is not evidence for production: save the run as `prod-DATA-unavailable.log` with both versions and write `needs_human: run the migration test for DATA on <engine> <version>`. Production's version not stated anywhere: say so in "Open gaps".
+- Evidence: the command and result of the migration test, with the engine and version and the lock of each statement; the answer to "if the code is rolled back to the previous version, is the newly written data still readable".
 
 ### API — the contract with callers
 
@@ -124,7 +125,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 - File paths: normalise, block `..` and symlinks, never read an arbitrary path on the server. Child processes are run with an argument array, never a concatenated shell string.
 - Secrets come from a secret store or environment variables, never from code; key files and private databases are readable by their owner only.
 - Mobile: treat intents, deep links and data entering a webview as untrusted input.
-- The plan carries a **threat note** of at most 5 lines: which asset, which entry point, which kind of abuse, what stops it.
+- The plan carries a **threat note** of at most 5 lines — which asset, which entry point, which kind of abuse, what stops it — as the `threat` field of its `SEC` `risk_areas` entry (`plan.md` §2), which `check_plan.py selfcheck` requires non-empty.
 - Evidence: tests for the refused cases (not logged in, wrong owner, malicious input).
 
 ### PRIV — personal data
@@ -155,7 +156,7 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 - Before adding: can the standard library or code already in the repo do it.
 - A new dependency must be: still maintained, licensed compatibly with the repo, version-pinned and present in the lockfile, and free of known critical or high vulnerabilities in the pinned version.
-- Run the stack's audit tool (`cargo audit`, `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`…) and record the exit code; save the output as `$EV/prod-DEP-<n>.log`. An advisory of critical or high severity against the version you add means that version is not added: pick a fixed version or another approach.
+- Run the stack's audit tool (`cargo audit`, `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`…) and record the exit code; save the output as `$EV/prod-DEP-<n>.log`. A **new** dependency also gets the stack's licence checker (`cargo deny check licenses`, `license-checker --production --summary` when installed (never fetched with `npx`), `pip-licenses`, `go-licenses report`), saved as its own `prod-DEP-<n>.log`; a licence the repo's licence or its policy file does not allow means the dependency is not added. No licence checker on this machine: save the attempt as `$EV/prod-DEP-licence-unavailable.log` and write `needs_human: run a licence check for DEP-licence — <dependency>` (the form `done_check.py` pairs with that log); that line keeps the task `NOT DONE` until a human closes it, and the task is never auto-merged. An advisory of critical or high severity against the version you add means that version is not added: pick a fixed version or another approach.
 - **No audit tool on this machine is not a note, it is missing evidence.** Do not install a tool globally to get it. Save the failed attempt as `$EV/prod-DEP-unavailable.log` and write `needs_human: run a dependency audit for <manifest>`. This is not a failure to climb the ladder with: the gate computes a provisional result without the audit, and if the rest is `CLEAR` the review runs and the PR is opened; the report is `NOT DONE` and the change is never auto-merged (`gate.md` step 10; `unblock.md`, "Gate results that are not ladder cases"). Finish every other part of the task.
 - Installing never runs a package's lifecycle scripts (`SKILL.md`, station 2). A dependency that cannot be tested without them is installed by a human (`needs_human:`), and that task is never auto-merged (`done_check.py` lists it in `merge_blockers`).
 - Lockfiles are produced by the package manager, never edited by hand (`handover.md`, Commits).
@@ -232,7 +233,7 @@ Tier L asks for no human sign-off of the design before code: that would end full
 - a review whose `PASS` rests on a Grok call retried at low effort after a timeout (`reviewers.md`);
 - evidence of a risk area that could not be produced on this machine (§2), a hard-tier lock passed only after adjudication, with a stand-in seated or with one independent reviewer, a human-only file awaiting approval (`gate.md` step 4): these are `NOT DONE` with a `needs_human:` line (`unblock.md`, "Gate results that are not ladder cases");
 - a `UI` change whose required images no independent reviewer could view (`ui.md` §6): `NOT DONE` with `needs_human: view the proof images <files> — no independent reviewer could open them`;
-- a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `NOT DONE` with `needs_human: review the diff — only <agent> reviewed it (<reason>)`;
+- a review that ran with one independent reviewer because the other seat was empty by policy (`reviewers.md`): `needs_human: review the diff — only <agent> reviewed it (<reason>)`, `NOT DONE` until a human closes it (`handover.md`, "When `DONE` may be written");
 - a published contract whose `external_consumers` are not confirmed (API above): `needs_human: confirm consumer <x> of <contract>`;
 - no `APPROVE_MERGE` from an independent agent on the head being merged, or a `BLOCK` the rework loop could not fix (`handover.md`, closing step 5): `Ready to merge — BLOCK: <problem>: a human decides`, or `no independent merge verdict: a human clicks merge`.
 

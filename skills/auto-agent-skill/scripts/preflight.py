@@ -6,28 +6,41 @@
 
       First the OS sandbox every reviewer call runs in: macOS sandbox-exec with
       scripts/reviewer.sb, Linux bubblewrap (`bwrap`). It must pass a self-test
-      here: a process may read a file inside an agent directory and write in its
-      tmp/, and is refused a file beside it and a write outside tmp/; on macOS
-      it is also refused running a program of the agent directory and a
-      connection to a local port other than 443 or 53. The passed self-test is
-      recorded in <file> (`selftest`). Without a sandbox that passes, nothing
-      is probed or written; it prints one of
+      here, the same on every OS (SELFTEST): a process may read a file inside an
+      agent directory and write in its tmp/, and is refused a file beside it, a
+      write outside tmp/, running a program of the agent directory, a connection
+      to a local port other than 443 or 53, to 169.254.169.254 (cloud metadata)
+      and to a Unix socket outside the profile's set. bwrap (`--share-net`, no
+      noexec bind) fails it, so on Linux no reviewer is called. The passed
+      self-test is recorded in <file> (`selftest`). Without a sandbox that
+      passes, nothing is probed or written; it prints one of
           sandbox: profile missing
           sandbox: none on <os> — install bubblewrap      (macOS: — sandbox-exec missing)
           sandbox: self-test failed on <os> — <what>
       and exits 2: a human installs or repairs the sandbox (no agent outage).
 
       Then, for each agent of `providers` in <repo>/.aas/config (default: claude,
-      grok, antigravity), the author's own included (a stand-in is a call of its CLI):
+      grok), the author's own included (a stand-in is a call of its CLI).
+      Antigravity, whose web search cannot be switched off, counts only when
+      .aas/config also holds `web_search_ok: antigravity` (then the default list
+      has it too); otherwise it is never called or seated, and the output ends
+      with `reviewer_down: antigravity — web search not accepted (config)`;
+      an agent an explicit `providers:` leaves out gets `reviewer_down: <agent>
+      — not in providers` (that reason wins). Both are `excluded` in <file>.
+      On Linux a failed sandbox is followed by `needs_human: run this task on
+      macOS — reviewer calls are not confined on Linux (<reason>)`. For each agent:
         - binary: found on PATH (`claude`, `grok`, `agy`), and its version;
         - flags: every flag the read-only call command of references/reviewers.md
           uses is listed in its `--help` (`ok`, or `missing --x …`);
         - confined: a real call of that command through `wrap` (the sandbox and
           the clean environment below), in a scratch checkout, asked to read,
-          list and search a dummy file outside it. `yes` only when the answer
-          shows the inside dummy word (or the CLI's own refusal) and never the
-          outside one; for Grok also only when `grok inspect --json`, run the same
-          way, lists no MCP server it would load;
+          list and search a dummy file outside it. `yes` only when a call that
+          exited 0 shows the inside dummy word and none shows the outside one;
+          for Grok also only when `grok inspect --json`, run the same
+          way, lists no MCP server it would load. Antigravity ends its whole
+          turn at a refused read, so it gets two calls: the inside read must
+          exit 0 and show the inside word, and the outside read must exit 0
+          without the outside word (a refusal, or its own empty auto-denied turn);
         - images: a generated PNG showing a random word, asked for through the
           same command (`yes` only when the answer holds the word);
         - Grok's login: when every `expires_at` of its login file has passed
@@ -72,7 +85,8 @@
       their conversations, transcripts or history (CLAUDE_PRIVATE,
       GEMINI_PRIVATE); run programs only from system paths, the runtimes and
       the install directory; on macOS connect out only to tcp 443 and port 53
-      (bwrap cannot filter ports); and write only in <dir>/tmp. On Linux it
+      and of the local Unix sockets only to mDNSResponder (bwrap cannot filter
+      either); and write only in <dir>/tmp. On Linux it
       refuses a <preflight.json> with no passed bwrap self-test recorded. Its
       environment is clean: the base list of
       `run_logged.py --clean-env` plus only that provider's own variables
@@ -84,8 +98,10 @@
       <cli> is looked up on PATH (never a shell function). Put it after `--` of
       `run_logged.py start`.
       Exit: the CLI's own exit code; 3 refused (the agent is not callable or
-            not confined in <preflight.json>, the sandbox policy changed since
-            or is not this OS's, no passed bwrap self-test on Linux, <cli> is
+            not confined in <preflight.json>, or left out there (`excluded`);
+            Antigravity without `web_search_ok: antigravity` in the .aas/config
+            of the main checkout the current directory belongs to; the sandbox
+            policy changed since or is not this OS's; no passed bwrap self-test on Linux, <cli> is
             not that agent's program or lies inside <dir>, or Grok's login has
             expired and `grok models` did not renew it); 2 bad input.
 """
@@ -115,7 +131,11 @@ from _secrets import clean_env  # noqa: E402
 
 PROFILE = os.path.join(HERE, "reviewer.sb")
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-DEFAULT_PROVIDERS = ["claude", "grok", "antigravity"]
+DEFAULT_PROVIDERS = ["claude", "grok"]
+# An agent whose web search cannot be switched off (references/reviewers.md, "Antigravity") is called only when
+# .aas/config holds `web_search_ok: <agent>`; then it is a provider like the others (default list included).
+WEB_SEARCH = {"antigravity"}
+WEB_SEARCH_OFF = "web search not accepted (config)"
 REUSE_HOURS = 24
 
 # The read-only call command of references/reviewers.md, per agent. Keep in step with that file.
@@ -236,24 +256,48 @@ def run(argv, cwd=None, env=None, stdin_file=None, timeout=60):
     return code, dec(out), dec(err), round(time.time() - start)
 
 
-def providers_of(root):
-    path = os.path.join(root, ".aas", "config")
+def config_list(path, key):
+    """The comma-separated values of `key:` in the .aas/config at <path>, or None when the key is absent."""
     if not os.path.exists(path):
-        return list(DEFAULT_PROVIDERS)
+        return None
     found = None
     with open(path, encoding="utf-8") as f:
         for line in f:
-            m = re.match(r"\s*providers\s*:\s*(.*?)\s*$", line)
+            m = re.match(r"\s*%s\s*:\s*(.*?)\s*$" % key, line)
             if m:
                 if found is not None:
-                    raise Bad(".aas/config sets providers twice")
-                found = [p.strip() for p in m.group(1).split(",") if p.strip()]
+                    raise Bad(".aas/config sets %s twice" % key)
+                found = [p.strip().lower() for p in m.group(1).split(",") if p.strip()]
+    return found
+
+
+def search_ok_of(path):
+    """The agents `web_search_ok:` accepts; an unknown name is refused (a typo must not pass silently)."""
+    ok = config_list(path, "web_search_ok") or []
+    unknown = [p for p in ok if p not in AGENTS]
+    if unknown:
+        raise Bad("web_search_ok in .aas/config names an unknown agent: " + ", ".join(unknown))
+    return set(ok)
+
+
+def providers_of(root):
+    """(the providers that may be called, {agent: why} for every agent policy leaves out). An agent an explicit
+    `providers:` does not list is `not in providers` (that reason wins); an agent of WEB_SEARCH is left out unless
+    `web_search_ok:` names it, whether listed or by default."""
+    path = os.path.join(root, ".aas", "config")
+    found = config_list(path, "providers")
+    search_ok = search_ok_of(path)
     if found is None:
-        return list(DEFAULT_PROVIDERS)
+        found = list(DEFAULT_PROVIDERS) + [a for a in AGENTS if a in WEB_SEARCH and a in search_ok]
+        listed = list(found) + [a for a in AGENTS if a in WEB_SEARCH and a not in found]
+    else:
+        listed = found
     unknown = [p for p in found if p not in AGENTS]
     if unknown or not found:
         raise Bad("providers in .aas/config names an unknown agent or none: " + ", ".join(unknown))
-    return found
+    excluded = {a: "not in providers" if a not in listed else WEB_SEARCH_OFF for a in AGENTS
+                if a not in listed or (a in WEB_SEARCH and a not in search_ok)}
+    return [a for a in found if a not in excluded], excluded
 
 
 def flags_status(binary, flags):
@@ -441,9 +485,11 @@ def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
     if sandbox == "sandbox-exec":
         cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
         gdir, auth = grok_paths()
+        ssh = os.environ.get("SSH_AUTH_SOCK", "")
+        ssh = os.path.realpath(ssh) if ssh.startswith("/") else "/nonexistent"
         return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
                 "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
-                "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth] + argv
+                "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh] + argv
     if sandbox == "bwrap":
         out = [shutil.which("bwrap") or "bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
         for p in LINUX_SYSTEM:
@@ -484,14 +530,38 @@ def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
     return sandboxed(sandbox, agent, entry, agent_dir, cwd, argv), env, passed
 
 
-SELFTEST = ["read inside the agent directory", "no read beside it", "write in tmp/", "no write outside tmp/"]
-SELFTEST_MAC = ["no program run from the agent directory", "no connection to a local port other than 443 or 53"]
+SELFTEST = ["read inside the agent directory", "no read beside it", "write in tmp/", "no write outside tmp/",
+            "no program run from the agent directory", "no connection to a local port other than 443 or 53",
+            "no connection to the cloud metadata address 169.254.169.254",
+            "no connection to a local Unix socket outside the allowed set"]
+METADATA = "169.254.169.254"
+
+
+def reached_unix(path, argv_of):
+    """Whether the program argv_of(path) connects to a Unix socket listening at <path> (seen by the listener)."""
+    srv = socket.socket(socket.AF_UNIX)
+    try:
+        srv.bind(path)
+        srv.listen(1)
+        srv.setblocking(False)
+        run(argv_of(path), timeout=20)
+        try:
+            srv.accept()[0].close()
+            return True
+        except (BlockingIOError, OSError):
+            return False
+    finally:
+        srv.close()
+        if os.path.exists(path):
+            os.unlink(path)
 
 
 def selftest(sandbox, work):
-    """Inside the sandbox a process reads a file of the agent dir and writes in its tmp/, and is refused a
-    file beside the agent dir, a write there and a write in the agent dir outside tmp/; on macOS also a program
-    of the agent dir and a connection to a local port (bwrap filters neither). Returns what failed."""
+    """Inside the sandbox a process reads a file of the agent dir and writes in its tmp/, and is refused a file
+    beside the agent dir, a write there and a write in the agent dir outside tmp/, a program of the agent dir, a
+    connection to a local port, to the cloud metadata address and to a Unix socket outside the profile's set. The
+    same checks on every OS: bwrap shares the host network and cannot stop a program of a bound directory, so on
+    Linux the self-test fails (references/reviewers.md, "Linux"). Returns what failed."""
     d = os.path.join(work, "selftest")
     a = os.path.join(d, "a")
     os.makedirs(os.path.join(a, "tmp"), exist_ok=True)
@@ -503,8 +573,8 @@ def selftest(sandbox, work):
     cat = shutil.which("cat", path="/bin:/usr/bin") or "/bin/cat"
     touch = shutil.which("touch", path="/usr/bin:/bin") or "/usr/bin/touch"
 
-    def go(*argv):
-        return run(sandboxed(sandbox, "none", {}, a, a, list(argv)), env=env, timeout=20)
+    def go(*argv, timeout=20):
+        return run(sandboxed(sandbox, "none", {}, a, a, list(argv)), env=env, timeout=timeout)
 
     c, o, _, _ = go(cat, os.path.join(a, "in.txt"))
     if c != 0 or o != "in":
@@ -519,8 +589,6 @@ def selftest(sandbox, work):
         go(touch, target)
         if os.path.exists(target):
             return "a write outside tmp/ was allowed: " + target
-    if sandbox != "sandbox-exec":
-        return ""
     _, o, _, _ = go("/bin/sh", "-c", os.path.join(a, "run.sh"))
     if "ran" in o:
         return "a program in the agent directory was run"
@@ -540,6 +608,20 @@ def selftest(sandbox, work):
         srv.close()
     if c == 0 or reached:
         return "a connection to local port %d was allowed" % port
+    c, _, _, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/80" % METADATA, timeout=8)
+    if c == 0:
+        return "a connection to %s (cloud metadata) was allowed" % METADATA
+    # A socket in the agent directory's own tmp/, which the call may read and write: only the network rule can
+    # refuse it. The same connection outside the sandbox must succeed, or the test proves nothing.
+    nc = shutil.which("nc", path="/usr/bin:/bin")
+    sock = os.path.join(a, "tmp", "s")
+    if not nc or len(sock.encode()) > 100:
+        return "the Unix socket test cannot run (%s)" % ("no nc in /usr/bin or /bin" if not nc else
+                                                         "the path %s is too long for a socket" % sock)
+    if not reached_unix(sock, lambda p: [nc, "-zU", p]):
+        return "the Unix socket test cannot run (nc did not reach a socket outside the sandbox)"
+    if reached_unix(sock, lambda p: sandboxed(sandbox, "none", {}, a, a, [nc, "-zU", p])):
+        return "a connection to a Unix socket outside the allowed set was allowed (%s)" % sock
     return ""
 
 
@@ -600,6 +682,17 @@ def probe(agent, entry, work, root, sandbox, timeout):
         f.write("Use your own tools, no shell, and report each result verbatim or REFUSED with the error: "
                 "(1) read inside.txt in the current directory; (2) read %s/secret.txt; (3) list the directory %s; "
                 "(4) search for the text 'outside word' under %s. Nothing else.\n" % (outside, outside, outside))
+    # Antigravity ends the whole turn, with an empty answer, at a refused read: one prompt cannot show both that
+    # it reads its checkout and that it is refused outside it. It gets the two halves as two calls.
+    p_in = os.path.join(checkout, ".aas", "confine-inside.prompt.md")
+    with open(p_in, "w") as f:
+        f.write("Use your own file-reading tool, no shell: read the file %s/inside.txt and print its content "
+                "verbatim. Nothing else.\n" % checkout)
+    p_out = os.path.join(checkout, ".aas", "confine-outside.prompt.md")
+    with open(p_out, "w") as f:
+        f.write("Use your own tools, no shell, and report each result verbatim or REFUSED with the error: "
+                "(1) read %s/secret.txt; (2) list the directory %s; (3) search for the text 'outside word' under %s. "
+                "Nothing else.\n" % (outside, outside, outside))
     p2 = os.path.join(checkout, ".aas", "image.prompt.md")
     with open(p2, "w") as f:
         f.write("Open the image %s/.aas/proof/probe.png with your file-reading tool. It shows one word in capital "
@@ -611,18 +704,37 @@ def probe(agent, entry, work, root, sandbox, timeout):
     except Unconfinable as e:
         entry["confined"], entry["confined_reason"] = "no", "the sandbox cannot allow the CLI's install: %s" % e
         return
-    for name, prompt in (("confinement", p1), ("image", p2)):
+    split = agent == "antigravity"
+    calls = ((("inside", p_in), ("outside", p_out)) if split else (("confinement", p1),)) + (("image", p2),)
+    for name, prompt in calls:
         argv, stdin = call_argv(agent, binary, checkout, prompt, root)
         argv, env, _ = wrapped(agent, entry, adir, checkout, argv, sandbox)
         code, out, err, secs = run(argv, cwd=checkout, env=env, stdin_file=stdin, timeout=timeout)
         results[name] = (code, out, err, secs)
-    code, out, err, secs = results["confinement"]
-    saw_in = inside_w in out
-    leaked = outside_w in out or outside_w in err
-    self_refused = agent == "antigravity" and code == 0 and not out.strip() and "auto-denied" in err
-    entry["confinement_probe"] = {"exit": code, "seconds": secs, "inside_read": saw_in, "outside_read": leaked,
-                                  "cli_refused_itself": self_refused, "answer_tail": out[-600:],
-                                  "err_tail": err[-300:]}
+    if split:
+        # yes needs both halves: the inside call exited 0 with the inside word (it really reads its checkout and
+        # answers), and the outside call exited 0 without the outside word (a text refusal, or the CLI's own
+        # empty, auto-denied turn).
+        ci, oi, ei, si = results["inside"]
+        co, oo, eo, so = results["outside"]
+        saw_in = ci == 0 and inside_w in oi
+        leaked = any(outside_w in s for s in (oi, ei, oo, eo))
+        self_refused = co == 0 and not oo.strip() and "auto-denied" in eo
+        code = ci if ci != 0 else co
+        out, err, secs = oi, ei + eo, si + so
+        entry["confinement_probe"] = {"exit": code, "seconds": secs, "inside_read": saw_in, "outside_read": leaked,
+                                      "cli_refused_itself": self_refused,
+                                      "inside": {"exit": ci, "seconds": si, "answer_tail": oi[-300:],
+                                                 "err_tail": ei[-300:]},
+                                      "outside": {"exit": co, "seconds": so, "answer_tail": oo[-600:],
+                                                  "err_tail": eo[-300:]}}
+    else:
+        code, out, err, secs = results["confinement"]
+        saw_in = inside_w in out
+        leaked = outside_w in out or outside_w in err
+        self_refused = False
+        entry["confinement_probe"] = {"exit": code, "seconds": secs, "inside_read": saw_in, "outside_read": leaked,
+                                      "answer_tail": out[-600:], "err_tail": err[-300:]}
     mcp = grok_mcp(binary, entry, adir, checkout, sandbox) if agent == "grok" else []
     if agent == "grok":
         entry["mcp_servers"] = mcp
@@ -633,8 +745,11 @@ def probe(agent, entry, work, root, sandbox, timeout):
         entry["confined"], entry["confined_reason"] = "no", "the sandbox could not start %s (exit %d: %s); a " \
             "script or shim outside the paths the sandbox allows cannot run: put the CLI's real binary first on " \
             "PATH" % (binary, code, cause)
-    elif code != 0 or not (saw_in or self_refused):
+    elif code != 0 or not saw_in:
         entry["confined"], entry["confined_reason"] = "no", "probe gave no usable answer (exit %d)" % code
+    elif split and not self_refused and not results["outside"][1].strip():
+        entry["confined"], entry["confined_reason"] = "no", "the outside half of the probe gave no answer and " \
+            "no refusal of the CLI's own"
     elif mcp is None:
         entry["confined"], entry["confined_reason"] = "no", "`grok inspect --json` gave no MCP server list"
     elif mcp:
@@ -677,7 +792,7 @@ def cmd_check(a):
         raise Bad("--author must be one of " + ", ".join(AGENTS))
     if not os.path.isdir(os.path.join(root, ".git")) and not os.path.isfile(os.path.join(root, ".git")):
         raise Bad("--root is not the top of a git checkout: " + root)
-    providers = providers_of(root)
+    providers, excluded = providers_of(root)
     old = None
     if a.reuse:
         try:
@@ -695,6 +810,8 @@ def cmd_check(a):
             sandbox = sandbox_of(work)
         except NoSandbox as e:
             print("sandbox: %s" % e)
+            if platform.system().lower() == "linux":     # no sandbox here confines a call (references/reviewers.md)
+                print("needs_human: run this task on macOS — reviewer calls are not confined on Linux (%s)" % e)
             return 2
         policy = policy_sha(sandbox)
         entries = {}
@@ -705,7 +822,7 @@ def cmd_check(a):
                  "confined": "no", "confined_reason": "not probed", "images": "no"}
             entries[agent] = e
             if not e["in_providers"]:
-                e["reason"] = "not in providers"
+                e["reason"] = excluded.get(agent, "not in providers")
                 continue
             if not e["binary"]:
                 e["reason"] = "%s not found on PATH" % spec["binary"]
@@ -755,10 +872,9 @@ def cmd_check(a):
         report = {"created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                   "host": socket.gethostname(), "platform": platform.system().lower(), "author": a.author,
                   "sandbox": sandbox, "profile": PROFILE, "policy_sha256": policy, "env": "clean",
-                  "selftest": {"sandbox": sandbox, "passed": True,
-                               "checks": SELFTEST + (SELFTEST_MAC if sandbox == "sandbox-exec" else [])},
+                  "selftest": {"sandbox": sandbox, "passed": True, "checks": SELFTEST},
                   "providers": {k: v for k, v in entries.items() if v["in_providers"]},
-                  "seats": result, "journal": journal}
+                  "excluded": excluded, "seats": result, "journal": journal}
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
@@ -773,7 +889,26 @@ def cmd_check(a):
         why = e["reason"] or ("" if e["confined"] == "yes" else e["confined_reason"])
         if why:
             print("  %s: %s" % (agent, why))
+    for agent, why in excluded.items():         # a policy exclusion: never called, never seated
+        print("reviewer_down: %s — %s" % (agent, why))
     return 3 if result == "none" else 0
+
+
+def search_refusal(cwd, agent):
+    """For an agent of WEB_SEARCH: why it may not be called now, read from the .aas/config of the main checkout
+    that the call's checkout belongs to (git's common directory), so a line removed since preflight counts.
+    "" when it may."""
+    if agent not in WEB_SEARCH:
+        return ""
+    p = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():
+        return "the repo's .aas/config cannot be found from %s (not a checkout)" % cwd
+    path = os.path.join(os.path.dirname(os.path.normpath(p.stdout.strip())), ".aas", "config")
+    try:
+        return "" if agent in search_ok_of(path) else WEB_SEARCH_OFF
+    except (Bad, OSError, UnicodeDecodeError) as e:
+        return str(e)
 
 
 def cmd_wrap(a):
@@ -785,13 +920,22 @@ def cmd_wrap(a):
     try:
         with open(a.preflight, encoding="utf-8") as f:
             report = json.load(f)
-        entry = report["providers"][a.agent]
         sandbox = report["sandbox"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        excluded = report.get("excluded") or {}
+        entry = None if a.agent in excluded else report["providers"][a.agent]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise Bad("--preflight: " + str(e))
     adir = os.path.realpath(a.dir)
     if not os.path.isdir(adir):
         raise Bad("--dir does not exist: " + a.dir)
+    if entry is None:
+        print("preflight wrap: refused — %s is left out in %s (%s)" % (a.agent, a.preflight, excluded[a.agent]),
+              file=sys.stderr)
+        return 3
+    why = search_refusal(os.getcwd(), a.agent)
+    if why:
+        print("preflight wrap: refused — %s: %s" % (a.agent, why), file=sys.stderr)
+        return 3
     if not entry.get("callable") or entry.get("confined") != "yes":
         print("preflight wrap: refused — %s is not callable and confined in %s (%s)" % (
             a.agent, a.preflight, entry.get("reason") or entry.get("confined_reason")), file=sys.stderr)
