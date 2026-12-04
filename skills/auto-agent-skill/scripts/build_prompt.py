@@ -10,17 +10,38 @@ Usage:
   build_prompt.py --rules RULES.md --block NAME=FILE [--block NAME=FILE]... --out /dev/null
   build_prompt.py request-block --journal .aas/tasks/<slug>.md > "$W/io/request.txt"
   build_prompt.py spec-block --journal .aas/tasks/<slug>.md > "$W/io/spec.txt"
+  build_prompt.py decisions-block --journal .aas/tasks/<slug>.md > "$W/io/decisions.txt"
+  (each also takes --until <line index>: read only the journal lines before it)
 
 `request-block` prints the REQUEST block (reviewers.md step 1): the text of the
-`request:` line, then of every `steer:` and `unblocked:` line, one per line,
-each without its time stamp and its prefix. `spec-block` prints the SPEC block:
-the newest `spec:` line's text, unchanged. Exit 1 when the journal cannot be
-read or holds no such line. Always build these two blocks with them, so
-check_review.py and done_check.py, which build them the same way
-(request_block, spec_block), find the same bytes.
+`request:` line, then of every `steer:` and `unblocked:` line that S1 keeps,
+one per line, each without its time stamp and its prefix. S1 leaves out
+`steer: land=…` (how the task lands, not what it delivers), approvals
+(`unblocked: N<k>[, N<k>…] — approved by <human>`, or `unblocked: <what> —
+approved by <human>`: one part before ` — approved by`, a name of at most four
+words after it, nothing more) and resumes (`unblocked: quota|infra|t3 —
+resumed by <agent>`, nothing after it); every other line stays, a human answer
+or a clarification included. `spec-block` prints the SPEC block: the newest
+`spec:` line's text, unchanged. `decisions-block` prints the DECISIONS block:
+one line per `decision:` line, `<Q<n> question> | class: <big|small|none>`,
+for a big one (or a missing class) its `options:` and `votes:`, then
+`chosen:` (the option's number and text); never `why`, `reversible` or the
+machine fields `changes_ac=`, `widens_scope=`, `user_visible=`,
+`locked_path=`; `none` when there is no `decision:` line. Exit 1 when the
+journal cannot be read or holds no needed line. Always build these blocks with
+them, so check_review.py and done_check.py, which build them the same way
+(request_block, spec_block, decisions_block), find the same bytes.
 
-Importable API, without side effects: request_block(journal_text),
-spec_block(journal_text), parse_prompt(text, root=None) -> (nonce, blocks,
+Importable API, without side effects: request_block(journal_lines,
+until=None), spec_block(journal_lines, until=None),
+decisions_block(journal_lines, until=None) (`journal_lines`: the journal text
+or the list of its lines; `until`: a line index as `text.splitlines()`
+counts), request_changing(line) -> bool (S1: a `request:` line, a `steer:`
+other than `land=`, an `unblocked:` that is no approval or resume; a raw line
+or a (prefix, text) pair; a `spec:` line is the caller's own check),
+call_index(journal_lines, run=None, answer=None) -> the index of the newest
+`call:` line of that run directory or answer file (for `until`),
+parse_prompt(text, root=None) -> (nonce, blocks,
 spilled), rebuild(station, blocks, nonce, spilled=None, **opts) -> the exact
 text the CLI writes, prompt_block(name, source_text) -> (body, notes): the
 body a source file becomes inside its markers, read_budget_of(text).
@@ -665,24 +686,205 @@ def journal_entries(journal_text):
     return [(prefix, text.strip()) for prefix, text in entries]
 
 
-def request_block(journal_text):
-    """The REQUEST block body (reviewers.md step 1): the text of the `request:` line, then of every `steer:` and
-    `unblocked:` line in journal order, one per line, each without its time stamp and its prefix. Every steer and
-    unblocked line stays in force (SKILL.md, journal table). ValueError when the journal has no `request:` line."""
-    entries = journal_entries(journal_text)
+# S1, what REQUEST holds. These `unblocked:` forms are not the user's words about the product, so they are neither in
+# the REQUEST block nor a change of the request, and only these, each one line, nothing before or after:
+#   an approval  `unblocked: <head> — approved by <human>`, <head> one of APPROVAL_HEADS (the forms the text defines:
+#                `N<k>[, N<k>…]`, `run code of PR #<n> by <author>`, `takeover by <agent>`; a measure, area, UI,
+#                consumer or watch closing is an N-id), <human> 1 to 4 name tokens (letters, hyphen, apostrophe, dot);
+#   a resume     `unblocked: quota|infra|t3 — resumed by <agent>`.
+# `steer: land=merge` / `steer: land=pr`, the whole entry one line, sets how the task lands, not what it delivers.
+# Every other `unblocked:` and `steer:` entry (a human answer, a clarification, words after the land value, a
+# continuation line, anything not in exactly those forms) stays in REQUEST: when in doubt, it is the request.
+AGENT_NAMES = r"(?:claude|grok|antigravity)"
+APPROVAL_HEADS = (r"N\d+(?:, N\d+)*",                          # needs_human ids (also measure/area/UI/consumer/watch)
+                  r"run code of PR #\d+ by [A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?",         # handover.md, an adopted PR's code
+                  r"takeover by " + AGENT_NAMES)               # reviewers.md, changing the author
+APPROVER = r"[^\W\d_](?:[^\W\d_]|['.\-])*"                   # starts with a letter; letters, ' . - after
+APPROVAL_FORM = re.compile(r"(?:" + "|".join(APPROVAL_HEADS) + r") — approved by " + APPROVER +
+                           r"(?: " + APPROVER + r"){0,3}")
+RESUME_FORM = re.compile(r"(?:quota|infra|t3) — resumed by " + AGENT_NAMES)
+LAND_STEER = re.compile(r"land=(?:merge|pr)")
+
+
+def is_approval(text):
+    """S1: the whole `unblocked:` text (one line, no continuation) is exactly an approval form."""
+    text = str(text or "").strip()
+    return "\n" not in text and APPROVAL_FORM.fullmatch(text) is not None
+
+
+def is_resume(text):
+    """S1: the whole `unblocked:` text (one line) is exactly a resume form."""
+    text = str(text or "").strip()
+    return "\n" not in text and RESUME_FORM.fullmatch(text) is not None
+
+
+def is_land_steer(text):
+    """S1: the whole `steer:` text is exactly `land=merge` or `land=pr`, one line, nothing after."""
+    text = str(text or "").strip()
+    return "\n" not in text and LAND_STEER.fullmatch(text) is not None
+
+
+def journal_slice(journal_lines, until=None):
+    """The journal text of `journal_lines` (the whole text, or a list of its lines) up to, not including, line
+    index `until` (0-based, as `text.splitlines()` counts; None: every line)."""
+    lines = journal_lines.splitlines() if isinstance(journal_lines, str) else [str(x) for x in journal_lines]
+    if until is not None:
+        if isinstance(until, bool) or not isinstance(until, int) or until < 0:
+            raise ValueError("until is a line index (an int, 0 or more)")
+        lines = lines[:until]
+    return "\n".join(lines)
+
+
+def entry_of(line):
+    """(prefix, text) of one journal line: a raw line (with or without its time stamp), or a (prefix, text) pair
+    as done_check.py and next_step.py keep them. (None, line) for a line that is no journal entry."""
+    if isinstance(line, (tuple, list)) and len(line) == 2:
+        return (str(line[0]) if line[0] is not None else None), str(line[1] or "").strip()
+    found = JOURNAL_ENTRY.match(str(line).strip())
+    if found and (JOURNAL_STAMP.match(str(line).strip()) or found.group(1) in JOURNAL_PREFIXES):
+        return found.group(1), found.group(2).strip()
+    return None, str(line)
+
+
+def in_request(prefix, text):
+    """S1: True when a journal entry belongs in the REQUEST block (after the `request:` line itself)."""
+    if prefix == "steer":
+        return not is_land_steer(text)
+    if prefix == "unblocked":
+        return not (is_approval(text) or is_resume(text))
+    return False
+
+
+def request_changing(line):
+    """S1, shared by done_check.py (Recheck) and next_step.py: True when this journal line changes the request
+    the reviewers saw: a `request:` line, a `steer:` entry other than exactly `steer: land=merge|pr`, an
+    `unblocked:` entry that is not exactly an approval (is_approval) or a resume (is_resume), or a stamped line
+    with no prefix. A `spec:` or `narrowed:` line is checked by the caller on its own. `line` is a raw journal
+    line or a (prefix, text) pair; pass whole entries (journal_entries), so a continuation line is read with its
+    entry."""
+    prefix, text = entry_of(line)
+    if prefix is None:
+        # A stamped line with no `<prefix>:` is no journal entry (a request's next line written with its own stamp,
+        # say): fail closed, it may carry the user's words.
+        return bool(str(text).strip()) and JOURNAL_STAMP.match(str(text).strip()) is not None
+    return prefix == "request" or in_request(prefix, text)
+
+
+def request_block(journal_lines, until=None):
+    """The REQUEST block body (reviewers.md step 1): the text of the `request:` line, then of every later line that
+    S1 keeps (`steer:` but `steer: land=…`; `unblocked:` but approvals and resumes, see request_changing), in
+    journal order, one per line, each without its time stamp and its prefix. `journal_lines` is the journal text
+    or the list of its lines; with `until` (a line index as `text.splitlines()` counts) only the lines before it
+    are read: the block a call built before its `call:` line saw. ValueError when there is no `request:` line."""
+    entries = journal_entries(journal_slice(journal_lines, until))
     request = next((text for prefix, text in entries if prefix == "request"), None)
     if request is None:
         raise ValueError("the journal has no `request:` line")
-    return "\n".join([request] + [text for prefix, text in entries if prefix in ("steer", "unblocked")])
+    return "\n".join([request] + [text for prefix, text in entries if in_request(prefix, text)])
 
 
-def spec_block(journal_text):
-    """The SPEC block body: the text of the newest `spec:` line, unchanged, without its time stamp and its
-    prefix. ValueError when the journal has no `spec:` line."""
-    specs = [text for prefix, text in journal_entries(journal_text) if prefix == "spec"]
+def spec_block(journal_lines, until=None):
+    """The SPEC block body: the text of the newest `spec:` line (before line `until`, when given), unchanged,
+    without its time stamp and its prefix. ValueError when the journal has no `spec:` line."""
+    specs = [text for prefix, text in journal_entries(journal_slice(journal_lines, until)) if prefix == "spec"]
     if not specs:
         raise ValueError("the journal has no `spec:` line")
     return specs[-1]
+
+
+def call_index(journal_lines, run=None, answer=None):
+    """The line index (as `text.splitlines()` counts) of the newest `call:` line whose `run=` is `run` (compared as
+    real paths, a trailing `/` aside) or whose evidence file has the base name of `answer`; None when there is none.
+    Give it to request_block(..., until=) to rebuild the REQUEST that call was sent."""
+    lines = journal_lines.splitlines() if isinstance(journal_lines, str) else [str(x) for x in journal_lines]
+    want_run = os.path.realpath(str(run).rstrip("/")) if run else None
+    want_answer = os.path.basename(str(answer)) if answer else None
+    found = None
+    for i, raw in enumerate(lines):
+        prefix, text = entry_of(raw)
+        if prefix != "call":
+            continue
+        got = re.search(r"(?<!\S)run=(\S+)", text)
+        if want_run and got and os.path.realpath(got.group(1).rstrip("/")) == want_run:
+            found = i
+        elif want_answer and any(os.path.basename(word) == want_answer for word in text.split()[:8]):
+            found = i
+    return found
+
+
+# DECISIONS (reviewers.md step 1, the block table; A5): big decisions with question, options, votes and the
+# chosen option; small ones with only the question and the chosen option; never the author's reasoning.
+DECISION_FIELD = re.compile(r"^\s*([a-z_]+)\s*:\s*(.*?)\s*$")
+OPTION = re.compile(r"\((\d+)\)\s*(.*?)(?=\s*\(\d+\)|$)")
+
+
+# The author's own claims and reasoning on a `decision:` line, in either form (`| why: … | reversible: …` fields, or
+# `key=value` words of the one-line form): never sent, so the reviewer judges the decision, not the author's view of it.
+# The machine fields a `decision:` line carries, stripped from DECISIONS only in exactly these shapes; a token with any
+# other value (text glued to it) stays in the line, and a class other than big or small is shown and read as big.
+CLAIM_WORD = re.compile(r"(?<!\S)(?:class=(?:big|small)|(?:changes_ac|widens_scope|user_visible|locked_path)=[yn])(?!\S)",
+                        re.I)
+MACHINE_PART = re.compile(r"(?:(?:changes_ac|widens_scope|user_visible|locked_path)=[yn]\s*){4}", re.I)
+SHOWN_FIELDS = ("class", "options", "votes", "chosen")
+HIDDEN_FIELDS = ("why", "reversible")
+
+
+def decision_line(text):
+    """The DECISIONS rendering of one `decision:` entry (its text without time stamp and prefix):
+    `<Q<n> and question> | class: <big|small|none> [| options: …] [| votes: …] [| chosen: …]`; options and votes
+    only for a big decision (or one whose class is missing or unknown: when in doubt, it is big). Both forms are
+    read: `Q<n> <question> | class: … | changes_ac=y|n widens_scope=y|n user_visible=y|n locked_path=y|n |
+    options: (1) … | votes: … | chosen: (<n>) | why: … | reversible: …` and `Q<n> class=… changes_ac=y|n … —
+    <question> → <chosen>`. Only `why`, `reversible`, the four machine fields as `=y|n` and `class` as big|small
+    are left out; any other part or token (an unknown field, a repeated one, text glued to a field) is kept, after
+    the question, so nothing the agent wrote is hidden from the reviewers."""
+    text = " ".join(text.split())
+    parts = [p.strip() for p in text.split(" | ")]
+    head, fields, extra = parts[0], {}, []
+    for part in parts[1:]:
+        found = DECISION_FIELD.match(part)
+        key = found.group(1) if found else None
+        if MACHINE_PART.fullmatch(part):
+            continue
+        if key in SHOWN_FIELDS + HIDDEN_FIELDS and key not in fields:
+            fields[key] = found.group(2)
+        else:
+            extra.append(part)
+    raw_class = fields.get("class")
+    inline = re.search(r"(?<!\S)class=(\S+)", head)
+    if raw_class is None and inline:
+        raw_class = inline.group(1)
+    klass = (raw_class or "").strip().lower()
+    if klass not in ("big", "small"):
+        klass = "none"
+        if raw_class and "class" in fields:
+            extra.append(f"class given: {raw_class}")
+    big = klass != "small"
+    head = " ".join(CLAIM_WORD.sub("", head).split())
+    qid = re.match(r"(Q[1-9]\d*)\b", head)
+    if qid and head[qid.end():].startswith(" — "):             # `Q1 — <question> → <chosen>`
+        head = qid.group(1) + " " + head[qid.end() + 3:]
+    out = [head] + extra + ["class: " + klass]
+    if big:
+        out += [f"{key}: {fields[key]}" for key in ("options", "votes") if key in fields]
+    if "chosen" in fields:
+        chosen = fields["chosen"].strip()
+        number = re.fullmatch(r"\(?(\d+)\)?", chosen)
+        options = dict(OPTION.findall(fields.get("options", "")))
+        if number and number.group(1) in options:
+            chosen = f"({number.group(1)}) {options[number.group(1)]}"
+        out.append(f"chosen: {chosen}")
+    return " | ".join(out)
+
+
+def decisions_block(journal_lines, until=None):
+    """The DECISIONS block body (reviewers.md step 1; A5): one line per `decision:` line of the journal (before line
+    `until`, when given), in journal order, each rendered by decision_line: a big decision as its question, class,
+    options, votes and chosen option; a small one as its question and chosen option; never `why`, `reversible`
+    or the machine fields. A journal with no `decision:` line gives the one word `none`."""
+    lines = [decision_line(text) for prefix, text in journal_entries(journal_slice(journal_lines, until))
+             if prefix == "decision" and text.strip()]
+    return "\n".join(lines) if lines else "none"
 
 
 REBUILD_OPTS = {"agent", "read_budget", "rules", "selfcheck", "spill_dir", "max_bytes", "no_tools"}
@@ -816,13 +1018,20 @@ def read_budget_of(text):
     return int(found.group(1)) if found else None
 
 
+JOURNAL_COMMANDS = {"request-block": request_block, "spec-block": spec_block, "decisions-block": decisions_block}
+
+
 def journal_command(command, argv, function):
-    """`request-block --journal FILE` / `spec-block --journal FILE`: print the block body (exit 0), or exit 1."""
+    """`request-block|spec-block|decisions-block --journal FILE [--until N]`: print the block body (exit 0), or
+    exit 1."""
+    until = None
+    if len(argv) == 4 and argv[2] == "--until" and re.fullmatch(r"\d+", argv[3]):
+        until, argv = int(argv[3]), argv[:2]
     if len(argv) != 2 or argv[0] != "--journal":
-        print(f"error: usage: build_prompt.py {command} --journal FILE", file=sys.stderr)
+        print(f"error: usage: build_prompt.py {command} --journal FILE [--until <line index>]", file=sys.stderr)
         return 1
     try:
-        body = function(read(argv[1], "journal"))
+        body = function(read(argv[1], "journal"), until)
     except (Refused, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
@@ -834,8 +1043,8 @@ def main(argv):
     if any(arg in ("-h", "--help") for arg in argv):
         print(__doc__)
         return 0
-    if argv and argv[0] in ("request-block", "spec-block"):
-        return journal_command(argv[0], argv[1:], request_block if argv[0] == "request-block" else spec_block)
+    if argv and argv[0] in JOURNAL_COMMANDS:
+        return journal_command(argv[0], argv[1:], JOURNAL_COMMANDS[argv[0]])
     opts = {"--rules": None, "--out": None, "--station": None, "--agent": None, "--read-budget": None,
             "--spill-dir": None, "--max-bytes": None, "--selfcheck": None}
     no_tools = False

@@ -27,8 +27,9 @@ per AC (the trace is read to its closing quote: the quote after which only
 metadata comes before the next marker), `AC-NFR-<PERF|RELY|PRIV>: <number or
 policy "<name>"> | trace: "…"` (or `| derived: <source>`) per active area of
 those three, then `not covered: "<sentence>" — <why>` for each sentence of the
-request and of each REQUEST_REF file (fenced code and HTML comments aside)
-no AC traces, `nfr: <targets>` (or `nfr: none stated — production.md
+request and of each REQUEST_REF file (fenced code, HTML comments,
+issue-template labels, attestation checklists and, in REQUEST_REF, log lines
+aside) no AC traces, `nfr: <targets>` (or `nfr: none stated — production.md
 defaults`; required when PERF, RELY, UI or DATA is active) and
 `non-goals: …`. One `derived:` line per spec field (scope,
 priority, kind, base) reads `derived: <field> = <value> — from "<source sentence>"` or
@@ -49,9 +50,13 @@ selfcheck  plan.md section 4: every deterministic item, by name. It also
            PR): every file of merge-base(base, rev)..rev must be in
            files_to_change (item `files`); safe docs are judged on the base
            and on --head (else the checkout's HEAD). It also prints `priority_words`
-           (item `priority`: impact words that hold P2/P3 to P1) and
+           (item `priority`: impact words that hold P2/P3 to P1),
            `context_sentences` (the `not covered: "<s>" — context (…)`
-           sentences, which the report lists).
+           sentences, which the report lists), `conditional_context` (those
+           holding when/if: on XS/S the reviewer quotes each), `foreign_request`
+           and `for_human` (a request mostly in another language than English
+           or Vietnamese), `red_signals` and `cmd_sources` (where each test's
+           cmd comes from).
 check      one challenger answer (plan.md section 5), fail closed (exit 2 on
            a repo-root scope without tier L and its decision line). The answer
            file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
@@ -95,8 +100,10 @@ oracle-spec
            prints ORACLE.json for gate step 8 from the approved plan: one entry
            per red->green test (name, ac_ref, test_path, cmd, red_signal; the
            red_signal replaced only by one `red_signal_amended:` line written
-           after the approval whose old value is the plan's and whose new
-           value still contains the plan's red_condition), unchanged_guards
+           after the approval whose old value is the plan's, whose observed
+           line is quoted exactly from a failure line of the red log and holds
+           the new value, and whose new value is neither generic, a compiler
+           message, nor part of the test's name or cmd), unchanged_guards
            with `pinned_at` from the newest `guard_pinned:` line of each guard
            test, production_paths, and --timeout / --setup when given. Refuses
            when the plan's sha256 is not the one on the newest `plan_approved:`
@@ -141,6 +148,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 
@@ -156,6 +164,7 @@ try:  # one definition of each list: the locked files, the oracle's signals, the
     AREA_WORDS, AREA_SUBSTR, AREA_GLOBS, UI_DIRS = GR.AREA_WORDS, GR.AREA_SUBSTR, GR.AREA_GLOBS, GR.UI_DIRS
     LOCKFILES, ALWAYS_PROMOTED = {n.lower() for n in GR.LOCKFILES}, set(GR.PROMOTE_L)
     UI_STATES = tuple(GR.UI_STATES)
+    STANDARD_MANIFEST, MACHINE_SOURCE = GR.STANDARD_MANIFEST, GR.machine_source   # gate.md step 7 (C6)
 except (ImportError, AttributeError) as _err:  # fail closed: the lists are the definition
     sys.stderr.write(f"check_plan.py: cannot load the locked-file, oracle or gate definitions: {_err}\n")
     sys.exit(2)
@@ -186,7 +195,7 @@ OBLIGATION = re.compile(r"(?i)\b(add|fix|must|should|shall|when|if|ensure)\b")
 OUT_OF_SCOPE = re.compile(r'^out of scope per\s+"(.+)"', re.S)
 # plan.md section 4, `not-covered`: a sentence that only gives context. `when` and `if` are allowed in it; a request
 # word, a leading verb that asks for a change, a question or an exclamation is not.
-CONTEXT_WHY = re.compile(r"^context \((describes current behaviour|reproduction step|background)\)\s*$")
+CONTEXT_WHY = re.compile(r"^context \((describes current behaviour|reproduction step|background|conditional)\)\s*$")
 REQUEST_WORDS = re.compile(r"(?i)\b(must|should|shall|need|needs|needed|please|want|wants|wanted|make|add|fix|remove|"
                            r"change|support|allow|ensure|expect|expects|expected|supposed|has to|have to|are to|is to|"
                            r"required|require|requires|would|like|wish|hope|prefer|ideally|ought|goal|"
@@ -199,6 +208,182 @@ CHANGE_VERBS = {"add", "fix", "make", "remove", "change", "support", "allow", "e
                 "optimise", "increase", "decrease", "reduce", "bump", "upgrade", "downgrade", "delete", "drop",
                 "include", "exclude", "accept", "sort", "filter", "cache", "retry", "warn", "notify", "redirect",
                 "block", "write", "do", "don't", "never", "always", "try", "can", "could", "would", "will", "let's"}
+# plan.md section 4, `not-covered`: a sentence that starts with one of these English imperative verbs (base form) is a
+# request, never context. Stative and descriptive openers (be, is, was, has, seem, describe, appear, contain, know,
+# mean, see, note…) and failure words (crash, fail, hang, freeze) are not on the list. A first word followed by `:` is
+# a label, and a first word whose next word (or the one after a noun) is a copula, an auxiliary or a descriptive verb
+# form (`Export is broken`, `Save button does nothing`, `Upload fails`) is a noun subject; neither is an imperative.
+IMPERATIVE_VERBS = frozenset("""
+accept access activate adapt adjust align analyse analyze animate annotate append apply approve archive arrange ask
+assert assign attach audit authenticate authorize authorise backfill ban batch bind bookmark boost bring browse buffer
+build bundle calculate call cancel cap capture catch center centre check choose clamp clarify classify clean clear click
+clip clone close collapse collect combine commit compare compile complete compress compute configure confirm connect
+consider consolidate copy correct count cover create crop cut debounce decode decouple deduplicate dedupe defer define
+delay deliver deny deploy deprecate derive design detect determine disallow discard disconnect dismiss distinguish
+download drag draw dump duplicate edit eliminate embed emit empty encode encrypt enforce enlarge enqueue enter escape
+estimate evaluate execute exit expand expire explain export extend extract fetch fill finalize finalise find finish flag
+flatten flip flush focus fold force fork format forward free gate generate get give go grant group guard guarantee hash
+highlight hold honor honour ignore import indent index inform inject insert inspect install instrument integrate
+introduce invalidate invert invoke isolate join jump kill label launch lift link list load localize localise lock lower
+maintain map mark mask match maximize maximise measure merge minimize minimise mirror mock modify monitor mount mute name
+narrow navigate normalize normalise obfuscate observe omit open order output override pack paginate parallelize parse
+pass paste patch pause persist pick pin place play poll populate port post precompute prefetch prefill preload prepend
+preserve press preview print prioritize prioritise process profile prompt propagate protect provide prune publish pull
+purge push put query queue quote randomize rebuild recalculate receive recompute record recover redact redesign refresh
+register reindex release reload remember render reopen reorder repair repeat rephrase reply report request reset resize
+resolve respect restart restore resume retain reuse revert review revoke rewrite rotate round route run sanitize
+sanitise save scale scan schedule scroll search secure select send separate serialize serialise serve settle share shift
+shorten shrink shuffle shut sign simplify skip snap specify split squash stabilize stage standardize standardise start
+stash store stream strip structure style submit subscribe substitute suggest sum summarize summarise suppress swap switch
+sync synchronize synchronise tag take tap test throttle tighten toggle track transform translate trim trigger truncate
+tune turn type unblock uncheck undo unify uninstall unlock unmount unpin unsubscribe unwrap upload verify view wait watch
+wire wrap zip zoom email e-mail mail ping contact notify alert""".split()) | {v for v in CHANGE_VERBS if v.isalpha()}
+COPULA_AUX = frozenset("""is are was were be been being am has have had does do did isn't aren't wasn't weren't hasn't
+haven't hadn't doesn't don't didn't can't cannot couldn't won't wouldn't shouldn't may might seems seem seemed looks
+appears gets got becomes became stays fails failed works worked crashes crashed breaks broke hangs hung freezes froze
+returns returned shows showed throws threw takes took stops stopped""".split())
+DETERMINERS = frozenset("""the a an this that these those it them all every each any some no my your our their his her
+its me us him one both either""".split())
+# D3: words skipped before the first word is read (`Also export …`, `Kindly, save …`), descriptive verb forms that make
+# the word before them a noun subject (`Export runs nightly`, `Sign-in uses OAuth`), their plural forms after a plural
+# noun (`Open source projects use …`), and the words after which a past form is a participle (`results returned by`)
+LEAD_ADVERBS = frozenset("""also then just kindly additionally please pls plz simply now next finally lastly first
+firstly second secondly third thirdly and or but so plus instead otherwise maybe perhaps quickly really definitely
+absolutely optionally furthermore moreover afterwards again still thus therefore hence basically actually honestly
+seriously urgently asap ok okay oh hey hi hello sir team guys""".split())
+SUBJECT_VERBS = frozenset("""uses runs happens occurs exists depends relies belongs lives sits comes goes means contains
+consists behaves refers lacks ignores opens closes skips produces creates generates misses loses arrives disappears
+overflows flickers lags""".split())
+PLURAL_VERBS = frozenset("""use run happen occur exist depend rely belong live sit come go mean contain consist behave
+refer lack ignore open close skip produce create generate miss lose are were have do don't did didn't fail crash break
+hang freeze work show return throw take stop seem look appear get become stay""".split())
+PARTICIPLE_NEXT = frozenset(("by", "from", "via", "through"))
+CLAUSE_END = re.compile(r"[,;:(—–]|\s-\s")
+WORD_TOKEN = re.compile(r"[^\W\d_][\w'’-]*", re.U)
+# plan.md section 4, the request prose: what is not a sentence of the request (an issue template's labels, attestation
+# checklists, logs and stack traces) is left out before the sentences are split, with fenced code and HTML comments.
+TEMPLATE_LABELS = frozenset((
+    "steps to reproduce", "to reproduce", "reproduction steps", "repro steps", "steps to repro", "how to reproduce",
+    "steps", "expected behavior", "expected behaviour", "expected result", "expected results", "expected",
+    "actual behavior", "actual behaviour", "actual result", "actual results", "actual", "current behavior",
+    "current behaviour", "describe the bug", "bug description", "description", "summary", "environment",
+    "additional context", "additional information", "context", "screenshots", "screenshot", "logs", "log", "version",
+    "versions", "desktop (please complete the following information)",
+    "smartphone (please complete the following information)",
+    "is your feature request related to a problem? please describe.",
+    "is your feature request related to a problem? please describe", "describe the solution you'd like",
+    "describe alternatives you've considered", "proposed solution", "alternatives", "motivation", "notes",
+    "system info", "platform", "device", "os", "browser"))
+REPRO_LABELS = frozenset({"steps to reproduce", "to reproduce", "reproduction steps", "repro steps", "steps to repro",
+                          "how to reproduce"})
+HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t#]*$")
+ATTESTATION = re.compile(r"^\s*[-*+]\s*\[[ xX]\]\s*(?:I\b|I['’](?:ve|m|d)\b)")
+LOG_LINE = re.compile(
+    r"^\s*(?:Traceback \(most recent call last\):|File \"[^\"]*\", line \d+|at [\w$.<>/\[\]-]+\s*\(.*:\d+(?::\d+)?\)\s*$"
+    r"|at [^\s()]+:\d+:\d+\s*$|\.\.\. \d+ more\s*$|#\d+\s+0x[0-9a-fA-F]+|goroutine \d+ \[|thread '[^']*' panicked at"
+    r"|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?\s|[VDIWEF]/[\w.$-]+\s*\(\s*\d+\s*\):"
+    r"|(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE|CRITICAL)\b[:\]\s]|\[(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\]"
+    r"|(?:[A-Za-z_][\w$]*\.)*[A-Z][\w$]*(?:Error|Exception)(?::\s|\s*$)|\$ |>>> |E\s{2,}\S)")
+# plan.md section 4: a request mostly in another language than English or Vietnamese (less than half of its words
+# are ASCII or Vietnamese; each CJK, kana, Hangul, Thai, Lao, Khmer or Myanmar character counts as a word).
+VI_LETTERS = set("àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+                 "ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ")
+SCRIPT_WORD = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+                         r"\uf900-\ufaff]|[^\W_]+", re.U)
+# M13 (plan.md section 4): a Latin-script sentence in Spanish, French, German, Portuguese, Italian, Indonesian or Dutch
+# holds their function words (none of them an English word, a locale code or a file extension); English stopwords
+# are counted against them
+FOREIGN_FUNCTION = frozenset("""el la los las del una unos unas por para como con que este esta estos estas también pero porque cuando donde muy sobre
+entre hasta desde lo se sus le les des du une est sont pour avec dans sur pas ne vous nous il elle ils qui ce cette
+ces mais ou très merci der das den dem ein eine einen einem und ist sind nicht für auf bitte sie ich wir auch als
+oder aber zu von im vom zum zur wenn dass noch uma da das na nos não são mais você obrigado obrigada lo gli della
+dello delle degli nel nella nei che è sono uno alla alle anche questo questa perché grazie prego yang dan di ke dari
+untuk dengan itu tidak akan bisa harus juga atau pada dalam saya kami kita mohon tolong sudah belum agar supaya jika
+kalau het een niet voor zijn ook deze dit wordt worden maar bij naar alstublieft graag uit""".split())
+FOREIGN_PHRASE = re.compile(r"(?i)\b(?:por favor|per favore|s'il vous pla[iî]t|bitte sch[öo]n|por gentileza)\b")
+ENGLISH_STOP = frozenset("""the a an and or of to in on at for with from by is are was were be been it this that these
+those as not no but if when then so we you i they he she my our your their its should must can will would please do
+does did have has had there which what who all any some into out up about after before than also just only""".split())
+VI_ONLY = set(ch for ch in VI_LETTERS if ord(ch) > 0xff)   # Vietnamese letters outside Latin-1 (ả, ạ, ă, đ, ơ, ư, …)
+FOR_HUMAN = re.compile(r"^for the human\b")
+# plan.md section 6: a P2 whose description names user-visible behaviour is P1 (check_review.py imports these too)
+USER_VISIBLE_WORDS = (
+    r"user[- ]visible", r"user[- ]facing", r"visible to (?:the )?users?", r"(?:the )?users? (?:sees?|will see|would see)",
+    r"UI", r"UX", r"screens?", r"pages?", r"buttons?", r"labels?", r"dialogs?", r"modals?", r"toasts?", r"banners?",
+    r"notifications?", r"error messages?", r"messages? shown", r"tooltips?", r"menus?", r"layout", r"wording",
+    r"copy text", r"icons?", r"colou?rs?", r"fonts?", r"dark mode", r"theme", r"accessibility", r"a11y",
+    r"screen ?readers?", r"keyboard", r"focus (?:order|ring)", r"locale", r"translations?", r"i18n", r"l10n",
+    r"displayed", r"rendered", r"shown to", r"emails? (?:sent|to the user)", r"status codes?", r"HTTP status",
+    r"response (?:body|shape|format)", r"exit codes?", r"CLI output", r"printed to the user", r"user[- ]input",
+    r"form fields?", r"input fields?", r"displays", r"shows? (?:[\w'-]+ ){0,5}to (?:the |a |our |end )?users?",
+    r"prints", r"output text", r"(?:returns?|responds? with|answers?) (?:an? |the )?(?:HTTP |status )?[1-5]\d\d",
+    r"users? (?:gets?|got|hits?|receives?|experiences?|sees?|saw|face|faces)", r"crash(?:es|ed|ing)?", r"hangs",
+    r"freezes", r"froze", r"displayed wrong(?:ly)?", r"status (?:code )?[1-5]\d\d")
+USER_VISIBLE = re.compile(r"(?i)(?<![\w/.-])(?:" + "|".join(USER_VISIBLE_WORDS) + r")(?![\w/-]|\.\w)")
+# D10, gate.md (C6): where a test `cmd` comes from: a machine-readable source of the repo, or the toolchain's default
+CMD_SOURCE_FILES = re.compile(r"(?:^|/)(?:package\.json|deno\.jsonc?|[Mm]akefile|GNUmakefile|[Jj]ustfile|\.justfile|"
+                              r"Taskfile(?:\.dist)?\.ya?ml|[^/]+\.mk|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|pom\.xml|build\.sbt|"
+                              r"pyproject\.toml|tox\.ini|noxfile\.py|setup\.cfg|pytest\.ini|Cargo\.toml|go\.mod|"
+                              r"Package\.swift|Gemfile|Rakefile|composer\.json|mix\.exs|pubspec\.yaml|CMakeLists\.txt|"
+                              r"meson\.build|[^/]+\.(?:csproj|fsproj|sln)|BUILD(?:\.bazel)?|MODULE\.bazel|WORKSPACE)$"
+                              r"|(?:^|/)\.github/workflows/[^/]+\.ya?ml$|^\.gitlab-ci\.yml$|(?:^|/)\.circleci/config\.ya?ml$|"
+                              r"^azure-pipelines\.yml$|^bitbucket-pipelines\.yml$|^\.aas/config$|^\.autofactory/config\.toml$")
+CMD_DEFAULT = re.compile(r"^(?:\S+/)?(?:cargo|go|swift|pytest|py\.test|maestro|xcodebuild|flutter|dart|dotnet|mix|deno|"
+                         r"mvnw?|sbt|ctest|bazel|bazelisk|rspec|phpunit)\b|^(?:\S+/)?(?:node|bun)\s+--?test\b|"
+                         r"^(?:\S+/)?python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:unittest|pytest)\b")
+SCRIPT_CMD = re.compile(r"^(?:(?:ba|z)?sh|python[\d.]*|node|ruby|perl)?\s*(?:-\S+\s+)*(?:\./)?"
+                        r"([\w.\-/]+\.(?:sh|py|js|mjs|cjs|ts|rb|pl))(?:\s|$)")
+CMD_INFER = ((re.compile(r"^(?:npm|npx|yarn|pnpm|bun)\b"), ("package.json",)),
+             (re.compile(r"^(?:g?make)\b"), ("Makefile", "makefile", "GNUmakefile")),
+             (re.compile(r"^just\b"), ("justfile", "Justfile", ".justfile")),
+             (re.compile(r"^task\b"), ("Taskfile.yml", "Taskfile.yaml")),
+             (re.compile(r"^(?:\./)?gradlew?\b"), ("build.gradle", "build.gradle.kts", "settings.gradle",
+                                                   "settings.gradle.kts")),
+             (re.compile(r"^tox\b"), ("tox.ini",)), (re.compile(r"^nox\b"), ("noxfile.py",)),
+             (re.compile(r"^(?:bundle|rake)\b"), ("Gemfile", "Rakefile")),
+             (re.compile(r"^(?:composer|vendor/bin/)"), ("composer.json",)))
+# E2E-14, plan.md section 2: a red_signal the oracle would class compile_red — its COMPILE_RED list, and the messages
+# whose output line carries one of those (`cannot import name` comes with ImportError, `No module named` with
+# ModuleNotFoundError, `invalid syntax` with SyntaxError, `Cannot find name` with error TS…, a Rust `cannot find
+# value` with error[E…], Kotlin's `Unresolved reference`, Swift's `cannot find '…' in scope`)
+SIGNAL_COMPILE_RED = [re.compile(p) for p in COMPILE_RED] + [re.compile(p, re.I) for p in (
+    r"cannot import name", r"no module named", r"attempted relative import", r"invalid syntax", r"unexpected indent",
+    r"unindent does not match", r"unexpected EOF while parsing", r"was never closed", r"unterminated string literal",
+    r"cannot find name", r"has no exported member", r"does not provide an export named", r"module not found",
+    r"failed to resolve", r"cannot find (?:value|function|type|struct|macro|crate|trait|module)\b",
+    r"unresolved (?:import|reference)", r"cannot find '[^']*' in scope", r"no such module", r"package \S+ does not exist",
+    r"imported and not used", r"could not resolve", r"is not a known (?:element|property)")]
+
+
+def compile_signal(signal):
+    """The red_signal is a compiler or import message (SIGNAL_COMPILE_RED): a test red for it is compile_red."""
+    return any(p.search(signal) for p in SIGNAL_COMPILE_RED)
+
+
+# M12, plan.md section 2: lines a test runner prints whatever the failure (or on a pass too); an amended red_signal is
+# never quoted from one. ANSI colour codes are left out before any comparison of a red log.
+RUNNER_BOILERPLATE = re.compile(
+    r"^\s*(?:\S.*\s\.\.\.\s*(?:FAIL|FAILED|ERROR|ok|OK|PASS|PASSED|skipped\b.*|expected failure)\s*$"   # unittest -v echo
+    r"|Ran \d+ tests? in\b|(?:FAILED|OK)\s*(?:\(.*\))?\s*$|(?:FAIL|ERROR):\s+\S+(?:\s+\(.*)?$"
+    r"|[=\-_*#~.+<>|\s]{3,}$|[=_-]{3,}\s.*\s[=_-]{3,}$|\S+::\S+.*\b(?:PASSED|FAILED|ERROR|XFAIL|XPASS)\b"            # pytest
+    r"|(?:FAILED|ERROR)\s+\S+::|short test summary info|\d+ (?:passed|failed|errors?)\b.*\bin [\d.]+s"
+    r"|---\s+(?:FAIL|PASS):\s+\S+|(?:FAIL|ok)\s+\S+\s+[\d.]+s\s*$|(?:FAIL|PASS|ok)\s*$|exit status \d+\s*$"     # go
+    r"|[✕✓×√✗✘]\s|Tests?:\s+\d+|Test Suites?:\s+\d+|Snapshots:\s+\d+|Time:\s+[\d.]+|Ran all test suites"  # jest
+    r"|\d+ (?:passing|failing|pending)\b|test result: |running \d+ tests?|failures:\s*$|error: test failed"
+    r"|Tests run: \d+|BUILD (?:FAILED|SUCCESSFUL)|Executed \d+ tests?|Test Suite '.*' (?:failed|passed)"
+    r"|\[\s*(?:FAILED|PASSED|OK|RUN)\s*\]|make(?:\[\d+\])?: \*\*\*|npm (?:ERR!|error)|Process completed with exit code)",
+    re.I)
+FAILURE_MARKER = re.compile(
+    r"(?i)assert|error|exception|expected|actual|\bgot\b|\bwant\b|\bbut was\b|!=|==|\bto (?:be|equal|match|"
+    r"contain|have|throw)|mismatch|differ|not raised|not equal|panic|unexpected|should|toBe|toEqual|failed:|failure:")
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def plain(text):
+    """The text without ANSI escape sequences (colours, cursor moves)."""
+    return ANSI.sub("", text)
+
+
 # plan.md section 3: words of a security hole, data loss, a money error or an outage; P2 or P3 fails on them
 PRIORITY_WORDS = {
     "security": r"security|vulnerab\w*|exploit\w*|CVE-\d{4}-\d+|injection|XSS|CSRF|SSRF|privilege escalation|"
@@ -218,8 +403,8 @@ STATED_PRIORITY = re.compile(r"(?i)\bP[0-3]\b|priorit|severity|ưu tiên")
 POLICY_DOWN = ("not in providers", "file access not confined",   # reviewers.md: a seat empty by policy
                "web search not accepted")
 ROOT_SCOPE = re.compile(r"^[./*]*$")
-RED_SEEN = re.compile(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", re.S)
-ADOPTED = re.compile(r"^adopted\s+([0-9a-fA-F]{7,40})$")   # P1: an adopted PR's commits stand as station 3's
+RED_SEEN = re.compile(r"^(.+?)\s+([0-9a-fA-F]{7,64})\s+exit\s+(-?\d+)\s*$", re.S)
+ADOPTED = re.compile(r"^adopted\s+([0-9a-fA-F]{7,64})$")   # P1: an adopted PR's commits stand as station 3's
 CHECK_IDS = ["PLAN-SPEC", "PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK", "PLAN-FEASIBILITY",
              "PLAN-COMPLETENESS", "PLAN-PROD"]
 SPEC_FIELDS = ("priority", "kind", "scope", "base")
@@ -328,6 +513,16 @@ def paths_from_journal(journal, repo=None, ev=None):
         root = os.path.dirname(os.path.dirname(tasks))
     evidence = ev or (jpath[:-3] if jpath.endswith(".md") else jpath) + ".evidence"
     return (repo or root), evidence
+
+
+def spec_mark(entries):
+    """E2E-3: the newest `spec:` or `narrowed:` line of the journal — {"line": <its line number, from 1>, "prefix":
+    …, "sha256": <hash of its text>} — or None. A selfcheck and a merged round record it; plan_approved: counts only
+    a selfcheck or round whose mark is the journal's (approval())."""
+    found = [e for e in entries if e[1] in ("spec", "narrowed")]
+    if not found:
+        return None
+    return {"line": found[-1][0] + 1, "prefix": found[-1][1], "sha256": sha256(found[-1][2].strip().encode("utf-8"))}
 
 
 def newest(entries, prefix):
@@ -672,6 +867,33 @@ def risk_entries(plan):
             if not (nonempty(threat) and len(re.findall(r"\w+", threat)) >= 3 and len(threat.strip().splitlines()) <= 5):
                 errors.append("risk_areas SEC: an active SEC area needs `\"threat\"`: which asset, which entry point, "
                               "which abuse, what stops it (at least three words, at most 5 lines)")
+        if area == "UI":   # every touched screen and its states: the gate needs each one's proof and measures (ui.md)
+            screens = entry.get("screens")
+            if not isinstance(screens, list) or not screens:
+                errors.append("risk_areas UI: an active UI area lists every touched screen and its states as "
+                              "`\"screens\": [{\"screen\": \"<name>\", \"states\": [\"with-data\", …]}]` (a "
+                              "non-empty list; name of A-Za-z0-9._-, states of " + ", ".join(UI_STATES) + ")")
+            else:
+                seen_screens = set()
+                for item in screens:
+                    name = item.get("screen") if isinstance(item, dict) else None
+                    states = item.get("states") if isinstance(item, dict) else None
+                    if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]+", name)) or not (
+                            isinstance(states, list) and states and all(x in UI_STATES for x in states)):
+                        errors.append(f"risk_areas UI: screens entry {item!r:.60} is not {{\"screen\": \"<name of "
+                                      "A-Za-z0-9._->\", \"states\": [<" + "|".join(UI_STATES) + ">, …]}} with at "
+                                      "least one state")
+                    elif name.lower() in seen_screens:
+                        errors.append(f"risk_areas UI: screen {name!r} is listed twice in `screens`")
+                    else:
+                        seen_screens.add(name.lower())
+        if area == "API" and "published" in entry:   # gate_receipt: a removed field on an exported type (C4)
+            published = entry.get("published")
+            found = re.match(r"^(yes|no)\s*(?:—|--|-)\s*(\S.*)$", published.strip(), re.S) \
+                if isinstance(published, str) else None
+            if not found or len(re.findall(r"\w+", found.group(2))) < 3:
+                errors.append("risk_areas API: `published` reads `yes — <why>` or `no — <why>` (is the changed "
+                              "type on a contract outside this repo; a reason of at least three words)")
         if area == "UI" and "states" in entry:   # required-state images the gate adds (gate_receipt required_states)
             states = entry.get("states")
             if not isinstance(states, list) or not all(
@@ -795,15 +1017,454 @@ def challenger_citations(ev):
     return [norm(t).lower() for t in texts]
 
 
+def priority_confirmed(ev, priority):
+    """A challenger confirmed the priority (plan.md section 4, a request in another language): a well-formed,
+    run-bound check output of a seat that is not a stand-in, whose PLAN-SPEC passed with evidence naming
+    `priority <P>` (or `<P> priority`)."""
+    for path in sorted(glob.glob(os.path.join(ev, "plan-check-w*-r*-*.json"))):
+        try:
+            out = load_json(path, "a check output")
+            answer = read_bytes(str(out.get("answer_file")), "the answer")
+        except BadInput:
+            continue
+        if out.get("tool") != "check_plan.py check" or out.get("verdict") in ("MALFORMED", "TRANSPORT") \
+                or sha256(answer) != out.get("answer_sha256") or out.get("stand_in") or not run_bound(out):
+            continue
+        item = out.get("plan_spec") or {}
+        text = norm(item.get("evidence", ""))
+        if item.get("pass") is True and re.search(r"(?i)\bpriority\W{0,3}" + priority + r"\b|\b" + priority
+                                                  + r"\W{0,3}priority\b", text):
+            return True
+    return False
+
+
+def manifest_problem(runner, repo, files):
+    """None when `runner` is no stack default of gate_receipt.py's STANDARD_MANIFEST or its manifest is on the base
+    or planned; else what is missing (gate.md step 7, `--source standard`)."""
+    words = runner.split()
+    for prefix, manifests in STANDARD_MANIFEST:
+        head = [os.path.basename(w) if i == 0 else w for i, w in enumerate(words[:len(prefix)])]
+        if tuple(head) != tuple(os.path.basename(p) if i == 0 else p for i, p in enumerate(prefix)):
+            continue
+        if prefix == ("python", "-m") or prefix[0] == "python":
+            continue
+        tree = None
+        for pattern in manifests:
+            if any(fnmatch.fnmatch(posixpath.basename(f), pattern) for f in files if isinstance(f, str)):
+                return None
+            if "*" not in pattern and repo.exists(pattern):
+                return None
+            if "*" in pattern:
+                if tree is None:
+                    tree = (repo.git("ls-tree", "-r", "--name-only", repo.sha) or b"").decode("utf-8", "replace").split("\n")
+                if any(fnmatch.fnmatch(posixpath.basename(f), pattern) for f in tree):
+                    return None
+        return f"the stack default {' '.join(prefix)} needs {' or '.join(manifests)} on the base"
+    py = re.match(r"^(?:\S+/)?python[\d.]*\s+(?:-\S+\s+)*-m\s+(unittest|pytest)\b", runner)
+    if py and py.group(1) == "pytest" and not any(n in files or repo.exists(n) for n in (
+            "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "setup.py", "conftest.py")):
+        return "the stack default python -m pytest needs pyproject.toml, setup.cfg, tox.ini, pytest.ini, setup.py or " \
+               "conftest.py on the base"
+    return None
+
+
+def shell_operator(cmd):
+    """The shell operator of a command outside quotes (`;`, `&&`, `||`, `|`, `&`) or a command substitution, else
+    None: a test's cmd is one command that its source holds, nothing chained to it."""
+    if "`" in cmd or "$(" in cmd:
+        return "a command substitution"
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        for token in lex:
+            if token in (";", "&&", "||", "|", "&", "|&", ";;", ";&", "&>>") or token.startswith(("&&", "||", ";")):
+                return repr(token)
+    except ValueError:
+        return "an unbalanced quote"
+    return None
+
+
+def _tokens(runner):
+    try:
+        return shlex.split(runner)
+    except ValueError:
+        return runner.split()
+
+
+def _strip_flags(tokens, valued):
+    """(the tokens without flags, the directory a `--prefix`, `--cwd`, `--dir` or `-C` flag names, a `-f`/`--file`
+    flag's file)."""
+    out, where, given, skip = [], None, None, None
+    for tok in tokens:
+        if skip:
+            if skip in ("-f", "--file", "--makefile"):
+                given = tok
+            else:
+                where = tok
+            skip = None
+            continue
+        if tok in valued:
+            skip = tok
+            continue
+        flag = re.match(r"^(--prefix|--cwd|--dir|--directory|-C|--file|--makefile)=(.+)$", tok)
+        if flag:
+            if flag.group(1) in ("--file", "--makefile"):
+                given = flag.group(2)
+            else:
+                where = flag.group(2)
+            continue
+        if tok.startswith("-") or re.match(r"^[A-Za-z_]\w*=", tok):
+            continue
+        out.append(tok)
+    return out, where, given
+
+
+def base_text(repo, path):
+    return repo.show(path).decode("utf-8", "replace") if repo.exists(path) else None
+
+
+def package_problem(runner, repo, path):
+    """None when the package.json at `path` (on the base) holds what an npm, yarn, pnpm, bun or npx command runs:
+    its `scripts` entry (`npm test` → `test`, `npm run <x>` → `<x>`), or for `npx <bin>` a dependency or script that
+    names it; else why not."""
+    tokens = _tokens(runner)
+    tool = os.path.basename(tokens[0]) if tokens else ""
+    rest, where, _ = _strip_flags(tokens[1:], {"--prefix", "--cwd", "--dir", "-C", "--filter", "-w", "--workspace",
+                                                "-F", "--registry"})
+    if where:
+        path = posixpath.normpath(posixpath.join(where, "package.json"))
+    text = base_text(repo, path)
+    if text is None:
+        return f"{path} is not on the base"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return f"{path} on the base is not JSON"
+    scripts = data.get("scripts") if isinstance(data, dict) and isinstance(data.get("scripts"), dict) else {}
+    deps = set()
+    for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        if isinstance(data, dict) and isinstance(data.get(key), dict):
+            deps |= set(data[key])
+    binary = None
+    if tool == "npx":
+        binary = rest[0] if rest else None
+    elif rest and rest[0] in ("exec", "x", "dlx") or tool == "bunx":
+        binary = (rest[1] if len(rest) > 1 else None) if tool != "bunx" else (rest[0] if rest else None)
+    if binary is not None:
+        if binary == "--" or not binary:
+            return f"`{runner[:60]}` names no binary"
+        name = re.sub(r"@[^/@]*$", "", binary)
+        if name in deps or any(d.split("/")[-1] == name or d.split("/")[-1].startswith(name + "-") or
+                               d == "@" + name + "/" + d.split("/")[-1] for d in deps) or \
+                any(re.search(r"(?<![\w@/-])" + re.escape(name) + r"(?![\w-])", str(v)) for v in scripts.values()):
+            return None
+        return f"{path} on the base has no dependency or script for `{name}`"
+    if not rest:
+        return f"`{runner[:60]}` names no script of {path}"
+    if rest[0] in ("run", "run-script", "rum", "urn"):
+        script = rest[1] if len(rest) > 1 else None
+    elif rest[0] in ("test", "t", "tst"):
+        script = "test"
+    elif tool in ("yarn", "pnpm", "bun") and rest[0] not in ("install", "add", "remove", "upgrade", "i", "ci"):
+        script = rest[0]
+    else:
+        return f"`{tool} {rest[0]}` runs no script of {path}"
+    if not script or script not in scripts:
+        return f"{path} on the base has no `scripts.{script}`"
+    return None
+
+
+def make_problem(runner, repo, path, kind):
+    """None when the Makefile, justfile or Taskfile at `path` (on the base) defines the target the command names
+    (make with none: any target); else why not."""
+    tokens = _tokens(runner)
+    rest, where, given = _strip_flags(tokens[1:], {"-C", "--directory", "-f", "--file", "--makefile", "--dir", "-t",
+                                                    "--taskfile"})
+    if given:
+        path = given
+    if where:
+        path = posixpath.normpath(posixpath.join(where, posixpath.basename(path)))
+    text = base_text(repo, path)
+    if text is None:
+        return f"{path} is not on the base"
+    target = rest[0] if rest else None
+    if kind == "make":
+        names = set()
+        for found in re.finditer(r"(?m)^([^\s:#=\t][^:=#\n]*?)\s*::?(?!=)", text):
+            names |= set(found.group(1).split())
+        if target is None:
+            return None if names - {".PHONY", ".DEFAULT_GOAL", ".SUFFIXES"} else f"{path} on the base has no target"
+        if target in names or any("%" in n and fnmatch.fnmatchcase(target, n.replace("%", "*")) for n in names):
+            return None
+        return f"{path} on the base has no target `{target}`"
+    if target is None:
+        return None if (kind == "just" and re.search(r"(?m)^@?[A-Za-z_][\w-]*[^:\n]*:(?!=)", text)) or \
+            (kind == "task" and re.search(r"(?m)^\s+[\"']?default[\"']?:", text)) else f"{path} names no default"
+    pattern = (r"(?m)^@?" + re.escape(target) + r"(?:\s[^:\n]*)?:(?!=)" if kind == "just"
+               else r"(?m)^\s+[\"']?" + re.escape(target) + r"[\"']?:")
+    return None if re.search(pattern, text) else f"{path} on the base has no {'recipe' if kind == 'just' else 'task'} `{target}`"
+
+
+def command_head(cmd, test):
+    """The words of a command before the first flag (`-m <module>` kept) or the first word naming the test (its name
+    or test_path), at most four, `python3` read as `python`: what a CI workflow or config line must hold."""
+    stems = {str(test.get("name") or "")}
+    path = str(test.get("test_path") or "")
+    if path:
+        stems |= {path, posixpath.splitext(path)[0].replace("/", "."), posixpath.basename(posixpath.splitext(path)[0])}
+    head, argv = [], GR.command_argv(cmd)
+    for i, tok in enumerate(argv):
+        if any(st and st in tok for st in stems) or len(head) == 4 or (tok.startswith("-") and not (
+                tok == "-m" and i + 1 < len(argv))):
+            break
+        head.append(re.sub(r"^(python|pip)[\d.]*$", r"\1", posixpath.basename(tok) if not head else tok))
+    return head
+
+
+def text_source_problem(cmd, test, repo, path):
+    """None when the CI workflow or config file at `path` (on the base) holds the command (command_head), else why
+    not."""
+    text = base_text(repo, path)
+    if text is None:
+        return f"{path} is not on the base"
+    head = command_head(cmd, test)
+    if not head:
+        return f"{cmd[:60]!r} names nothing before the test"
+    flat = re.sub(r"\bpython[\d.]*\b", "python", " ".join(text.split()))
+    if " ".join(head) in flat:
+        return None
+    return f"{path} on the base does not hold `{' '.join(head)}` (a `run:` line of the command)"
+
+
+def script_problem(path, source, repo, files):
+    """None when the declared source runs the repo script `path`: the script is clean, on the base or planned, and
+    the source (on the base, not changed by the plan) holds its path; else why not (part e ruling)."""
+    if not clean_path(path) or path.startswith(".aas/"):
+        return f"{path} is not a clean path of the repo"
+    if path not in files and not repo.exists(path):
+        return f"the script {path} is neither on the base nor in files_to_change"
+    if source in files:
+        return None
+    text = base_text(repo, source)
+    if text is None:
+        return f"{source} is not on the base"
+    if re.search(r"(?<![\w./-])(?:\./)?" + re.escape(path) + r"(?![\w/-])", text):
+        return None
+    return f"{source} on the base does not run {path} (no line of it holds that path)"
+
+
+def content_problem(source, cmd, runner, test, repo, files):
+    """D10: None when the named source holds the command; a source the plan changes (files_to_change) cannot be read
+    and passes only when declared; a source whose content this script does not read (pyproject.toml, gradle, …)
+    passes on its presence."""
+    if source in files:
+        return None
+    base = posixpath.basename(source)
+    if base == "package.json":
+        return package_problem(runner, repo, source)
+    if base in ("Makefile", "makefile", "GNUmakefile") or base.endswith(".mk"):
+        return make_problem(runner, repo, source, "make")
+    if base in ("justfile", "Justfile", ".justfile"):
+        return make_problem(runner, repo, source, "just")
+    if re.fullmatch(r"Taskfile(?:\.dist)?\.ya?ml", base):
+        return make_problem(runner, repo, source, "task")
+    if re.search(r"(?:^|/)\.github/workflows/|\.gitlab-ci\.yml$|\.circleci/|azure-pipelines\.yml$|"
+                 r"bitbucket-pipelines\.yml$|^\.aas/config$|^\.autofactory/config\.toml$", source):
+        return text_source_problem(cmd, test, repo, source)
+    return None
+
+
+def cmd_source(test, repo, files):
+    """(source, problem): where a test's `cmd` comes from (gate.md step 7, gate commands from machine-readable
+    sources; one definition with gate_receipt.py). The cmd is one command: a shell operator (`;`, `&&`, `||`, `|`,
+    `&`) or a command substitution outside quotes is refused. A declared `cmd_source` is a clean path, on the base
+    or in files_to_change, that gate_receipt.py's machine_source() accepts (package.json, a Makefile, justfile,
+    Taskfile, gradle build, pyproject.toml, tox.ini, noxfile.py, Cargo.toml, a CI workflow, .aas/config) or a stack
+    manifest of its STANDARD_MANIFEST (pom.xml, Gemfile, pubspec.yaml, …), and on the base it holds the command
+    (content_problem: the package.json script or dependency, the Makefile target, the justfile recipe, the Taskfile
+    task, the CI workflow's or config's line); or `default`: a stack's own runner whose manifest is on the base
+    (STANDARD_MANIFEST; `python -m unittest`, the standard library's, needs none), a toolchain runner with no entry
+    there (maestro, node --test, deno, sbt, ctest, bazel). A repo script (`sh tests/run_one.sh`, `./run.sh`) is
+    never `default` nor inferred: the declared source is the file that runs it and holds its path (script_problem).
+    With none declared it is inferred the same way, from the base only; a command it cannot place is refused."""
+    cmd = str(test.get("cmd") or "").strip()
+    operator = shell_operator(cmd)
+    if operator:
+        return None, (f"{cmd[:60]!r} holds {operator}: a test's cmd is one command its source holds, nothing chained "
+                      "to it (use the tool's own flag, such as `npm --prefix <dir> test` or `make -C <dir> <target>`)")
+    runner = re.sub(r"^(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*", "", cmd)
+    script = SCRIPT_CMD.match(runner)
+    # part e ruling: a repo script is never `default`; the machine-readable file that runs it is its source
+    path = script.group(1) if script else None
+    named = (f"name the machine-readable file that runs {path} as `cmd_source`: the Makefile target, the "
+             f"package.json script or the CI workflow `run:` line that holds `{path}` (gate.md step 7)") if path else ""
+    standard = bool(CMD_DEFAULT.match(runner)) and not path and not manifest_problem(runner, repo, files)
+    declared = test.get("cmd_source")
+    if declared is not None:
+        if not nonempty(declared):
+            return None, "`cmd_source` is empty: name the file the command comes from, or `default`"
+        declared = declared.strip()
+        if declared == "default":
+            if standard:
+                return "default", None
+            if path:
+                return None, f"`cmd_source: default` but {cmd[:60]!r} runs the repo script {path}, which is no default: {named}"
+            why = manifest_problem(runner, repo, files) or (
+                "cargo, go, swift, pytest, python -m unittest, maestro, xcodebuild, flutter, dotnet, mvn, …")
+            return None, (f"`cmd_source: default` but {cmd[:60]!r} is not a toolchain's own runner with its manifest on "
+                          f"the base ({why})")
+        manifests = {m for _, names in STANDARD_MANIFEST for m in names}
+        if not clean_path(declared) or not (MACHINE_SOURCE(declared) or CMD_SOURCE_FILES.search(declared) and any(
+                fnmatch.fnmatch(posixpath.basename(declared), m) for m in manifests | {
+                    "Rakefile", "deno.json", "deno.jsonc", "build.sbt", "CMakeLists.txt", "meson.build", "BUILD",
+                    "BUILD.bazel", "MODULE.bazel", "WORKSPACE", "setup.cfg", "pytest.ini", "go.mod", "Package.swift",
+                    "settings.gradle", "settings.gradle.kts"})):
+            return None, (f"`cmd_source` {declared!r} is not a machine-readable source (package.json, Makefile, "
+                          "justfile, Taskfile, gradle, pyproject.toml, tox.ini, noxfile.py, Cargo.toml, a CI workflow, "
+                          ".aas/config, or a stack manifest such as pom.xml, Gemfile, pubspec.yaml); prose such as "
+                          "README or CLAUDE.md is not one (gate.md step 7)")
+        if declared not in files and not repo.exists(declared):
+            return None, f"`cmd_source` {declared} is neither on the base nor in files_to_change"
+        problem = script_problem(path, declared, repo, files) if path else content_problem(
+            declared, cmd, runner, test, repo, files)
+        if problem:
+            return None, f"`cmd_source` {declared}: {problem}"
+        return declared, None
+    if standard:
+        return "default", None
+    if CMD_DEFAULT.match(runner):
+        return None, f"{cmd[:60]!r}: {manifest_problem(runner, repo, files)}"
+    if path:
+        return None, f"{cmd[:60]!r} runs the repo script {path}, which is no default and cannot be inferred: {named}"
+    for pattern, names in CMD_INFER:
+        if pattern.match(runner):
+            found = [n for n in names if repo.exists(n) and n not in files]
+            if found:
+                problem = content_problem(found[0], cmd, runner, test, repo, files)
+                if problem:
+                    return None, f"{cmd[:60]!r}: {problem}"
+                return found[0], None
+            return None, (f"{cmd[:60]!r} needs {' or '.join(names)} on the base, unchanged by the plan: name its "
+                          "source as `cmd_source`")
+    return None, (f"cannot tell where {cmd[:60]!r} comes from: name it as `cmd_source` (a machine-readable source of "
+                  "the repo, or `default` for a toolchain's own runner)")
+
+
 def is_proof_spec(test):
     """A visual entry whose test_path names its proof capture (`proof:<name>`) instead of a file."""
     return test.get("visual") is True and isinstance(test.get("test_path"), str) and bool(PROOF_SPEC.match(test["test_path"]))
 
 
-def prose(text):
-    """The sentences' text of a REQUEST_REF file: fenced code blocks and HTML comments left out."""
+def code_free(text):
+    """The text with fenced code blocks and HTML comments left out (the priority words read this)."""
     text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
     return re.sub(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", " ", text)
+
+
+def label_of(line):
+    """The issue-template label a line consists of (`## Steps to reproduce`, `**Expected behavior:**`,
+    `Expected behavior:`), lower case, or None."""
+    text = HEADING.match(line).group(1) if HEADING.match(line) else line
+    text = re.sub(r"^[\s>*_]+|[\s*_]+$", "", text).strip()
+    text = re.sub(r"[\s*_]*:[\s*_]*$", "", text).strip().lower()
+    return text if text in TEMPLATE_LABELS else None
+
+
+def asks(text):
+    """The text reads as a request by its words alone: a request word, an obligation word, a leading verb that asks
+    for a change or an imperative, a question or an exclamation."""
+    return bool(REQUEST_WORDS.search(text) or OBLIGATION.search(text) or imperative_lead(text)
+                or text.rstrip().endswith(("?", "!", "？", "！")))
+
+
+def prose(text, logs=True):
+    """The sentences' text of the request or a REQUEST_REF file (plan.md section 4): fenced code blocks, HTML
+    comments, issue-template labels, headings that ask for nothing, attestation checklists (`- [ ] I have searched
+    …`) and (`logs`, a REQUEST_REF file) log or stack-trace lines left out; a heading that asks for something stays,
+    as its text."""
+    kept = []
+    for line in code_free(text).split("\n"):
+        heading = HEADING.match(line)
+        if label_of(line) or ATTESTATION.match(line) or (logs and LOG_LINE.match(line)):
+            kept.append("")
+        elif heading:
+            kept.append(heading.group(1) if asks(heading.group(1)) else "")
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+LIST_ITEM = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+\S")
+REPRO_INLINE = re.compile(r"^[\s>*_#-]*(steps to reproduce|to reproduce|reproduction steps|repro steps|steps to repro|"
+                          r"how to reproduce)[\s*_]*:[\s*_]*(\S.*)$", re.I)
+EXPECTED_LABELS = frozenset(label for label in TEMPLATE_LABELS if label.startswith("expected"))
+EXPECTED_INLINE = re.compile(r"^[\s>*_#-]*(expected(?:\s+(?:behaviou?r|results?|outcome))?)[\s*_]*:[\s*_]*(\S.*)$",
+                             re.I)
+
+
+def label_regions(text, labels, inline_re):
+    """The text under one of `labels` (a label line, or `<label>: <text>` on one line), normalised: it runs to the
+    next label or heading, or to the first blank line after its text unless a list item follows the blank line (the
+    steps of a list); a paragraph after the list is not under the label."""
+    regions, current, gap = [], None, False
+    for line in code_free(text).split("\n"):
+        label = label_of(line)
+        inline = inline_re.match(line)
+        if label or HEADING.match(line) or inline:
+            if current:
+                regions.append(norm(" ".join(current)))
+            current, gap = ([] if (label in labels or inline) else None), False
+            if inline:
+                current.append(inline.group(2))
+            continue
+        if current is None:
+            continue
+        if not line.strip():
+            gap = bool(current)
+            continue
+        if gap and not LIST_ITEM.match(line):
+            regions.append(norm(" ".join(current)))
+            current = None
+            continue
+        gap = False
+        current.append(line)
+    if current:
+        regions.append(norm(" ".join(current)))
+    return [r for r in regions if r]
+
+
+def repro_regions(text):
+    """The text under a `Steps to reproduce` label (label_regions): a sentence there is a reproduction step. A bare
+    `Steps:` is no such label (a feature request lists its steps under it too)."""
+    return label_regions(text, REPRO_LABELS, REPRO_INLINE)
+
+
+def expected_regions(text):
+    """The text under an `Expected …` label (`Expected behavior:`, `**Expected result**`): what the user expects is a
+    request, never context."""
+    return label_regions(text, EXPECTED_LABELS, EXPECTED_INLINE)
+
+
+def mostly_foreign(text):
+    """Less than half of the words are English or Vietnamese (ASCII or Vietnamese letters); each CJK, kana, Hangul,
+    Thai, Lao, Khmer or Myanmar character counts as one word. Or (M13) a Latin-script text with no Vietnamese-only
+    letter holds two or more function words of Spanish, French, German, Portuguese, Italian, Indonesian or Dutch
+    (FOREIGN_FUNCTION; a Latin word with a letter neither ASCII nor Vietnamese, `ñ`, `ß`, `ü`, counts as one, and `por
+    favor`, `s'il vous plaît` once more) and fewer English stopwords than those.
+    No word: False."""
+    found = SCRIPT_WORD.findall(text or "")
+    if not found:
+        return False
+    ours = sum(1 for w in found if all(ch.isascii() or ch in VI_LETTERS for ch in w))
+    if 2 * ours < len(found):
+        return True
+    if any(ch in VI_ONLY for ch in text):
+        return False
+    lower = [w.lower() for w in found]
+    hits = sum(1 for w in lower if w in FOREIGN_FUNCTION or all(ord(ch) < 0x250 for ch in w)
+               and not all(ch.isascii() or ch in VI_LETTERS for ch in w)) \
+        + len(FOREIGN_PHRASE.findall(text))
+    return hits >= 2 and hits > sum(1 for w in lower if w in ENGLISH_STOP)
 
 
 SUBTASK = re.compile(r"^\s*subtask of\s+([A-Za-z0-9._-]+)\s+(?:—|--)\s+\S")
@@ -859,6 +1520,10 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         c.fail("traces", f"subtask of {root}: the root's request: line is this task's REQUEST_REF "
                "(`request_ref=<file> sha256=<hash>` on the spec: line)")
     steer_texts = [e[2] for e in entries if e[1] == "steer"]
+    # plan.md section 4: the landing request's words are on their own `steer:` line, the entry right after the bare
+    # `steer: land=merge` line (the land steer carries no other words)
+    landing_words = [b[2] for a, b in zip(entries, entries[1:]) if a[1] == "steer" and b[1] == "steer"
+                     and re.fullmatch(r"\s*land\s*=\s*merge\s*", a[2]) and not re.match(r"^\s*land\s*=", b[2])]
     if len(raw) > 32 * 1024:
         c.fail("shape", f"the plan file is {len(raw)} bytes; at most 32 KiB")
     for f in FIELDS:
@@ -1013,6 +1678,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                    if need_consumers else "`external_consumers` is a non-empty list of "
                    "{\"consumer\", \"contract\"} or `none — <why>`")
     # 9. the oracle can run it
+    c.cmd_sources = []
     for t in tests:
         label = t.get("name") or t.get("test_path")
         if not nonempty(t.get("name")):
@@ -1023,12 +1689,19 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             last = re.split(r"::|\.|/| › | > ", t["name"])[-1]
             if t["name"] not in t["cmd"] and last not in t["cmd"]:
                 c.fail("oracle-ready", f"test {label!r}: `cmd` does not name the test")
+        if nonempty(t.get("cmd")) or "cmd_source" in t:   # D10: the command names where it comes from (gate.md)
+            source, problem = cmd_source(t, repo, files)
+            if problem:
+                c.fail("oracle-ready", f"test {label!r}: {problem}")
+            else:
+                c.cmd_sources.append({"name": t.get("name"), "cmd_source": source})
         signal = t.get("red_signal")
         if is_red_green(t):
             if not nonempty(signal):
                 c.fail("oracle-ready", f"test {label!r}: a red->green entry needs a `red_signal`")
-            elif signal.strip().lower().rstrip(":!.") in GENERIC_SIGNALS or any(re.search(p, signal) for p in COMPILE_RED):
-                c.fail("oracle-ready", f"test {label!r}: red_signal {signal!r} is generic or a compiler message")
+            elif signal.strip().lower().rstrip(":!.") in GENERIC_SIGNALS or compile_signal(signal):
+                c.fail("oracle-ready", f"test {label!r}: red_signal {signal!r} is generic or a compiler message (an "
+                       "import or build failure: a test red for it is compile_red, which the oracle blocks)")
         elif signal not in (None, ""):
             c.fail("oracle-ready", f"test {label!r}: a guard, existing_unchanged or visual entry has no red_signal")
         if t.get("existing_unchanged") and isinstance(t.get("test_path"), str) and not repo.exists(t["test_path"]):
@@ -1155,7 +1828,14 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         if area in active and area not in nfr_seen:
             c.fail("traces", f"risk area {area} is active: the spec: line needs `AC-NFR-{area}: <number or named "
                    "policy> | trace: \"…\"` (or `| derived: <source>`)")
-    citations, context = None, []
+    citations, context, for_human = None, [], []
+    request_prose = "" if root else prose(request_text, logs=False)   # a subtask's request: line is not the user's
+    ref_prose = [prose(r) for r in ref_texts]
+    # plan.md section 4: a request mostly in another language than English or Vietnamese
+    foreign = any(mostly_foreign(t) for t in [request_prose] + ref_prose
+                  + [t for t in steer_texts if not re.fullmatch(r"\s*land\s*=\s*(?:merge|pr)\s*", t)])
+    repro = [r for t in [request_text] + ref_texts for r in repro_regions(t)]
+    expected = [r for t in [request_text] + ref_texts for r in expected_regions(t)]
     for nc in spec["not_covered"]:
         if nc["sentence"] is None:
             c.fail("traces", f"not covered entry is not `\"<sentence>\" — <why>`: {nc.get('raw', '')[:80]!r}")
@@ -1170,9 +1850,10 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                 c.fail("not-covered", f"`restates`: {problem}: {nc['sentence'][:80]!r}")
             continue
         if LANDING_WHY.match(nc["why"]):
-            if not landing or not any(norm(nc["sentence"]) in norm(t) for t in steer_texts):
+            if not landing or not any(norm(nc["sentence"]) in norm(t) for t in landing_words):
                 c.fail("not-covered", "`the landing request (steer)`: only in an adopted PR's task pr-<n>, for words of "
-                       f"its `steer: land=merge — \"…\"` line: {nc['sentence'][:80]!r}")
+                       "the `steer:` line written right after its bare `steer: land=merge` line: "
+                       f"{nc['sentence'][:80]!r}")
             continue
         sibling = COVERED_BY.match(nc["why"])
         if sibling:
@@ -1180,23 +1861,54 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                 c.fail("not-covered", f"`covered by subtask {sibling.group(1)}`: not a split sibling of this subtask "
                        f"(a `split:` line of the root journal, not this task): {nc['sentence'][:80]!r}")
             continue
-        if CONTEXT_WHY.match(nc["why"]):
-            quoted = False
-            if WHEN_IF.search(nc["sentence"]) and effective not in ("XS", "S"):
+        alien = foreign or mostly_foreign(nc["sentence"])
+        bare = norm(nc["sentence"]).rstrip(".!?。！？ ")
+        unlabelled = norm(LEAD_LABEL.sub("", nc["sentence"], count=1)).rstrip(".!?。！？ ")
+        under = (lambda regions: any(bare in r or (unlabelled and unlabelled in r) for r in regions))
+        hoped = under(expected)          # under an `Expected …` label: a request, never context
+        if FOR_HUMAN.match(nc["why"]):
+            if alien:
+                for_human.append({"sentence": nc["sentence"], "why": nc["why"]})
+            else:
+                c.fail("not-covered", "`for the human`: only for a request mostly in a language other than English or "
+                       f"Vietnamese: {nc['sentence'][:80]!r}")
+            continue
+        label = CONTEXT_WHY.match(nc["why"])
+        if label:
+            quoted, cond = False, WHEN_IF.search(nc["sentence"])
+            if cond and effective not in ("XS", "S"):
                 if citations is None:
                     citations = challenger_citations(ev)
                 key = norm(nc["sentence"]).rstrip(".!?。！？ ").lower()
                 quoted = any(key in text and "context" in text for text in citations)
-            problem = context_problem(nc["sentence"], effective, quoted)
+            in_repro = under(repro)                                          # under `Steps to reproduce`
+            problem = context_problem(nc["sentence"], effective, quoted, repro=in_repro, foreign=alien)
+            if not problem and hoped:
+                problem = "it is under an `Expected …` label: what the user expects is a request, never context"
+            if not problem and label.group(1) == "conditional" and not cond:
+                problem = "`conditional` is only for a sentence holding `when` or `if`"
+            if not problem and cond and effective in ("XS", "S") and label.group(1) != "conditional":
+                problem = (f"it holds {cond.group(1)!r}: on tier {effective} write it `context (conditional)`, so the "
+                           "reviewer's SPEC-DRIFT evidence must quote it as context (review.md), or trace it by an AC")
             if problem:
-                c.fail("not-covered", f"`context ({CONTEXT_WHY.match(nc['why']).group(1)})`: {problem}; a sentence "
+                c.fail("not-covered", f"`context ({label.group(1)})`: {problem}; a sentence "
                        f"that asks for something is traced or settled as any other: {nc['sentence'][:80]!r}")
             else:
-                context.append({"sentence": nc["sentence"], "why": nc["why"]})
+                context.append({"sentence": nc["sentence"], "why": nc["why"], "conditional": bool(cond)})
             continue
-        if not OBLIGATION.search(nc["sentence"]):
+        verb = imperative_lead(nc["sentence"])
+        obligation = OBLIGATION.search(nc["sentence"]) or REQUEST_WORDS.search(nc["sentence"])
+        if not (obligation or verb or alien or hoped):
             continue
+        asked = repr(obligation.group(1)) if obligation else (f"the imperative {verb!r}" if verb else
+                                                              "a request in another language" if alien else
+                                                              "text under an `Expected …` label")
         per = OUT_OF_SCOPE.match(nc["why"])
+        if alien and effective in ("XS", "S"):
+            c.fail("not-covered", f"tier {effective}, a request mostly in a language other than English or "
+                   "Vietnamese: every sentence is traced by an AC or listed `— for the human` (no challenger reads it):"
+                   f" {nc['sentence'][:80]!r}")
+            continue
         if per and not overlaps(per.group(1), nc["sentence"]) and any(
                 norm(per.group(1)) in norm(s) for s in [request_text] + steer_texts):
             continue
@@ -1205,19 +1917,20 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         key = norm(nc["sentence"]).rstrip(".!?。！？ ").lower()
         disposed = any(key in norm(d).lower() for d in as_list(plan.get("dispositions")) if isinstance(d, str))
         if not (disposed and any(key in text for text in citations)):
-            c.fail("not-covered", f"not covered sentence asks for something ({OBLIGATION.search(nc['sentence']).group(1)!r}):"
+            c.fail("not-covered", f"not covered sentence asks for something ({asked}):"
                    f" its reason must start `out of scope per \"<another request or steer sentence>\"`, or a "
                    f"challenger's PLAN-SPEC item must quote it and `dispositions` record it: {nc['sentence'][:80]!r}")
     claimed = [a["trace"] for a in spec["acs"] + spec["nfr"] if a["trace"]] + [n["sentence"] for n in
                                                                                 spec["not_covered"] if n["sentence"]]
-    for sentence in ([] if root else sentences(request_text)):   # a subtask's request: line is not the user's
+    for sentence in sentences(request_prose):
         if not any(overlaps(sentence, cl) for cl in claimed):
             c.fail("traces", f"request sentence neither traced by an AC nor listed as not covered: {sentence[:80]!r}")
-    for ref in ref_texts:                  # every REQUEST_REF file whose sha256 is on the spec: line
-        for sentence in sentences(prose(ref)):
+    for ref in ref_prose:                  # every REQUEST_REF file whose sha256 is on the spec: line
+        for sentence in sentences(ref):
             if not any(overlaps(sentence, cl) for cl in claimed):
                 c.fail("traces", f"REQUEST_REF sentence neither traced by an AC nor listed as not covered: "
                        f"{sentence[:80]!r}")
+    c.foreign, c.for_human = foreign, for_human
     # the spec's `nfr:` field: required when PERF, RELY, UI or DATA is active
     for value in spec["nfr_field"]:
         if not (NFR_NONE.match(value) or NFR_TARGET.search(value) or re.search(r'(?i)\bpolicy\s+["`][^"`]+["`]', value)):
@@ -1256,7 +1969,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     stated = derived.get("priority", (None, None))[1]
     stated = stated if stated is not None and STATED_PRIORITY.search(stated) else None
     if spec.get("priority") in ("P2", "P3") and kind != "docs":
-        for text in [request_text] + steer_texts + [prose(r) for r in ref_texts]:
+        for text in [request_text] + steer_texts + [code_free(r) for r in ref_texts]:   # logs count here
             for impact, pattern in PRIORITY_RE.items():
                 c.priority_words += [(impact, m.group(0)) for m in pattern.finditer(text)]
         c.priority_words = sorted(set(c.priority_words))
@@ -1266,29 +1979,158 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                    + ": a security hole, data loss, a money error or an outage is at least P1 (plan.md sections 1 "
                    "and 3), unless the user stated the priority (`derived: priority = … — from \"<their sentence "
                    "naming it>\"`)")
+    # plan.md section 4: on a request mostly in another language, P2 or P3 only once a challenger confirms it
+    if foreign and spec.get("priority") in ("P2", "P3") and kind != "docs" and not priority_confirmed(
+            ev, spec["priority"]):
+        c.fail("not-covered", f"priority={spec['priority']} on a request mostly in a language other than English or "
+               "Vietnamese, whose impact words the self-check cannot read: at least P1, unless a challenger's passing "
+               f"PLAN-SPEC evidence confirms `priority {spec['priority']}` (from round 2; tiers XS and S have none)")
     return c, tier, effective, tier_reasons, facts, active, questions
 
 
-IMPERATIVE_LEAD = re.compile(r"^[\s\-*•>#\d.)(\"'`]*([^\W\d_][\w']*)", re.U)
+IMPERATIVE_LEAD = re.compile(r"^[\s\-*•>#\d.)(\"'`]*([^\W\d_][\w'’-]*)", re.U)
+LEAD_LABEL = re.compile(r"^(?:[^\W\d_][\w'’-]*\s+){0,2}[^\W\d_][\w'’-]*\**\s*:\**\s*", re.U)
+PAST_IRREGULAR = frozenset(("got", "took", "threw", "broke", "hung", "froze", "became", "showed"))
 
 
-def context_problem(sentence, tier=None, quoted=False):
+def lead_words(sentence):
+    """(the first word as written, the lower-case words of its clause) after list markers, a label of up to three
+    words (`Feature:`, `Note:`, `Expected:`) and leading adverbs or courtesy words (`Also`, `Then`, `Kindly,`,
+    `Additionally,`); (None, []) when the sentence starts with no word. A hyphenated word is one word."""
+    text = sentence
+    for _ in range(12):
+        before = text
+        text = re.sub(r"^[\s\-*•>#\d.)(\"'`_]+", "", text)
+        first = WORD_TOKEN.match(text)
+        if first and first.group(0).lower().replace("’", "'") in CHANGE_VERBS:
+            break                                   # `Fix: …` stays a request
+        label = LEAD_LABEL.match(text)
+        if label and not text[label.end():].strip():
+            return None, []                         # a label alone (`Export:`)
+        if label:
+            text = text[label.end():]
+        first = WORD_TOKEN.match(text)
+        if first and first.group(0).lower().replace("’", "'") in LEAD_ADVERBS:
+            text = text[first.end():].lstrip(" \t,!")
+        if text == before:
+            break
+    first = WORD_TOKEN.match(text)
+    if not first:
+        return None, []
+    clause = CLAUSE_END.split(text, maxsplit=1)[0]
+    return first.group(0), [w.lower().replace("’", "'") for w in WORD_TOKEN.findall(clause)]
+
+
+def imperative_lead(sentence):
+    """The first word when the sentence starts with an English imperative (IMPERATIVE_VERBS, CHANGE_VERBS included),
+    read after list markers, a label (`Feature: export …`) and leading adverbs or courtesy words (`Also save …`,
+    `Kindly export …`), else None. A CHANGE_VERBS word always counts; another verb (or a hyphenated word with a verb
+    part: `Sign-in`, `Re-render`) does not when it is the subject of a copula, an auxiliary or a descriptive verb form,
+    up to three words on and before a determiner (`Export is broken`, `Save button does nothing`, `Export runs
+    nightly`, `Test case 3 crashes`, `Open source projects use …`); a past form followed by `by`, `from`, `via` or
+    `through` is a participle, not a verb (`Store results returned by the API …` is a request)."""
+    first, words = lead_words(sentence)
+    if not words:
+        return None
+    if words[0] in CHANGE_VERBS:
+        return first
+    parts = words[0].split("-")
+    if not (words[0] in IMPERATIVE_VERBS or len(parts) > 1 and (parts[0] in IMPERATIVE_VERBS or parts[-1] in
+                                                                  IMPERATIVE_VERBS | CHANGE_VERBS)):
+        return None
+    for i in range(1, min(len(words), 4)):
+        word, after = words[i], (words[i + 1] if i + 1 < len(words) else "")
+        if word in DETERMINERS:
+            break
+        if word in COPULA_AUX or word in SUBJECT_VERBS:
+            if i >= 2 and after in PARTICIPLE_NEXT and (word.endswith("ed") or word in PAST_IRREGULAR):
+                break
+            return None
+        if i >= 2 and word in PLURAL_VERBS and words[i - 1].endswith("s") and words[i - 1] not in DETERMINERS:
+            return None
+    return first
+
+
+def context_problem(sentence, tier=None, quoted=False, repro=False, foreign=False):
     """Why a `not covered: "<s>" — context (…)` sentence is not context (None: it is): a request word, a leading
-    verb that asks for a change, a question or an exclamation. `when` and `if` are allowed on tiers XS and S (the
-    report lists the sentence); on M and L (and an unknown tier) only once a challenger's PLAN-SPEC evidence quotes
-    it as context (`quoted`)."""
+    verb that asks for a change, an imperative (a sentence under a `Steps to reproduce` label, `repro`, may start
+    with one that is not a CHANGE_VERBS word), a question or an exclamation; any sentence of a request mostly in
+    another language (`foreign`). `when` and `if` are allowed on tiers XS and S (as `context (conditional)`, which
+    the reviewer quotes); on M and L (and an unknown tier) only once a challenger's PLAN-SPEC evidence quotes it as
+    context (`quoted`)."""
+    if foreign:
+        return ("the request is mostly in a language other than English or Vietnamese: every sentence of it is a "
+                "request (an AC, `out of scope per`, a challenger's quote, or `for the human`)")
     found = REQUEST_WORDS.search(sentence)
     if found:
         return f"it holds the request word {found.group(1)!r}"
-    lead = IMPERATIVE_LEAD.match(sentence)
-    if lead and lead.group(1).lower() in CHANGE_VERBS:
-        return f"it starts with the verb {lead.group(1)!r}"
+    first, words = lead_words(sentence)
+    if words and words[0] in CHANGE_VERBS:
+        return f"it starts with the verb {first!r}"
+    verb = imperative_lead(sentence)
+    if verb and not repro:
+        return f"it starts with the imperative {verb!r}, which asks for something"
     if sentence.rstrip().endswith(("?", "!", "？", "！")):
         return "it is a question or an exclamation"
     found = WHEN_IF.search(sentence)
     if found and tier not in ("XS", "S") and not quoted:
         return (f"it holds {found.group(1)!r}: on tier {tier or 'M or L'} a challenger's PLAN-SPEC evidence must quote "
                 "it as context (from round 2)")
+    return None
+
+
+def conditional_context(spec_text):
+    """The `not covered: "<s>" — context (…)` sentences of a spec: line that hold `when` or `if`: on tiers XS and S
+    the reviewer's SPEC-DRIFT evidence quotes each as context (review.md; check_review.py imports this)."""
+    spec = parse_spec(spec_text) if isinstance(spec_text, str) else spec_text
+    return [nc["sentence"] for nc in spec.get("not_covered", []) if nc.get("sentence") and nc.get("why")
+            and CONTEXT_WHY.match(nc["why"]) and WHEN_IF.search(nc["sentence"])]
+
+
+HYPHENS = {ord(ch): "-" for ch in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"}
+
+
+def promotion_text(text):
+    """A P2's text as the promotion rule reads it: any dash is `-`, a backslash path a slash path, a leading `./`
+    gone; an AC id written `ac-2`, `AC 2`, `AC2`, `AC‑2` or `acceptance criterion 2` is `AC-2` (`ac nfr perf` is
+    `AC-NFR-PERF`); `red signal` is `red_signal`."""
+    text = str(text or "").translate(HYPHENS).replace("\\", "/")
+    text = re.sub(r"(?<![\w./-])\./", "", text)
+    text = re.sub(r"(?i)\bac[\s_-]*nfr[\s_-]*([a-z]+)\b", lambda m: "AC-NFR-" + m.group(1).upper(), text)
+    text = re.sub(r"(?i)\b(?:ac|acceptance[\s-]+criteri(?:on|a))[\s_#-]*(\d+)\b", lambda m: f"AC-{int(m.group(1))}",
+                  text)
+    return re.sub(r"(?i)\bred[\s-]+signals?\b", "red_signal", text)
+
+
+def squash(text):
+    """Case folded, whitespace collapsed: how a quoted red_signal is compared."""
+    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+
+def p2_promotes(description, files=(), red_signals=(), proposed_fix=None, category=None):
+    """plan.md section 6 (and review.md for an open P2 of a review): why an open P2 is treated as a blocking P1 — its
+    description or proposed_fix (promotion_text) names an AC id (its category may: `ac-1`), the oracle, the
+    red_signal (the word, or a planned value with its case and spacing changed), a file of files_to_change (its
+    path, `./` or backslash form, or its base name) or user-visible behaviour (USER_VISIBLE_WORDS: `displays`,
+    `prints`, `returns a 500`, `users get …`) — or None."""
+    text = promotion_text("\n".join(str(x) for x in (description, proposed_fix) if x))
+    found = AFFECTS.search(text) or AFFECTS.search(promotion_text(category or ""))
+    if found:
+        return f"names {found.group(0)}"
+    for p in files or ():
+        if not nonempty(p):
+            continue
+        path = promotion_text(p).strip()
+        for form in dict.fromkeys((path, posixpath.basename(path))):
+            if len(form) >= 3 and re.search(r"(?<![\w.-])" + re.escape(form) + r"(?![\w/-])", text):
+                return f"names the planned file {p.strip()}"
+    flat = squash(text)
+    for signal in red_signals or ():
+        if nonempty(signal) and len(signal.strip()) >= 4 and squash(signal) in flat:
+            return f"names the red_signal {signal.strip()!r}"
+    found = USER_VISIBLE.search(text)
+    if found:
+        return f"names user-visible behaviour ({found.group(0)!r})"
     return None
 
 
@@ -1375,6 +2217,14 @@ def cmd_selfcheck(args):
         "priority": spec.get("priority"),
         "priority_words": [{"impact": i, "word": w} for i, w in getattr(c, "priority_words", [])],
         "context_sentences": getattr(c, "context", []),   # not covered as context: the report lists them
+        # on XS/S the reviewer's SPEC-DRIFT evidence quotes each of these as context (review.md)
+        "conditional_context": [x["sentence"] for x in getattr(c, "context", []) if x.get("conditional")],
+        "foreign_request": getattr(c, "foreign", False),   # mostly in another language than English or Vietnamese
+        "for_human": getattr(c, "for_human", []),          # `not covered: "<s>" — for the human`: the report lists them
+        "red_signals": [t.get("red_signal") for t in obj_list(plan.get("red_green_tests"))
+                        if is_red_green(t) and nonempty(t.get("red_signal"))],
+        "cmd_sources": getattr(c, "cmd_sources", []),      # where each test's cmd comes from (gate.md)
+        "spec_mark": spec_mark(entries),                   # the spec: or narrowed: line this run read (E2E-3)
     }
     if diff_files is not None:
         out["head_diff_files"] = diff_files
@@ -1707,10 +2557,10 @@ def cmd_check(args):
 
 # ---------------------------------------------------------------- merge (one round)
 
-def affects(description, planned):
-    """plan.md section 6: a P2 whose description names an AC, the oracle, a red_signal or a planned file is P1."""
-    return bool(AFFECTS.search(description)) or any(
-        re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", description) for p in planned if nonempty(p))
+def affects(description, planned, red_signals=()):
+    """plan.md section 6: a P2 whose description names an AC, the oracle, a red_signal, a planned file or
+    user-visible behaviour is P1 (p2_promotes)."""
+    return p2_promotes(description, planned, red_signals) is not None
 
 
 def loc_key(issue):
@@ -1874,6 +2724,7 @@ def cmd_merge(args):
         raise BadInput("--a and --b are the same agent")
     # reviewers.md, "The stand-in": a seat is a stand-in when its run's provider is an author's, whatever it says
     journal = task_journal(sc, "merge")
+    mark = sc.get("spec_mark")   # E2E-3: the round read the spec its selfcheck read; approval() compares it
     authors, why = author_providers(journal)
     if why:
         raise BadInput(f"merge: {why}; a seat cannot be told from a stand-in")
@@ -1912,10 +2763,16 @@ def cmd_merge(args):
     if sc.get("challengers_needed") != 2:
         raise BadInput(f"tier {sc.get('tier')}: no challenge (selfcheck only)")
 
-    # earlier issues
+    # earlier issues; a P2 made P1 (section 6) also closes when a big decision's `decision:` line names its id
     earlier = [i for i in as_list((previous or {}).get("open_issues")) if isinstance(i, dict)]
     still_open, closed = [], []
+    decided = " ".join(e[2] for e in load_journal(journal) if e[1] == "decision"
+                       and not re.search(r"\bclass\s*=\s*small\b", e[2]))
     for issue in earlier:
+        if issue.get("promoted_from") == "P2" and re.search(r"(?<![\w-])" + re.escape(str(issue.get("id"))) +
+                                                            r"(?![\w-])", decided):
+            closed.append({"id": issue["id"], "by": ["decision"]})
+            continue
         states = []
         for s in seats:
             st = s.get("resolved", {}).get(issue["id"], "LEFT_OUT")
@@ -1943,8 +2800,11 @@ def cmd_merge(args):
                   "proposed_fix": " / ".join(dict.fromkeys(i.get("proposed_fix") or "" for i in items if
                                                            i.get("proposed_fix"))),
                   "raised_by": agents, "seat_ids": [i["id"] for i in items]}
-        if sev == "P2" and any(affects(i["description"], planned) for i in items):
-            merged["severity"], merged["promoted_from"] = "P1", "P2"
+        why = next((w for w in (p2_promotes(i["description"], planned, sc.get("red_signals") or (),
+                                            i.get("proposed_fix"), i.get("category")) for i in items)
+                    if w), None) if sev == "P2" else None
+        if why:
+            merged["severity"], merged["promoted_from"], merged["promoted_because"] = "P1", "P2", why
             promoted.append(merged["id"])
         new.append(merged)
     open_issues = still_open + new
@@ -2026,6 +2886,7 @@ def cmd_merge(args):
         "caller_search": caller, "completeness_reopened": reopened,
         "changed_signatures": sc.get("changed_signatures", []),
         "read_budget_next_round": budget, "history": history, "plan_round_line": line,
+        "spec_mark": mark,
     }
     print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0
@@ -2037,10 +2898,54 @@ def red_log_path(ev, name):
     return os.path.join(ev, "red-" + re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".log")
 
 
-def red_log(ev, name, seen, signal, observed, adopted=None):
+def amended_signal_problem(entry, new):
+    """plan.md section 2: an amended red_signal is held to the plan's red_signal rules (not a generic word or a
+    compiler message) and must not be printed by a passing run as well: not a part of the test's own name or
+    command, which the runner prints either way."""
+    if new.strip().lower().rstrip(":!.") in GENERIC_SIGNALS or compile_signal(plain(new)):
+        return f"the new value {new!r} is generic or a compiler message (an import or build failure)"
+    if not re.search(r"[^\W_]", plain(new)):
+        return f"the new value {new!r} holds no letter or digit"
+    if len(new.strip()) < 4:
+        return f"the new value {new!r} is shorter than 4 characters"
+    if new.strip() in str(entry.get("name") or "") or new.strip() in str(entry.get("cmd") or ""):
+        return f"the new value {new!r} is part of the test's name or command, printed on a pass as well"
+    return None
+
+
+def red_log_cmd(ev, name, text):
+    """The command that wrote the red log: its `run_logged: cmd=` line (a `run_logged.py run` log), or the cmdline of
+    the run directory $EV/red-<test>[-r<k>]/ whose out.log it is byte for byte (`run_logged.py start`); else None."""
+    cmds = re.findall(r"^run_logged: cmd=(.*)$", text, re.M)
+    if cmds:
+        return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), cmds[-1])
+    safe = "red-" + re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    data = read_bytes(red_log_path(ev, name), "the red log")
+    for run in sorted(glob.glob(os.path.join(glob.escape(ev), safe + "*")), reverse=True):
+        if not (os.path.isdir(run) and re.fullmatch(re.escape(safe) + r"(?:-r\d+)?", os.path.basename(run))):
+            continue
+        try:
+            if read_bytes(os.path.join(run, "out.log"), "a run's out.log") != data:
+                continue
+            lines = read_text(os.path.join(run, "cmdline"), "a run's cmdline").splitlines()
+        except BadInput:
+            continue
+        args = [re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), line) for line in lines]
+        return " ".join(shlex.quote(a) for a in args)
+    return None
+
+
+def red_log(ev, name, seen, signal, observed, adopted=None, cmd=None, old=None):
     """plan.md section 2: the red test was seen red in this wave, its log shows the red_signal in force,
-    and an amendment quotes a line of that log. An adopted PR's `red_seen: adopted <head sha>` stands for the
-    tests with no line of their own: the oracle proves them red on the base (no red log unless amended)."""
+    and an amendment quotes the failure line of that log exactly: the observed line is a part, case and spacing
+    kept (ANSI colour codes left out of both), of one line of the log that is not run_logged.py's own header or exit
+    line and not runner boilerplate (RUNNER_BOILERPLATE: the `… ... FAIL` echo line, `Ran N tests in`, a separator,
+    `FAILED (failures=1)`, a `FAIL: <test> (` header, pytest's and go's status lines), that line carries an
+    assertion or expected/actual marker (FAILURE_MARKER) or a word of the old red_signal, and the new red_signal is a
+    part of it. An amended test's log was written by run_logged.py running the entry's own `cmd` (its `run_logged:
+    cmd=` line, or the cmdline of the run directory it is the out.log of). An adopted PR's `red_seen: adopted <head
+    sha>` stands for the tests with no line of their own: the oracle proves them red on the base (no red log unless
+    amended)."""
     if name not in seen and adopted and observed is None:
         return
     if name not in seen and not adopted:
@@ -2055,10 +2960,34 @@ def red_log(ev, name, seen, signal, observed, adopted=None):
     lines = [norm(line) for line in text.splitlines() if line.strip()]
     if not lines:
         raise BadInput(f"red->green test {name!r}: the red log {path} is empty")
-    if signal not in text:
+    if signal not in text and plain(signal) not in plain(text):
         raise BadInput(f"red->green test {name!r}: the red log {path} does not contain the red_signal {signal!r}")
-    if observed is not None and not (norm(observed) and any(norm(observed) in line for line in lines)):
-        raise BadInput(f"red_signal_amended for {name}: the observed line is not a line of {path}")
+    if observed is None:
+        return
+    ran = red_log_cmd(ev, name, text)
+    if ran is None:
+        raise BadInput(f"red_signal_amended for {name}: {path} was not written by run_logged.py (no `run_logged: cmd=` "
+                       f"line, and it is not the out.log of a run directory $EV/red-<test>/): an amendment quotes a "
+                       "log of the test's own run")
+    if cmd is not None and GR.command_argv(ran) != GR.command_argv(str(cmd)):
+        raise BadInput(f"red_signal_amended for {name}: {path} ran `{ran[:120]}`, not the plan's cmd `{str(cmd)[:120]}`")
+    quoted = plain(observed).strip()
+    holding = [plain(line) for line in text.splitlines()
+               if line.strip() and not re.match(r"^\s*run_logged(?:\.py)?:", plain(line)) and quoted
+               and quoted in plain(line)]
+    if not holding:
+        raise BadInput(f"red_signal_amended for {name}: the observed line is not quoted exactly (case and spacing "
+                       f"kept) from a failure line of {path} (run_logged.py's own lines do not count)")
+    words = {w.lower() for w in re.findall(r"[^\W_]{4,}", plain(old or ""))}
+    failure = [line for line in holding if not RUNNER_BOILERPLATE.match(line)
+               and (FAILURE_MARKER.search(line) or words & {w.lower() for w in re.findall(r"[^\W_]{4,}", line)})]
+    if not failure:
+        raise BadInput(f"red_signal_amended for {name}: the observed line is runner boilerplate (a status, summary, "
+                       "separator or `FAIL: <test>` header line, printed whatever the failure or on a pass too) or "
+                       "carries no assertion, expected/actual marker or word of the old red_signal: quote the line "
+                       "that says why the test failed")
+    if signal not in observed and plain(signal) not in quoted:
+        raise BadInput(f"red_signal_amended for {name}: the new red_signal is not a part of the observed line")
 
 
 def approval(plan, raw, entries, ev):
@@ -2082,6 +3011,7 @@ def approval(plan, raw, entries, ev):
         return (f"the plan's sha256 {sha256(raw)} is not the approved {found.group(1)}: the plan changed "
                 "after approval"), approved, None
     chash = contract_hash(plan)
+    mark, stale = spec_mark(entries), []
     journal_rounds = {e[2].strip() for e in entries if e[1] == "plan_round" and e[0] < approved[0]}
     for path in sorted(glob.glob(os.path.join(ev, "plan-round-w*-r*.json"))):
         try:
@@ -2091,6 +3021,9 @@ def approval(plan, raw, entries, ev):
         line = str(rd.get("plan_round_line", ""))
         if (rd.get("result") == "CONVERGED" and rd.get("contract_sha256") == chash
                 and line.split("plan_round:", 1)[-1].strip() in journal_rounds):
+            if rd.get("spec_mark") != mark:
+                stale.append(os.path.basename(path))
+                continue
             return None, approved, path
     if plan.get("tier") in ("XS", "S"):
         for path in sorted(glob.glob(os.path.join(ev, "plan-selfcheck-w*-r*.json"))):
@@ -2100,9 +3033,15 @@ def approval(plan, raw, entries, ev):
                 continue
             if sc.get("result") == "PASS" and sc.get("contract_sha256") == chash and \
                     predicted_tier(sc) in ("XS", "S"):
+                if sc.get("spec_mark") != mark:
+                    stale.append(os.path.basename(path))
+                    continue
                 return None, approved, path
+    older = (f"; {', '.join(stale)} read an older spec than the newest {mark['prefix'] if mark else 'spec'}: line "
+             f"(line {mark['line'] if mark else '?'}) — run it again on this spec") if stale else ""
     return (f"no plan-round-w*-r*.json in {ev} with result CONVERGED for this contract and its plan_round "
-            "line in the journal before plan_approved: (tier XS or S: no PASS selfcheck of this contract)"), approved, None
+            "line in the journal before plan_approved: (tier XS or S: no PASS selfcheck of this contract)"
+            + older), approved, None
 
 
 def cmd_verify_approved(args):
@@ -2166,7 +3105,7 @@ def cmd_oracle_spec(args):
         seen[found.group(1).strip()] = int(found.group(3))
     pins = {}
     for _, _, text in (e for e in entries if e[1] == "guard_pinned"):
-        found = re.match(r"^(\S+)\s+([0-9a-fA-F]{7,40})\s*$", text.strip())
+        found = re.match(r"^(\S+)\s+([0-9a-fA-F]{7,64})\s*$", text.strip())
         if not found:
             raise BadInput(f"guard_pinned: line not in the form `<path> <commit>`: {text[:80]!r}")
         pins[found.group(1)] = found.group(2)
@@ -2184,15 +3123,15 @@ def cmd_oracle_spec(args):
             if old != entry["red_signal"]:
                 raise BadInput(f"red_signal_amended for {entry['name']}: old value {old!r} is not the plan's "
                                f"{entry['red_signal']!r}")
-            if not new or new not in observed:
+            if not new or (new not in observed and plain(new) not in plain(observed)):
                 raise BadInput(f"red_signal_amended for {entry['name']}: the new value is not in the observed line")
-            condition = norm(t.get("red_condition") or "").rstrip(".!?。 ").lower()
-            if condition and condition not in norm(new).lower():
-                raise BadInput(f"red_signal_amended for {entry['name']}: the new value {new!r} does not contain the "
-                               f"plan's red_condition {t.get('red_condition')!r}, so it may no longer show the planned "
-                               "failure: back to the plan for a new wave (plan.md section 2)")
+            problem = amended_signal_problem(entry, new)
+            if problem:
+                raise BadInput(f"red_signal_amended for {entry['name']}: {problem}: back to the plan for a new wave "
+                               "(plan.md section 2)")
             entry["red_signal"] = new
-        red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2], adopted)
+        red_log(ev, entry["name"], seen, entry["red_signal"], amended.get(entry["name"], (0, 0, None))[2], adopted,
+                cmd=entry["cmd"], old=amended.get(entry["name"], (None,))[0])
         tests.append(entry)
     for test in amended:
         if test not in names:

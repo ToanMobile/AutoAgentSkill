@@ -57,7 +57,15 @@ Two temporary worktrees of HEAD are made once and reused for every test:
               stay as on HEAD; a modified Rust file gets the base content
               with its `#[cfg(test)] mod … { … }` blocks replaced by HEAD's:
               only whole, balanced test modules come from HEAD, and a
-              `#[cfg(test)]` on anything else stays as on base);
+              `#[cfg(test)]` on anything else stays as on base; a new
+              Rust file with an inline test module keeps only its test
+              modules, and each parent that declares it on HEAD (`mod
+              <name>;` at the start of a line in lib.rs, main.rs, mod.rs
+              or <dir>.rs) gets `#[cfg(test)] mod <name>;` when its base
+              lacks it, so the tests are found; a test module that does
+              not parse, no such parent, a `#[path]` declaration or a
+              parent that is itself new without a test module is BLOCKED
+              (exit 2), naming the fix: move the tests to tests/);
   head        untouched.
 Right after each worktree is made, the files named by `worktree_copy_files`
 in the main checkout's .aas/config are copied into it (worktree_files.py;
@@ -89,6 +97,11 @@ In a file whose tests are read, a hunk that changes a line outside every test
 definition (a helper, a fixture, setUp, module level; blank lines, comments
 and added import lines aside) is UNVERIFIED the same way, unless the hunk
 names an entry with that `test_path` or the file is in `unchanged_guards`.
+In a Rust file that is not a test file, a line outside every item gated
+by `#[cfg(…test…)]` (a module, a test-only fn, const, use …; the whole
+file under an inner `#![cfg(test)]`) is production code (put back to base
+on the reverted tree), not such a line; and a hunk that defines `fn <name>` names the entry whose
+name is `<name>` or ends in `::<name>` (`tests::adds`).
 The runs come in two phases, never interleaved: `setup` on the reverted tree,
 then steps 1 and 2 for every test; only when that whole phase holds, `setup`
 on the head tree, then step 3 for every test. A setup that installs into a
@@ -125,7 +138,8 @@ Result line and exit code:
                                                        test file not covered, changed test not in
                                                        the plan, guard changed after it was pinned,
                                                        worktree_copy_files refused, red_reason_mismatch,
-                                                       compile_red with block, changed test is flaky)
+                                                       compile_red with block, changed test is flaky,
+                                                       a new Rust module's tests cannot be kept)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
                                                        name not found, a red run with no line
                                                        naming the test as failed, not green on HEAD,
@@ -183,7 +197,7 @@ is run, in every mode.
 mutate --auto: mechanical mutants, no patch and no --ac. The mutants come from
 the lines the task (--base..HEAD) added or changed in production files (the
 same files `--patch` may touch; comment lines, blank lines and a Rust file's
-`#[cfg(test)]` modules aside; code inside string literals and trailing
+`#[cfg(…test…)]`-gated items, modules and test-only fns alike, aside; code inside string literals and trailing
 comments is never mutated), one operator each:
   `== -> !=`, `!= -> ==` (also `===`/`!==`), `< -> <=`, `<= -> <`, `> -> >=`,
   `>= -> >` (a bare `<` or `>` only with a space on both sides), `&& -> ||`,
@@ -192,18 +206,42 @@ comments is never mutated), one operator each:
   `remove not` (Python, Ruby, Elixir), `int +1` and `int -1` (an integer
   literal right beside a comparison operator), `* -> /`, `+ -> -`, `- -> +`
   (binary only: a word, `)` or `]`, one space, the operator, one space), and
-  `return -> None|nil|null`: the expression of a `return` that starts with
-  code and ends on its line (before a `;` or trailing comment, brackets
-  balanced, not ending in an operator) replaced by the language's null, in
-  Python (None), Ruby, Elixir, Lua (nil), JavaScript, TypeScript, PHP, Java,
-  Kotlin, C#, Dart, Groovy, Scala (null); never in Go, Rust, C, C++ or Swift.
+  the return mutants (every op that starts with `return `), on the
+  expression of a `return` that starts with code and ends on its line
+  (before a `;` or trailing comment, brackets balanced, not ending in an
+  operator):
+    `return -> None|nil|null`: replaced by the language's null, in Python
+    (None), Ruby, Elixir, Lua (nil), JavaScript, TypeScript, PHP, Java,
+    Kotlin, C#, Dart, Groovy, Scala (null);
+    `return true -> false`, `return false -> true` and `return int +1` (an
+    integer literal plus one, its type suffix kept: `0u32 -> 1u32`; not an
+    octal-looking `0…`; `return int -1` instead on a value +1 would
+    overflow: the maximum of an 8/16/32/64-bit type, signed or unsigned, or
+    of the literal's suffix): a literal expression in Go, Rust, C, C++, Swift,
+    Kotlin and Java (there it gets no null mutant: null does not build
+    against a primitive), and a Rust tail literal alone on its line that is
+    a function's value (the nearest less-indented line above opens the `fn`
+    on one line, and the next code line is its `}` at that indent);
+    `return string -> empty` (`""`, a return of one non-empty string
+    literal and nothing else) and `return
+    negate` (`!(<expr>)`, a comparison, `&&` or `||` at the expression's top
+    level, no `?:`, one value): the same seven languages, also instead of
+    null;
+    `return nil -> error`: Go's last `nil` of a `return` in a top-level func
+    whose one-line signature ends in an `error` result (as many values as
+    results), replaced by `errors.New("aas mutant")`, or `fmt.Errorf(…)`,
+    only when the file already imports "errors" or "fmt"; not inside a func
+    literal.
+  A return mutant wins over the same edit under another name.
 A deletion-only hunk of a production file (one whose removed lines are not all
 blank or comments) gets the mutant `reinsert`: its removed lines put back
 where they were; a deleted production file gets `reinsert` of the whole base
 file (line 0). At most 12 mutants, or one per production file that has a
 mutant when more files have one: the slots are dealt over the files in turn;
 inside a file re-inserts come first, then the operators, spread evenly over
-the lines, one per line before a second one on the same line.
+the lines, one per line before a second one on the same line; a file with a
+return mutant among its candidates always gets one: when the slots picked
+none, its first return mutant is added as one more (over the 12).
 Every mutant runs in one temporary worktree of HEAD, set up once
 (worktree_copy_files, then `setup`), whose state is then taken with
 `git status --porcelain --ignored --untracked-files=all`. After every test
@@ -323,6 +361,10 @@ class Interrupted(BaseException):
 
 class SpecError(Exception):
     pass
+
+
+class Blocked(Exception):
+    """The reverted tree cannot be built safely: BLOCKED (exit 2) with this reason."""
 
 
 def on_signal(signum, _frame):
@@ -567,6 +609,69 @@ def rust_test_mods(text):
     return spans
 
 
+RUST_CFG_ANY_TEST = re.compile(rb"#\[cfg\([^\]\n]*\btest\b[^\]\n]*\)\]")
+RUST_INNER_CFG_TEST = re.compile(rb"#!\[cfg\([^\]\n]*\btest\b[^\]\n]*\)\]")
+RUST_ATTRS = re.compile(rb"(?:\s|//[^\n]*\n|/\*.*?\*/|#\[[^\]\n]*\])*", re.S)
+
+
+def rust_item_end(text, i):
+    """`i` is where a Rust item starts. Return the index just past it: past its first `;` outside brackets, or past
+    the `}` closing its first `{` outside brackets (and a `;` right after it); None when that cannot be read."""
+    depth, n = 0, len(text)
+    while i < n:
+        c, two = text[i:i + 1], text[i:i + 2]
+        if two == b"//":
+            j = text.find(b"\n", i)
+            i = n if j < 0 else j + 1
+        elif two == b"/*":
+            j = text.find(b"*/", i + 2)
+            if j < 0:
+                return None
+            i = j + 2
+        elif c == b'"':
+            i += 1
+            while i < n and text[i:i + 1] != b'"':
+                i += 2 if text[i:i + 1] == b"\\" else 1
+            if i >= n:
+                return None
+            i += 1
+        elif c in (b"(", b"["):
+            depth, i = depth + 1, i + 1
+        elif c in (b")", b"]"):
+            depth, i = depth - 1, i + 1
+        elif c == b";" and depth <= 0:
+            return i + 1
+        elif c == b"{" and depth <= 0:
+            end = rust_block_end(text, i + 1)
+            if end is None:
+                return None
+            after = re.match(rb"[ \t]*;", text[end:])
+            return end + (after.end() if after else 0)
+        else:
+            i += 1
+    return None
+
+
+def rust_test_items(text):
+    """Spans of every item gated by a `#[cfg(…test…)]` attribute (a module, a fn, a const, a use, an impl …),
+    outermost only; the whole file when it holds an inner `#![cfg(…test…)]`. None when one cannot be read: the
+    caller then counts every line. Wider than rust_test_mods on purpose: a test-only fn or const outside a module
+    is test code, never the production change."""
+    if RUST_INNER_CFG_TEST.search(text):
+        return [(0, len(text))]
+    spans, pos = [], 0
+    for found in RUST_CFG_ANY_TEST.finditer(text):
+        if found.start() < pos:
+            continue
+        start = RUST_ATTRS.match(text, found.end()).end()
+        end = rust_item_end(text, start)
+        if end is None:
+            return None
+        spans.append((found.start(), end))
+        pos = end
+    return spans
+
+
 def rust_with_head_tests(base_text, head_text):
     """Base production code plus HEAD's inline test modules. Return (new text or None, test modules differ)."""
     base_spans, head_spans = rust_test_mods(base_text), rust_test_mods(head_text)
@@ -585,14 +690,78 @@ def rust_with_head_tests(base_text, head_text):
     return body + b"".join(b"\n" + mod + b"\n" for mod in head_mods), True
 
 
+RUST_CRATE_DIRS = ("bin", "examples", "benches")
+
+
+def rust_parents(path):
+    """(module name, candidate parent files) of a Rust module file; (None, []) for a crate root (lib.rs, main.rs,
+    build.rs, a file directly under bin/, examples/ or benches/), which no parent declares."""
+    parts = path.split("/")
+    name = parts[-1]
+    if name in ("lib.rs", "main.rs", "build.rs") or (len(parts) >= 2 and parts[-2] in RUST_CRATE_DIRS):
+        return None, []
+    if name == "mod.rs":
+        if len(parts) < 2:
+            return "", []
+        module, folder = parts[-2], parts[:-2]
+    else:
+        module, folder = name[:-3], parts[:-1]
+    inside = (lambda f: "/".join(folder + [f]))
+    found = [inside("lib.rs"), inside("main.rs"), inside("mod.rs")]
+    if folder:
+        found.append("/".join(folder[:-1] + [folder[-1] + ".rs"]))
+    return module, found
+
+
+def rust_declare_stub(tree, head, root, path):
+    """Make the reverted tree compile the test-only stub of the new Rust file `path`: every parent that declares
+    it on HEAD (`mod <name>;` at the start of a line) gets `#[cfg(test)] mod <name>;` appended on the reverted
+    tree when it lacks the declaration there. Raises Blocked when the declaration cannot be found or kept."""
+    module, parents = rust_parents(path)
+    if module is None:
+        return
+    fix = (f"put the tests of {path} in an integration test under tests/, or in an existing module's "
+           "#[cfg(test)] block")
+    if not module:
+        raise Blocked(f"{path}: a new Rust module whose name cannot be read; {fix}")
+    decl = re.compile(rb"(?m)^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+" + re.escape(module.encode()) + rb"\s*;")
+    declaring = []
+    for parent in parents:
+        text = file_at(root, head, parent).encode("utf-8", "surrogateescape")
+        m = decl.search(text)
+        if not m:
+            continue
+        before = text[:m.start()].rstrip().rsplit(b"\n", 1)[-1].strip()
+        if before.startswith(b"#[path"):
+            raise Blocked(f"{path}: its parent {parent} declares it with #[path = …]; {fix}")
+        declaring.append(parent)
+    if not declaring:
+        raise Blocked(f"{path}: a new Rust module with an inline test module, but no parent ({', '.join(parents)}) "
+                      f"declares `mod {module};` at the start of a line on HEAD; {fix}")
+    for parent in declaring:
+        target = os.path.join(tree, parent)
+        if os.path.islink(target) or not os.path.isfile(target):
+            raise Blocked(f"{path}: its parent {parent} is new too and has no inline test module, so nothing on "
+                          f"the reverted tree declares it; {fix}")
+        text = open(target, "rb").read()
+        if decl.search(text):
+            continue
+        with open(target, "wb") as handle:
+            handle.write(text.rstrip(b"\n") + b"\n\n#[cfg(test)]\nmod " + module.encode() + b";\n")
+        say(f"oracle: {path}: new Rust module, only its test modules kept; {parent} declares it under "
+            "#[cfg(test)] on the reverted tree")
+
+
 def revert_production(tree, base, head, root, production_paths):
     """Put changed production files (and lockfiles) back to base inside `tree`.
 
     Return (production paths reverted, lockfiles reverted, changed test files, every added or modified path).
-    A changed test file is a test file the diff adds or modifies, or a modified Rust file whose inline
-    `#[cfg(test)]` module differs from the base.
+    A changed test file is a test file the diff adds or modifies, a modified Rust file whose inline
+    `#[cfg(test)]` module differs from the base, or a new Rust file with an inline test module: on the reverted
+    tree that file holds only its test modules, declared `#[cfg(test)] mod <name>;` in its reverted parent
+    (rust_declare_stub). Raises Blocked when that cannot be done safely.
     """
-    reverted, locks, changed_tests, touched = [], [], [], set()
+    reverted, locks, changed_tests, touched, new_rust = [], [], [], set(), []
     raw = git("diff", "--name-status", "--no-renames", "-z", base, head, cwd=root).split("\0")
     for i in range(0, len(raw) - 1, 2):
         status, path = raw[i][0], raw[i + 1]
@@ -609,6 +778,16 @@ def revert_production(tree, base, head, root, production_paths):
         head_text = None
         if path.endswith(".rs") and status == "M" and not os.path.islink(target) and os.path.isfile(target):
             head_text = open(target, "rb").read()
+        if status == "A" and path.endswith(".rs") and not os.path.islink(target) and os.path.isfile(target):
+            added = open(target, "rb").read()
+            if RUST_CFG_TEST.search(added):
+                spans = rust_test_mods(added)
+                if spans is None:
+                    raise Blocked(f"{path}: a new Rust file whose inline #[cfg(test)] module does not parse, so its "
+                                  "tests cannot be kept on the reverted tree — balance its braces, or move the tests "
+                                  "to an integration test under tests/")
+                if spans:
+                    new_rust.append((path, b"".join(added[a:b] + b"\n" for a, b in spans)))
         if status == "A":
             git("rm", "-q", "-f", "--ignore-unmatch", "--", path, cwd=tree)
             if os.path.lexists(target):
@@ -629,6 +808,15 @@ def revert_production(tree, base, head, root, production_paths):
                 elif rust_test_mods(base_text) is None or rust_test_mods(head_text) is None:
                     say(f"oracle: {path}: an inline test module does not parse; the file stays whole as on base")
         (locks if lock else reverted).append(path)
+    for path, stub in new_rust:
+        # A new Rust file keeps only its inline test modules, so its tests are found (and fail) on the base code.
+        target = os.path.join(tree, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)   # `git rm` drops a folder it empties
+        with open(target, "wb") as handle:
+            handle.write(stub)
+        changed_tests.append(path)
+    for path, _stub in new_rust:
+        rust_declare_stub(tree, head, root, path)
     return reverted, locks, changed_tests, touched
 
 
@@ -863,6 +1051,19 @@ def outside_hunks(root, base, head, path, tests):
     spans = {"+": test_line_spans(path, file_at(root, head, path)) or [],
              "-": test_line_spans(path, file_at(root, base, path)) or []}
     names = [t["name"] for t in tests if t["test_path"] == path]
+    # A Rust production file: its lines outside every #[cfg(test)]-gated item (a module, and also a test-only fn,
+    # const or use) are the production change (reverted), never a test helper. An item that cannot be read leaves
+    # every line counted.
+    modules = {}
+    if path.endswith(".rs") and not is_test(path):
+        for side, commit in (("+", head), ("-", base)):
+            data = file_at(root, commit, path).encode("utf-8", "surrogateescape")
+            found = rust_test_items(data)
+            modules[side] = None if found is None else \
+                [(data[:a].count(b"\n") + 1, data[:b].count(b"\n") + 1) for a, b in found]
+    patterns = [r"(?<!\w)" + re.escape(n) + r"(?!\w)" for n in names]
+    if path.endswith(".rs"):
+        patterns += [r"\bfn\s+" + re.escape(n.rsplit("::", 1)[-1]) + r"\b" for n in names]
     diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path, cwd=root)
     hunks, current = [], None
     for line in diff.split("\n"):
@@ -873,13 +1074,15 @@ def outside_hunks(root, base, head, path, tests):
             hunks.append(current)
         elif current is not None and line[:1] in ("+", "-"):
             side, number = line[0], current[line[0]]
-            if not neutral_line(path, line[1:], side == "+") and \
+            production = modules.get(side) is not None and \
+                not any(first <= number <= last for first, last in modules[side])
+            if not neutral_line(path, line[1:], side == "+") and not production and \
                     not any(first <= number <= last for first, last in spans[side]):
                 current["outside"] = True
             current[side] += 1
             current["text"].append(line[1:])
     return [h["at"] for h in hunks if h["outside"]
-            and not any(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", t) for n in names for t in h["text"])]
+            and not any(re.search(rx, t) for rx in patterns for t in h["text"])]
 
 
 def unlisted_tests(root, base, head, changed_tests, tests, guards):
@@ -967,7 +1170,11 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     main_checkout = main_root(root)
     if copy_local_files(main_checkout, reverted_tree):
         return 2
-    reverted, locks, changed_tests, touched = revert_production(reverted_tree, base, head, root, production_paths)
+    try:
+        reverted, locks, changed_tests, touched = revert_production(reverted_tree, base, head, root, production_paths)
+    except Blocked as err:
+        say(f"BLOCKED: oracle: {err}")
+        return 2
     stray = sorted(production_paths - touched)
     if stray:
         raise SpecError(f"production_paths names file(s) this diff does not add or modify: {', '.join(stray)}")
@@ -1530,17 +1737,30 @@ OPERATORS = [
 NULL_OF = [((".py", ".pyi"), "None"), ((".rb", ".ex", ".exs", ".lua"), "nil"),
            ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".php", ".java", ".kt", ".kts", ".cs",
              ".dart", ".groovy", ".scala"), "null")]
-RETURN_EXPR = re.compile(r"(?<![\w.$@])return[ \t]+(?=\S)")
+RETURN_WORD = re.compile(r"(?<![\w.$@])return(?=[ \t])")
+# Literal returns (`return true|false`, `return <integer>`; a Rust tail literal) get a value mutant in these
+# languages, where `return -> null` does not apply or does not build against a primitive result.
+LITERAL_RETURN = (".go", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".swift", ".kt", ".kts",
+                  ".java")
+INT_LITERAL = re.compile(r"(-?)(\d+)(_?[iu](?:8|16|32|64|128|size)|[uU]?[lL]{0,2}|[lL]{1,2}[uU])")
+# The maxima of the common integer types (i8/u8 … i64/u64): `return int +1` on one of them goes one down instead.
+INT_TYPE_MAX = {(1 << b) - 1 for b in (7, 8, 15, 16, 31, 32, 63, 64)}
+GO_ERROR_MAKER = [(re.compile(r'(?m)^[ \t]*(?:import[ \t]+)?"errors"[ \t]*(?://.*)?$'), 'errors.New("aas mutant")'),
+                  (re.compile(r'(?m)^[ \t]*(?:import[ \t]+)?"fmt"[ \t]*(?://.*)?$'), 'fmt.Errorf("aas mutant")')]
 NULL_WORDS = {"None", "null", "nil", "undefined", "NULL"}
 INT_BESIDE_CMP = [re.compile(CMP + r"\s*(?P<num>-?\d+)(?![\w.])"), re.compile(r"(?<![\w.])(?P<num>-?\d+)\s*" + CMP)]
 
 
-def line_mutants(path, text):
-    """[(op, start, end, replacement)] for one production line, in column order, one per site and operator."""
+def line_mutants(path, text, body=None, number=None):
+    """[(op, start, end, replacement)] for one production line, in column order, one per site and operator.
+    With the file's lines (`body`) and this line's 1-based `number`, the mutants that need the file are added too:
+    Go's `return nil -> error` and a Rust tail literal."""
     bare = code_only(path, text)
     if not bare.strip():
         return []
     found = []
+    if body is not None and number:
+        found += go_nil_mutants(path, text, bare, body, number) + rust_tail_mutants(path, text, bare, body, number)
     for op, rx, repl, exts in OPERATORS:
         if exts and not path.endswith(exts):
             continue
@@ -1555,24 +1775,50 @@ def line_mutants(path, text):
             value = int(digits)
             for op, new in (("int +1", value + 1), ("int -1", value - 1)):
                 found.append((m.start("num"), op, m.start("num"), m.end("num"), str(new)))
-    seen, result = set(), []
+    # A return mutant wins over the same edit under another name (`return true -> false` over `true -> false`).
+    seen, result = {(start, end, repl) for _, op, start, end, repl in found if op.startswith("return ")}, []
     for _, op, start, end, repl in sorted(found):
-        if (start, end, repl) not in seen:
+        if op.startswith("return ") or (start, end, repl) not in seen:
             seen.add((start, end, repl))
             result.append((op, start, end, repl))
     return result
 
 
-def return_mutants(path, text, bare):
-    """[(column, op, start, end, null)] for a `return <expr>` whose whole expression is on this line: the span is
-    the expression (up to a `;` or a trailing comment), with balanced brackets and not ending in an operator."""
-    null = next((word for exts, word in NULL_OF if path.endswith(exts)), None)
-    found = []
-    if not null:
-        return found
+def literal_value_mutants(path, expr, start, end):
+    """[(column, op, start, end, new)]: `return true -> false`, `return false -> true`, or `return int +1` (an
+    integer literal plus one, its type suffix kept) for the literal `expr` at text[start:end], in LITERAL_RETURN
+    languages; [] for anything else."""
+    if not path.endswith(LITERAL_RETURN):
+        return []
+    if expr in ("true", "false"):
+        flip = "false" if expr == "true" else "true"
+        return [(start, f"return {expr} -> {flip}", start, end, flip)]
+    m = INT_LITERAL.fullmatch(expr)
+    if m and not (len(m.group(2)) > 1 and m.group(2).startswith("0")):      # an octal-looking literal stays
+        value, suffix = int(m.group(1) + m.group(2)), m.group(3)
+        bits = re.search(r"(\d+)$", suffix)
+        cap = None
+        if bits:
+            cap = (1 << int(bits.group(1))) - 1 if "u" in suffix.lower() else (1 << (int(bits.group(1)) - 1)) - 1
+        if value in INT_TYPE_MAX or (cap is not None and value >= cap):
+            # +1 would not build (or would wrap) at a type's maximum: go one down instead
+            return [(start, "return int -1", start, end, f"{value - 1}{suffix}")]
+        return [(start, "return int +1", start, end, f"{value + 1}{suffix}")]
+    return []
+
+
+def return_spans(path, text, bare, strings=False):
+    """[(start, end, code)] of every `return <expr>` whose whole expression is on this line: the expression up to
+    a `;` or a trailing comment, with balanced brackets and not ending in an operator. The expression starts with
+    code; with `strings`, one that starts with a string literal counts too."""
     hash_comment = path.endswith(HASH_LINE)
-    for m in RETURN_EXPR.finditer(bare):
+    spans = []
+    for m in RETURN_WORD.finditer(bare):
         start = m.end()
+        while start < len(text) and text[start] in " \t":
+            start += 1
+        if start >= len(text) or (bare[start] in " \t" and not (strings and text[start] in "\"'`")):
+            continue                                   # nothing, a comment, or a string when strings are not asked
         semi = bare.find(";", start)
         end = semi if semi >= 0 else len(text)
         if semi < 0:                                   # a trailing comment is blank in `bare`: cut where it starts
@@ -1583,12 +1829,148 @@ def return_mutants(path, text, bare):
         while end > start and text[end - 1] in " \t":
             end -= 1
         code = bare[start:end]
-        expr = text[start:end].strip()
-        if not expr or expr in NULL_WORDS or code.rstrip()[-1:] in tuple("+-*/%&|=,.\\:?([{") or \
+        if not text[start:end].strip() or code.rstrip()[-1:] in tuple("+-*/%&|=,.\\:?([{") or \
                 any(code.count(a) != code.count(b) for a, b in ("()", "[]", "{}")):
             continue
-        found.append((start, f"return -> {null}", start, end, null))
+        spans.append((start, end, code))
+    return spans
+
+
+STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)+"')
+BOOL_TOP = re.compile(CMP + r"|&&|\|\|")
+
+
+def top_level(code):
+    """`code` with everything inside (), [] or {} blanked: what is left is the expression's top level."""
+    out, depth = [], 0
+    for c in code:
+        if c in ")]}":
+            depth = max(depth - 1, 0)
+        out.append(c if depth == 0 else " ")
+        if c in "([{":
+            depth += 1
+    return "".join(out)
+
+
+def value_mutants(path, expr, code, start, end):
+    """In LITERAL_RETURN languages, the value mutant of a returned expression: literal_value_mutants for a literal;
+    `return string -> empty` (`""`) for one non-empty string literal; `return negate` (`!(<expr>)`) for a boolean
+    expression (a comparison, `&&` or `||` at its top level; not a `?:`, not several values). [] otherwise."""
+    literal = literal_value_mutants(path, expr, start, end)
+    if literal or not path.endswith(LITERAL_RETURN):
+        return literal
+    if STRING_LITERAL.fullmatch(expr):
+        return [(start, "return string -> empty", start, end, '""')]
+    top = top_level(code)
+    if BOOL_TOP.search(top) and not re.search(r"[?,]", top):
+        return [(start, "return negate", start, end, f"!({expr})")]
+    return []
+
+
+def return_mutants(path, text, bare):
+    """[(column, op, start, end, new)] for each `return <expr>` of return_spans: `return -> <null>` where the
+    language has one (NULL_OF); in LITERAL_RETURN languages a literal, string-literal or boolean expression gets
+    its value_mutants instead (null does not build against a primitive or a non-null result)."""
+    null = next((word for exts, word in NULL_OF if path.endswith(exts)), None)
+    found = []
+    for start, end, code in return_spans(path, text, bare, strings=path.endswith(LITERAL_RETURN)):
+        expr = text[start:end].strip()
+        if not code[:1].strip() and not STRING_LITERAL.fullmatch(expr):
+            continue                                   # starts with a string but is more than one literal
+        value = value_mutants(path, expr, code.strip(), start, end)
+        if value:
+            found += value
+        elif null and expr not in NULL_WORDS:
+            found.append((start, f"return -> {null}", start, end, null))
     return found
+
+
+def go_nil_mutants(path, text, bare, body, number):
+    """[(column, "return nil -> error", start, end, maker)] for the last `nil` of a Go `return` inside a top-level
+    func whose signature (its one `func` line, ending in `{`) has `error` as its last result, the return's value
+    count matching the results. The file must already import "errors" (errors.New) or "fmt" (fmt.Errorf), so the
+    mutant builds without a new import. Anything less simple (a func literal on the way, a multi-line signature)
+    gets no mutant."""
+    if not path.endswith(".go"):
+        return []
+    maker = next((new for rx, new in GO_ERROR_MAKER if rx.search("\n".join(body))), None)
+    if not maker:
+        return []
+    first_return = RETURN_WORD.search(bare)
+    signature, after = None, bare[:first_return.start()] if first_return else bare
+    for k in range(number - 2, -1, -1):
+        line = body[k].rstrip("\r")
+        code = code_only(path, line)
+        if line.startswith(("func ", "func(")):
+            signature = code.rstrip()
+            break
+        literal = re.search(r"(?<![\w.])func\b", code)
+        if literal:                                    # a func literal on the way must close before this line
+            tail = code[literal.start():] + after
+            if tail.count("{") > tail.count("}"):
+                return []
+        after = code + after
+    if not signature or not signature.endswith("{"):
+        return []
+    single = re.search(r"\)\s*error\s*\{$", signature)
+    many = re.search(r"\)\s*\(([^()]*)\)\s*\{$", signature)
+    results = [r.strip() for r in many.group(1).split(",")] if many else []
+    found = []
+    for start, end, code in return_spans(path, text, bare, strings=True):
+        if re.search(r"(?<![\w.])func\b", bare[:start]):
+            continue
+        items, depth, last = [], 0, 0
+        for k, c in enumerate(code):
+            depth += (c in "([{") - (c in ")]}")
+            if c == "," and depth == 0:
+                items.append((last, k))
+                last = k + 1
+        items.append((last, len(code)))
+        first, stop = items[-1]
+        value = text[start + first:start + stop]
+        if value.strip() != "nil":
+            continue
+        if not ((single and len(items) == 1) or
+                (results and len(results) == len(items) and re.search(r"(?:^|\s)error$", results[-1]))):
+            continue
+        at = start + first + value.index("nil")
+        found.append((at, "return nil -> error", at, at + 3, maker))
+    return found
+
+
+RUST_FN_OPEN = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+|extern\s+\S+\s+)*"
+                          r"fn\s+\w+.*\{$")
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def rust_tail_mutants(path, text, bare, body, number):
+    """[(column, op, start, end, new)] for a Rust tail literal (`true`, `false` or an integer, nothing else on the
+    line) that is a function's value: the nearest less-indented line above opens the `fn` on that one line, and
+    the next code line is its closing `}` at the `fn` line's indent. Anything less simple gets no mutant."""
+    if not path.endswith(".rs"):
+        return []
+    expr = bare.strip()
+    if not expr or not literal_value_mutants(path, expr, 0, 0):
+        return []
+    depth, opener, closer, fn_indent = indent_of(text), None, None, None
+    for k in range(number - 2, -1, -1):
+        line = body[k].rstrip("\r")
+        if line.strip() and not is_comment(line) and indent_of(line) < depth:
+            opener, fn_indent = code_only(path, line).rstrip(), indent_of(line)
+            break
+    for k in range(number, len(body)):
+        line = body[k].rstrip("\r")
+        if line.strip() and not is_comment(line):
+            closer = line
+            break
+    if opener is None or not RUST_FN_OPEN.match(opener) or closer is None or closer.strip() != "}" or \
+            indent_of(closer) != fn_indent:
+        return []
+    at = bare.index(expr)
+    return literal_value_mutants(path, expr, at, at + len(expr))
 
 
 def spread(items, count):
@@ -1613,7 +1995,9 @@ def auto_candidates(root, base, head, production_paths):
                                                   "restore": True})
     for path in sorted(allowed):
         text = file_at(root, head, path)
-        tests = rust_test_mods(text.encode("utf-8", "surrogateescape")) if path.endswith(".rs") else []
+        # A Rust file's #[cfg(test)]-gated items (modules, test-only fns and consts) are test code: a mutant there
+        # would be "killed" by the test it edits. One that cannot be read leaves every line a candidate.
+        tests = rust_test_items(text.encode("utf-8", "surrogateescape")) if path.endswith(".rs") else []
         test_lines = set()
         for a, b in tests or []:
             first = text.encode("utf-8", "surrogateescape")[:a].count(b"\n") + 1
@@ -1626,7 +2010,7 @@ def auto_candidates(root, base, head, production_paths):
             line = body[number - 1].rstrip("\r")
             if not line.strip() or is_comment(line):
                 continue
-            for rank, (op, start, end, repl) in enumerate(line_mutants(path, line)):
+            for rank, (op, start, end, repl) in enumerate(line_mutants(path, line, body, number)):
                 per_file.setdefault(path, []).append({"file": path, "line": number, "op": op, "rank": rank,
                                                       "span": (start, end), "repl": repl})
     return per_file
@@ -1639,7 +2023,9 @@ def blocks_of(found):
 
 def pick_mutants(per_file, limit=AUTO_MAX):
     """At most `limit` mutants: slots dealt over the files in turn; inside a file re-inserts first, then spread
-    evenly over the lines, one operator per line before a second one."""
+    evenly over the lines, one operator per line before a second one. A file with a return mutant among its
+    candidates always gets one: when none was picked, it is added as one slot more, over `limit` (gate.md: no
+    return mutant means an AC patch must change a return value)."""
     quota, left = {path: 0 for path in per_file}, limit
     while left > 0:
         given = False
@@ -1657,6 +2043,9 @@ def pick_mutants(per_file, limit=AUTO_MAX):
             picked += spread(same, take - len(picked))
             if len(picked) >= take:
                 break
+        returns = [m for m in per_file[path] if m["op"].startswith("return ")]
+        if returns and not any(m["op"].startswith("return ") for m in picked):
+            picked.append(returns[0])               # one slot more: no operator or re-insert is given up for it
         chosen += sorted(picked, key=lambda m: (m["line"], m["rank"]))
     return chosen
 

@@ -2,6 +2,12 @@
 """Say where a task stands and which steps come next. Reads; never writes, never decides a result.
 
 Usage: next_step.py --root ROOT --slug SLUG [--skill DIR]
+       next_step.py do journal  --root ROOT --slug SLUG <kind> <text>
+       next_step.py do ro-state --root ROOT --slug SLUG [--verdict <k>]
+       next_step.py do bundle   --root ROOT --slug SLUG --agent claude|grok|antigravity
+                                --station plan|review|adjudication|rebuttal|images|t3|vote-Q<n>|merge
+                                (--seat a|b | --round <k>) [--suffix -retry|-retry<n>|-r<n>]
+                                [--prompt FILE] [--no-tools] [--low]
 
 ROOT is the main checkout (it owns .aas/), SLUG the task, DIR the skill
 whose scripts the printed commands name (default: this script's own skill
@@ -92,9 +98,65 @@ open needs_human lines. Every result comes from a script's output file
 when a file is missing the step that writes it comes next. The station text
 of SKILL.md and the reference files stays the rule: this is a map of it.
 
+The output also holds `checklist` (G4): references/checklists.md, the
+tier's section (a heading naming the tier) and its first numbered step that
+names the current station (`station <n>`, `stations <a>–<b>`), as {file,
+tier, station, step, text[, note]}; and `independence` (S2): {level,
+preflight, counted, why, config_line, merge_eligible}, `level` the lower of
+preflight.json's `independence` (an int or {level, why, config_line}) and the
+seats next_step counts (callable, confined, not the author's provider, no
+open reviewer_down:), `config_line` the .aas/config line that would raise it.
+A request change after the newest review (S1, build_prompt.request_changing:
+a `request:`, a `steer:` other than `land=`, an `unblocked:` that is no
+approval or resume, or a `spec:` line) makes that review not count: the task
+goes back through running to gating (or to ready when the spec voids the
+plan) and is reviewed again in a new round (each such change after a review
+adds one round, as a rework does).
+
+The `do` helpers each do one step the text already prescribes, with every
+check of that step kept; each prints one JSON object (exit 0) or `refused:
+<why>` on the error stream (exit 2), and none decides a result.
+  journal   checks `<kind>: <text>` against the forms of SKILL.md's journal
+            table (and unblock.md's `unblock[T<n>]`) and appends it with the
+            UTC time in front. Refused: an unknown kind or another form; a
+            second line where a text line would start a journal entry; a
+            credential or SEC-002 value; a journal not started by `session:
+            start`; a second `request:` or `narrowed:`; a `state:` that does
+            not start from the current state or is not a move of the state
+            table; a `spec:` without kind=, priority= and scope= before its
+            first AC; a `decision:` without class= and the four machine
+            fields changes_ac= widens_scope= user_visible= locked_path= (y|n),
+            a small one with a `y`, a big one with no earlier `vote_self:` of
+            its Q<n>, a Q<n> decided twice; an `unblocked:` that names an
+            N<k> the journal does not have, or resumes a stop it never wrote;
+            a lock that is not this session's (lock.py's own test); and any
+            line while a call is in flight (ro-before.txt newer than
+            ro-after.txt, reviewers.md step 4).
+  ro-state  writes $W/io/ro_state.sh, reviewers.md step 4's listing with the
+            real paths (root, evidence, journal, lock, the task's branch and
+            base, the worktree, the seats' checkouts and head copies; with
+            --verdict <k> the checkout $W/v<k>/base and its head copy), and
+            prints the before and after commands; refused while a call is in
+            flight with another script.
+  bundle    checks the prompt build_prompt.py wrote ($W/io/<station>-<agent>
+            [<suffix>].prompt.md, merge: merge-r<k>-<agent>.prompt.md):
+            parse_prompt with the seat's checkout, every spilled block there
+            with the size and sha256 its note names; the checkout prepared
+            (.aas/files.txt), a head copy for review and merge and none for a
+            challenge; the run directory not used yet; the agent callable and
+            confined in preflight.json; --no-tools only for Claude and only
+            with nothing spilled; --low only for Grok's one retry after an
+            exit 124 or 125. Then it copies the prompt into the checkout as
+            $P (.aas/<same name>, merge: .aas/merge-<agent>.prompt.md; a $P
+            an earlier run recorded is never replaced by other bytes) and
+            prints the exact `start` (reviewers.md step 5, the agent's
+            command of "The call commands" with the real paths, Claude's
+            --stdin) and `wait` commands, the nonce and the spilled blocks.
+
 Used at session start, on resume, and after each step when unsure.
 
-Exit codes: 0 printed; 2 bad arguments (no such root, a bad slug).
+Exit codes: 0 printed; 2 bad arguments (no such root, a bad slug), or a `do`
+helper refused.
 """
 import glob
 import hashlib
@@ -102,8 +164,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,6 +185,7 @@ PREFIXES = ("state", "request", "spec", "preflight", "derived", "plan_round", "p
             "session", "steer", "narrowed", "tmp", "reviewer_down", "reviewer_up", "decision", "vote_self",
             "repro", "budget_exceeded", "exited", "audit_rework", "root_cause", "split")
 LINE = re.compile(r"^(?:\S+\s+)?(" + "|".join(PREFIXES) + r"):\s*(.*)$")
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 PASSING = ("Consensus PASS", "PASS after adjudication", "PASS (tier S, one reviewer)",
            "PASS (tier XS, one reviewer)", "PASS (one independent reviewer)")
@@ -137,6 +202,15 @@ SCANNERS = (("gitleaks", 'python3 "$SKILL/scripts/run_logged.py" start "$G/scan-
             ("detect-secrets-hook", 'python3 "$SKILL/scripts/run_logged.py" start "$G/scan-detect-secrets" '
                                     '--register "$RUNS" --clean-env -- sh -c \'detect-secrets-hook --baseline '
                                     '.secrets.baseline $(git diff --name-only --diff-filter=AM "$0" HEAD)\' "$BASE"'))
+# review.md §8: the check of one review answer (station 5; `do bundle` prints it filled for its run).
+CHECK_TPL = ('python3 "$SKILL/scripts/check_review.py" check --answer "$EV/review-w<wave>-r<round>-<agent>.out" '
+             '--run-dir "$W/io/review-<agent>" --diff "$W/io/diff.txt" --receipt "$G/receipt.txt" --spec '
+             '"$W/io/spec.txt" --request "$W/io/request.txt" --plan "$ROOT/.aas/tasks/<slug>.plan.md" '
+             '--signatures "$EV/signatures.txt" --derived-signatures "$EV/signatures-derived.txt" --prompt '
+             '"$W/io/review-<agent>.prompt.md" --mechanical <the `mechanical` field of mech-score.json> --ev '
+             '"$EV" --repo <your worktree> --base <base sha> --head <head sha> --journal "$ROOT/.aas/tasks/<slug>.md" '
+             '--model <model>{stand}{prior} > '
+             '"$EV/review-w<wave>-r<round>-<agent>.check.json"; echo "exit $?"')
 WAIT_SCAN = ('python3 "$SKILL/scripts/run_logged.py" wait "$G/scan-{name}" --max 540 --total 1800 --idle 1200 '
              '--touch "$LOCK"')
 
@@ -212,15 +286,29 @@ class Task:
             found = LINE.match(raw.strip())
             if found:
                 self.lines.append((found.group(1), found.group(2).strip()))
+            elif STAMP.match(raw.strip()):
+                # S1: a stamped line next_step does not know is kept as "?" (only the request check reads it).
+                self.lines.append(("?", raw.strip()))
+            elif raw.strip() and self.lines and self.lines[-1][0] in ("request", "steer", "unblocked"):
+                # S1: a continuation line belongs to its entry (`steer: land=merge` with a next line is no land steer).
+                self.lines[-1] = (self.lines[-1][0], self.lines[-1][1] + "\n" + raw.rstrip())
         self.config = {}
         for raw in (read(os.path.join(root, ".aas", "config")) or "").splitlines():
             key, sep, value = raw.partition(":")
             if sep and re.fullmatch(r"\s*[a-z_]+\s*", key):
                 self.config.setdefault(key.strip(), value.strip())
         self.done, self.next, self.waiting = [], [], []
+        self.resuming = None
         self.state = self.spec = self.base = self.kind = self.author = self.head = self.short = None
         self.base_sha = self.fingerprint = self.g = self.receipt = self.w = None
         self.number, self.head_branch, self.pr_head, self.adopted = None, f"task/{slug}", None, None
+        # reviewers.md, Changing the author: after the k-th `unblocked: takeover by <agent> — approved by <human>`
+        # the new author starts from a clean branch `task/<slug>-r<k+1>` in the worktree `<slug>-r<k+1>`.
+        takeovers = sum(1 for p, t in self.lines if p == "unblocked" and re.match(r"takeover by \S+ — approved by ", t))
+        self.attempt = f"-r{takeovers + 1}" if takeovers else ""
+        if self.attempt:
+            self.head_branch = f"task/{slug}{self.attempt}"
+            self.wt = self.wt + self.attempt
         self.land = "merge" if self.config.get("land") == "merge" else "pr"
 
     # ---- the journal ----------------------------------------------------------------------------
@@ -610,6 +698,13 @@ class Task:
             return
         if state == "blocked":
             self.station = "blocked"
+            back = blocked_from(self.lines)
+            if back and back != "blocked" and (getattr(self, "resuming", None) or resumed_since_block(self.lines)):
+                # SKILL.md, States: a resume goes back to the <from> of the newest `<from> → blocked` line.
+                self.step(f"the stop is resumed: back to `{back}`, the state before blocked (SKILL.md, States; "
+                          "plan_approved stands)", self.J(f"state: blocked → {back} — resumed"))
+                self.step("then run next_step.py again for that state's station", None)
+                return
             self.blocked()
             return
         if state in ("new", "ready"):
@@ -642,9 +737,22 @@ class Task:
                 self.station4()
             return
         if state == "review":
+            changed = None if self.merged_pr() else self.request_changed_after_review()
             if self.merged_pr():
                 self.station = 8
                 self.station8()
+            elif changed and changed.startswith("spec:") and not self.approved():
+                self.station = 1
+                self.step(f"the spec changed after review ({changed}) and the plan is no longer approved: plan again "
+                          "(SKILL.md, States: a new spec: line that changes an AC or the scope)",
+                          self.J("state: review → ready — the spec changed after review"))
+                self.station1()
+            elif changed and self.gate_passed():
+                self.station = 5
+                self.step(f"the request changed after review ({changed}): station 5 again on the same head "
+                          "(SKILL.md, States: review → gating; the receipt of an unchanged head stands, no new gate)",
+                          self.J("state: review → gating — the request changed after review"))
+                self.station5()
             elif not self.gate_passed():
                 self.station = 6
                 self.head_moved()
@@ -671,8 +779,10 @@ class Task:
             self.step("and say why it ended, as far as you can see",
                       self.J("exited: session — <the reason you can see, or unknown>"))
         self.step("start the session", self.J("session: start <agent> <model>"))
+        self.resuming = stop
         if stop:
-            self.step(f"the last session stopped on {stop}: end that stop (SKILL.md, Resuming an unfinished task, step 1)",
+            self.step(f"the last session stopped on {stop}: end that stop (SKILL.md, Resuming an unfinished task, step 1)"
+                      + (" once the fault is gone" if stop == "infra" else ""),
                       self.J(f"unblocked: {stop} — resumed by <agent>"))
 
     def ended_at_pr(self):
@@ -740,6 +850,12 @@ class Task:
                 kind = (i, "t3")
         if kind and not self.after(kind[0], "unblocked"):
             return kind[1]
+        # unblock.md, infra: a T5 stop, `seats: none`, or no other agent callable writes no stop line, only the
+        # newest state line `<from> → blocked — infra …`.
+        # A needs_human: line written after that stop is a human's item: the stop waits for it, no resume offered.
+        i, text = self.newest("state")
+        if text and re.match(r"[a-z]+ → blocked — infra\b", text) and not self.after(i, "unblocked", "needs_human"):
+            return "infra"
         return None
 
     def pending_step(self):
@@ -764,9 +880,23 @@ class Task:
         if os.path.isfile(os.path.join(self.ev, "preflight.json")):
             self.done.append("preflight.json")
         else:
-            self.cmd("preflight: sandbox, agents, seats; then one `preflight:` journal line per agent",
-                     'python3 "$SKILL/scripts/preflight.py" check --root "$ROOT" --author <your agent> '
-                     '--out "$EV/preflight.json"', "reviewers.md, Preflight")
+            if not os.path.isdir(self.ev):
+                # The evidence directory stands before preflight, so a failed preflight still leaves its place.
+                self.step("make the evidence directory $EV", self.fill('mkdir -p "$EV"'), None)
+            earlier = sorted((p for p in glob.glob(os.path.join(glob.escape(os.path.join(self.root, ".aas", "tasks")),
+                                                                "*.evidence", "preflight.json"))
+                              if os.path.realpath(os.path.dirname(p)) != os.path.realpath(self.ev)),
+                             key=os.path.getmtime)
+            if earlier:                         # reviewers.md, Preflight: --reuse the newest of this repo's tasks
+                self.step("preflight: sandbox, agents, seats, reusing the newest earlier preflight.json of this repo "
+                          "(its results count only from this host, under 24 hours, same versions and policy); then "
+                          "one `preflight:` journal line per agent",
+                          self.fill('python3 "$SKILL/scripts/preflight.py" check --root "$ROOT" --author <your agent> '
+                                    '--out "$EV/preflight.json" --reuse ' + q(earlier[-1])), None)
+            else:
+                self.cmd("preflight: sandbox, agents, seats; then one `preflight:` journal line per agent",
+                         'python3 "$SKILL/scripts/preflight.py" check --root "$ROOT" --author <your agent> '
+                         '--out "$EV/preflight.json"', "reviewers.md, Preflight")
         for agent in AGENTS:
             reason = self.excluded(agent)
             if reason and not any(t.split()[:1] == [FILE_AGENT[agent]] and reason in t for _, t in self.all("reviewer_down")):
@@ -804,6 +934,10 @@ class Task:
         i, text = self.newest("plan_approved")
         return bool(text and f"sha256={sha256(self.plan)}" in text and not self.after(i, "spec", "narrowed"))
 
+    def approvals_voided(self):
+        """How many plan_approved: lines a later spec: or narrowed: line voided."""
+        return sum(1 for i, _ in self.all("plan_approved") if self.after(i, "spec", "narrowed"))
+
     def wave_round(self):
         """(wave, round, the newest plan_round text of that wave or None)."""
         rounds = []
@@ -812,7 +946,9 @@ class Task:
             if found:
                 rounds.append((i, int(found.group(1)), int(found.group(2)), text))
         if not rounds:
-            return 1, 1, None
+            # Tier XS and S write no plan_round: line. A spec:/narrowed: line after a plan_approved: opens a new wave
+            # all the same (SKILL.md, States: it clears plan_approved), so no file of the old wave is read again.
+            return self.approvals_voided() + 1, 1, None
         i, wave, rnd, text = rounds[-1]
         if self.after(i, "spec", "narrowed"):
             return wave + 1, 1, None
@@ -830,7 +966,8 @@ class Task:
             self.step("write the plan contract (plan.md §2) as the draft $ROOT/.aas/tasks/<slug>.plan.draft.md", None)
         selfcheck = os.path.join(self.ev, f"plan-selfcheck-w{wave}-r{rnd}.json")
         sc = load_json(selfcheck)
-        fresh = sc and sc.get("contract_sha256") in self.contract_hashes(self.draft)
+        fresh = sc and sc.get("contract_sha256") in self.contract_hashes(self.draft) and \
+            self.read_this_spec(sc)
         if not fresh:
             self.cmd(f"self-check the draft, wave {wave} round {rnd}",
                      'python3 "$SKILL/scripts/check_plan.py" selfcheck "$ROOT/.aas/tasks/<slug>.plan.draft.md" '
@@ -849,6 +986,17 @@ class Task:
                 self.step("fix the draft: a plan of tier XS or S converges on a PASS self-check", None)
             return
         self.challenge(wave, rnd, self.callable_agents(), sc)
+
+    def read_this_spec(self, data):
+        """E2E-3: a selfcheck or round file read the journal's newest `spec:`/`narrowed:` line (its `spec_mark`,
+        check_plan.spec_mark); an older one is run again after a new spec: or narrowed: line. Cannot tell
+        (check_plan not importable): False, so the step is printed again."""
+        try:
+            import check_plan
+            mark = check_plan.spec_mark(check_plan.load_journal(self.journal_path))
+        except Exception:                       # noqa: BLE001
+            return False
+        return isinstance(data, dict) and data.get("spec_mark") == mark
 
     def contract_hashes(self, path):
         text = read(path)
@@ -918,8 +1066,12 @@ class Task:
         if not calls:
             return
         names = " and ".join(FILE_AGENT[a] for a, _, _ in calls)
-        self.cmd(f"write $W/io/ro_state.sh (reviewers.md step 4), then the read-only listing before the {names} "
-                 "call" + ("s" if len(calls) > 1 else ""),
+        verdict = re.fullmatch(r"merge-r([1-9]\d*)", station)
+        self.step("write $W/io/ro_state.sh, reviewers.md step 4's listing with the real paths written in (next_step.py "
+                  "do ro-state; it refuses while a call is in flight)",
+                  self.fill('python3 -B "$SKILL/scripts/next_step.py" do ro-state --root "$ROOT" --slug <slug>'
+                            + (f" --verdict {verdict.group(1)}" if verdict else "")), None)
+        self.cmd(f"the read-only listing before the {names} call" + ("s" if len(calls) > 1 else ""),
                  'sh "$W/io/ro_state.sh" > "$W/io/ro-before.txt" 2>&1', "reviewers.md, step 4")
         for agent, seat, suffix in calls:
             name = FILE_AGENT[agent]
@@ -944,6 +1096,17 @@ class Task:
                  'sh "$W/io/ro_state.sh" > "$W/io/ro-after.txt" 2>&1\n'
                  'diff "$W/io/ro-before.txt" "$W/io/ro-after.txt"', "reviewers.md, After each call")
 
+    def bundle_step(self, name, station, seat=None, suffix="", k=None, no_tools=False):
+        """next_step.py do bundle: check the prompt and its spilled blocks against the seat's checkout, copy it as $P
+        (the same bytes as the copy above) and print the exact start and wait of reviewers.md step 5."""
+        where = f" --round {k}" if k else f" --seat {seat}"
+        self.step(f"check {name}'s prompt and its spilled blocks against its checkout and print the exact start "
+                  "command, the agent's command filled in (next_step.py do bundle; it refuses a used run directory, "
+                  "a missing or changed spilled block, an agent preflight did not show callable and confined)",
+                  self.fill(f'python3 -B "$SKILL/scripts/next_step.py" do bundle --root "$ROOT" --slug <slug> '
+                            f'--agent {name} --station {station}{where}' + (f" --suffix {suffix}" if suffix else "")
+                            + (" --no-tools" if no_tools else "")), None)
+
     def cleanup_checkouts(self, why, seats=None):
         """reviewers.md, After each call: `git worktree remove --force` for each head copy, then each checkout, then
         prune. Only the paths that exist are named; the text gives the command in words, so `text` is null."""
@@ -962,8 +1125,9 @@ class Task:
 
     def decisions_text(self):
         n = len(self.all("decision"))
-        return (f"DECISIONS holds the {n} decision: line(s) (big ones with the votes, small ones question and option)"
-                if n else "the task has no decision: line, so decisions.txt holds the one word `none`")
+        return (f"DECISIONS holds the {n} decision: line(s) (big ones with the votes, small ones question and option), "
+                "as build_prompt.py decisions-block printed them" if n else
+                "the task has no decision: line, so decisions.txt holds the one word `none` (decisions-block prints it)")
 
     def request_spec_blocks(self):
         """reviewers.md step 1: REQUEST and SPEC are built from the journal by build_prompt.py, never typed."""
@@ -973,6 +1137,11 @@ class Task:
         self.cmd("the SPEC block: the newest spec: line",
                  'python3 "$SKILL/scripts/build_prompt.py" spec-block --journal "$ROOT/.aas/tasks/<slug>.md" > '
                  '"$W/io/spec.txt"', "reviewers.md step 1")
+        # A5: check_review.py and done_check.py bind DECISIONS to build_prompt.decisions_block of the journal.
+        self.step("the DECISIONS block, built from the journal's decision: lines (never typed): "
+                  + self.decisions_text(),
+                  self.fill('python3 "$SKILL/scripts/build_prompt.py" decisions-block --journal '
+                            '"$ROOT/.aas/tasks/<slug>.md" > "$W/io/decisions.txt"'), None)
 
     def challenge(self, wave, rnd, agents, sc):
         tag = f"w{wave}-r{rnd}"
@@ -1009,8 +1178,8 @@ class Task:
         calls = [(a, s) for a, s in todo if not os.path.isfile(os.path.join(self.ev, f"plan-{tag}-{FILE_AGENT[a]}.out"))]
         if calls:
             self.request_spec_blocks()
-            self.step("write the blocks PLAN (the draft, failed_checks, open issues) and DECISIONS under $W/io/ "
-                      "(reviewers.md step 1, the block table): " + self.decisions_text(), None)
+            self.step("write the block PLAN (the draft, failed_checks, open issues) under $W/io/ (reviewers.md step 1, "
+                      "the block table); DECISIONS is the decisions-block output above: " + self.decisions_text(), None)
         for agent, seat in calls:
             name = FILE_AGENT[agent]
             self.checkout(seat, head=False)
@@ -1022,6 +1191,7 @@ class Task:
                                 f'--block DECISIONS="$W/io/decisions.txt" --block PLAN="$W/io/plan.txt" --spill-dir "$W/{seat}/base/.aas/blocks" --out '
                                 f'"$W/io/plan-{name}.prompt.md" && cp "$W/io/plan-{name}.prompt.md" '
                                 f'"$W/{seat}/base/.aas/plan-{name}.prompt.md"', ph), None)
+            self.bundle_step(name, "plan", seat)
         self.run_calls("plan", [(a, s, "") for a, s in calls])
         for agent, seat in todo:
             name = FILE_AGENT[agent]
@@ -1070,19 +1240,25 @@ class Task:
 
     # ---- stations 2 and 3 ---------------------------------------------------------------------
     def station2(self):
-        if self.adopted is not None:
-            if not self.head_branch:
-                self.step("save the PR as pr-<n>.json in the queue's evidence directory (handover.md, Landing open "
-                          "PRs): its headRefName is the branch to work on", None)
+        if os.path.isdir(os.path.join(self.wt, ".git")) or os.path.isfile(os.path.join(self.wt, ".git")):
+            # The worktree stands (a resumed session, a stop before the first commit): never add it again.
+            self.done.append(f"worktree {self.wt} exists")
+        elif self.adopted is not None:
+            missing = self.adopted_runs()
+            if not self.head_branch or missing:
+                self.step("the PR's head branch and whose code it is come from those runs only (done_check.py reads "
+                          "the run directories, never a JSON file with no run behind it): run them, then next_step.py "
+                          "again", None)
                 return
             self.cmd("an adopted PR works on its own head branch (SKILL.md station 2)",
                      'git -C "$ROOT" fetch origin && git -C "$ROOT" worktree add "$WT" -b <head branch> '
                      'origin/<head branch>', "SKILL.md station 2")
             self.cmd("copy the git-ignored local files (exit 2: needs_human; exit 3: worktree_files: lines)",
                      'python3 -B "$SKILL/scripts/worktree_files.py" copy "$ROOT" "$WT"', "SKILL.md station 2")
-        elif git(self.root, "rev-parse", "--verify", "-q", f"refs/heads/task/{self.slug}"):
+        elif git(self.root, "rev-parse", "--verify", "-q", f"refs/heads/{self.head_branch}"):
             self.cmd("the worktree is gone but its branch exists: add it back (no -b), then copy the local files "
-                     "and install again", 'git worktree add "$WT" task/<slug>', "SKILL.md, Resuming step 4", cd=self.root)
+                     "and install again", 'git worktree add "$WT" task/<slug>', "SKILL.md, Resuming step 4",
+                     {"<slug>": self.slug + self.attempt}, cd=self.root)
             self.cmd("copy the git-ignored local files (exit 2: needs_human; exit 3: worktree_files: lines)",
                      'python3 -B "$SKILL/scripts/worktree_files.py" copy "$ROOT" "$WT"', "SKILL.md station 2")
         else:
@@ -1090,11 +1266,47 @@ class Task:
                      "worktree_files: lines)",
                      'git fetch origin\ngit worktree add "$WT" -b task/<slug> origin/<base>\n'
                      'python3 -B "$SKILL/scripts/worktree_files.py" copy "$ROOT" "$WT"', "SKILL.md station 2",
-                     cd=self.root)
+                     {"<slug>": self.slug + self.attempt} if self.attempt else None, cd=self.root)
+            if self.attempt:
+                self.done.append(f"a change of author: a clean branch {self.head_branch} off the base, no code of the "
+                                 "old branch (reviewers.md, Changing the author)")
         self.step("install the dependencies in the worktree: the stack's frozen command that runs no package scripts, "
                   "through run_logged.py run --clean-env (SKILL.md station 2; the form of gate.md step 8)",
                   self.fill('(cd "$WT" && python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 --clean-env --touch '
                             '"$LOCK" -- <the frozen install of SKILL.md station 2>)'), None)
+
+    def adopted_runs(self):
+        """handover.md, PR → task: the run_logged.py runs of `gh pr view <n> --json …,author` ($LEV/pr-<n>.run) and
+        `gh api user` ($LEV/gh-user.run) in the queue's evidence directory $LEV, each collected and its out.log copied
+        to $LEV/pr-<n>.json and $LEV/gh-user.json. Prints the steps of each one missing; returns how many are."""
+        n = re.fullmatch(r"pr-(\d+)", self.slug).group(1)
+        levs = sorted(glob.glob(os.path.join(glob.escape(self.tasks), "land-*.evidence")))
+        with_pr = [d for d in levs if os.path.isfile(os.path.join(d, f"pr-{n}.json"))]
+        lev = (with_pr or levs or [None])[-1]
+        runs = ((f"pr-{n}", f"gh pr view {n} --json number,title,body,state,headRefName,headRefOid,baseRefName,"
+                            "isCrossRepository,closingIssuesReferences,author", 120),
+                ("gh-user", "gh api user", 120))
+        missing = 0
+        for name, gh, limit in runs:
+            if lev and os.path.isfile(os.path.join(lev, f"{name}.run", "exit")) and \
+                    os.path.isfile(os.path.join(lev, f"{name}.json")):
+                self.done.append(f"{name}.run")
+                continue
+            missing += 1
+            if lev:
+                run, err, out = (q(os.path.join(lev, f"{name}{ext}")) for ext in (".run", ".err", ".json"))
+                log = q(os.path.join(lev, f"{name}.run", "out.log"))
+            else:
+                run, err, out, log = (self.fill(f'"$ROOT/.aas/tasks/land-<YYYYMMDD-HHMM>.evidence/{name}{ext}"')
+                                      for ext in (".run", ".err", ".json", ".run/out.log"))
+            if not (lev and os.path.isdir(os.path.join(lev, f"{name}.run"))):     # a started run is only waited on
+                self.step(f"{name}: `{gh}` through run_logged.py in the queue's evidence directory $LEV (handover.md, "
+                          "PR → task)", f'python3 {q(os.path.join(self.skill, "scripts", "run_logged.py"))} start '
+                                        f'{run} --err {err} -- {gh}', None)
+            self.step("collect it (repeat while it exits 75), then copy its out.log beside it as the JSON the other "
+                      "steps read", f'python3 {q(os.path.join(self.skill, "scripts", "run_logged.py"))} wait {run} '
+                                    f'--max {limit} && cp {log} {out}', None)
+        return missing
 
     def guard_tests(self):
         """The plan's guard and existing_unchanged entries (not visual) with a name and a cmd, as {name, cmd}, each
@@ -1174,9 +1386,37 @@ class Task:
     def production_paths(self):
         return [str(p) for p in (self.plan_json or {}).get("production_paths") or [] if isinstance(p, str)]
 
+    def receipt_needs_human(self):
+        """gate.md step 7 and 10: the direct-exit lines receipt.json `needs_human` asks for (a `cmd-*` run killed at
+        gate_total_minutes), when receipt.json belongs to this receipt.txt (its `receipt_sha256`); else []."""
+        path = (self.receipt or {}).get("path")
+        data = load_json(os.path.join(os.path.dirname(path), "receipt.json")) if path else None
+        if not isinstance(data, dict) or not isinstance(data.get("needs_human"), list):
+            return []
+        try:
+            with open(path, "rb") as handle:
+                if hashlib.sha256(handle.read()).hexdigest() != data.get("receipt_sha256"):
+                    return []
+        except OSError:
+            return []
+        return [x for x in data["needs_human"] if isinstance(x, str) and x.startswith("needs_human: ")]
+
     def station4(self):
         if self.receipt and self.receipt.get("result"):
             self.done.append(f"receipt {self.receipt['result']} on {self.short}")
+            direct = [] if self.receipt["result"] == "CLEAR" else self.receipt_needs_human()
+            if direct:
+                # unblock.md, class `timeout`: a direct exit, never the ladder; only a human edits .aas/config.
+                asked = {t for _, t in self.all("needs_human")}
+                for line in direct:
+                    text = line[len("needs_human: "):]
+                    if text not in asked:
+                        self.step("the receipt asks for a direct exit (unblock.md, timeout): write its line",
+                                  self.J(line))
+                self.step("stop: only a human edits .aas/config; gate again once the line is closed",
+                          None if self.state == "blocked" else
+                          self.J(f"state: {self.state or 'gating'} → blocked — needs_human"))
+                return
             b = self.budget()
             self.cmd("the budget of the root task, its subtasks included, and the failure's digest; exit 1: the budget "
                      "is spent, 3: the same failure 3 times in a row",
@@ -1216,13 +1456,39 @@ class Task:
                   "of the base's sources, one run directory $G/cmd-<n> each (the commands below, per command)", None)
         # gate.md step 8, "Guards are shown to run": kind refactor or config, and an adopted PR not of kind behaviour.
         guard = self.kind in ("refactor", "config") or (self.adopted is not None and self.kind != "behaviour")
+        if self.tier != "S" and mode == "scoped":
+            # gate.md step 7, "What tests of the changed area means": the dependant set runs as $G/dependants unless
+            # the test command computes it itself; a scoped receipt without it is UNVERIFIED.
+            self.step("step 7, scoped mode: the dependants of the changed code, unless the test command computes them "
+                      "itself (--findRelatedTests, vitest related, nx affected, a ...[origin/<base>] filter); the "
+                      "scoped test command must then run every test file its output names (gate.md, the per-stack "
+                      "table; a command whose ||, ;, & or |& hides its exit code is UNVERIFIED)",
+                      self.fill('(cd "$WT" && python3 "$SKILL/scripts/run_logged.py" start "$G/dependants" --register '
+                                '"$RUNS" --clean-env -- <the stack\'s dependants command>)'), None)
+            self.step("collect it: repeat while it exits 75",
+                      self.fill('python3 "$SKILL/scripts/run_logged.py" wait "$G/dependants" --max 540 --total 3600 '
+                                '--idle 1200 --touch "$LOCK"'), None)
+            guards = {t["name"] for t in self.guard_tests()}
+            files = sorted({str(t.get("test_path")) for t in (self.plan_json or {}).get("red_green_tests") or []
+                            if isinstance(t, dict) and t.get("name") in guards and t.get("test_path")})
+            if guards:
+                self.step("the scoped test command also runs the plan's existing_unchanged and guard tests"
+                          + (f" (their files: {', '.join(files)})" if files else "") + ", verbose enough to print "
+                          "each passing test's name (pytest -v, python -m unittest -v, go test -v, jest --verbose), "
+                          "or the receipt cannot find them green on HEAD (gate.md step 7)", None)
         if self.tier != "S":
-            self.cmd("step 7: one command of the base (role and FILE:LINE of its source)",
+            self.cmd("step 7: one command of the base (role and source: FILE:LINE, `standard` for the stack's default "
+                     "runner, or `.aas/config:<n>` for a gate_cmd: line); kind refactor or config: the plan's "
+                     "existing_unchanged tests in a verbose run that names each passing test (pytest -v, unittest -v, "
+                     "go test -v, jest --verbose)",
                      'python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-1" --register "$RUNS" --role <role> '
                      '--source <FILE:LINE> --clean-env -- <command…>', "gate.md step 7", cd=True)
+            # gate.md step 7: --total is gate_total_minutes × 60 (SKILL.md config, default 60).
+            minutes = str(self.config.get("gate_total_minutes") or "60").strip()
+            total = int(minutes) * 60 if minutes.isdigit() and int(minutes) > 0 else 3600
             self.cmd("collect it: repeat while it exits 75",
-                     'python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-1" --max 540 --total 1800 --idle 1200 '
-                     '--touch "$LOCK"', "gate.md step 7")
+                     'python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-1" --max 540 --total ' + str(total) +
+                     ' --idle 1200 --touch "$LOCK"', "gate.md step 7")
         if self.tier != "S" or guard:
             self.cmd("step 8: ORACLE.json from the approved plan (--setup: the frozen install of station 2)",
                      'python3 "$SKILL/scripts/check_plan.py" oracle-spec "$ROOT/.aas/tasks/<slug>.plan.md" --journal '
@@ -1255,8 +1521,10 @@ class Task:
             self.cmd("collect it: repeat while it exits 75",
                      'python3 "$SKILL/scripts/run_logged.py" wait "$G/mutation-auto" --max 540 --total 3600 '
                      '--idle 900 --touch "$LOCK"', "gate.md step 8")
-        elif self.tier == "L" or (self.tier == "M" and self.kind == "behaviour"):
-            self.cmd("step 8: the mechanical mutants, after red_green=proven (tier M behaviour, L)",
+        elif self.tier == "L" or (self.tier in ("M", "XS") and self.kind == "behaviour"):
+            # gate.md step 8, Mutation check: tier XS of kind behaviour runs the same call (the per-file rule).
+            self.cmd("step 8: the mechanical mutants, after red_green=proven (tier M behaviour, L; tier XS behaviour: "
+                     "a kill in every changed production file that has a mutant)",
                      'python3 "$SKILL/scripts/run_logged.py" start "$G/mutation-auto" --register "$RUNS" '
                      '--clean-env -- python3 "$SKILL/scripts/oracle.py" mutate --auto --base "$BASE" --spec '
                      '"$G/ORACLE.json" --out "$EV/mutation-auto.json"', "gate.md step 8", cd=True)
@@ -1265,26 +1533,91 @@ class Task:
                      '--idle 900 --touch "$LOCK"', "gate.md step 8")
         areas = {str(a).upper() for a in (self.plan_json or {}).get("risk_areas") or [] if isinstance(a, str)}
         proof = self.tier != "S" and "UI" not in areas
-        self.cmd(f"step 10: the receipt ({mode} mode); one --gate-file <path> per script of step 4's list; --runs-register: every "
-                 "run the register lists must still exist" + ("; --proof-not-needed \"<reason>\" when no image is "
+        self.cmd(f"step 10: the receipt ({mode} mode); one --gate-file <path> per script of step 4's list; --source only "
+                 "for a run directory that does not record its own (run_logged.py start --source, step 7), else "
+                 "leave it out; --runs-register: every run the register lists must still exist" + ("; --proof-not-needed \"<reason>\" when no image is "
                                                               "needed (no UI area), else capture the proof (step 6)"
                                                               if proof else ""),
                  'python3 "$SKILL/scripts/gate_receipt.py" "$G" --repo "$WT" --base "$BASE" --journal '
                  '"$ROOT/.aas/tasks/<slug>.md" --plan "$ROOT/.aas/tasks/<slug>.plan.md" --mode <scoped|full> --runs "$G" '
                  '--gate-file <path> --runs-register "$RUNS"' + (' --proof-not-needed "<reason>"' if proof else ""),
                  "gate.md step 10", {"<scoped|full>": mode}, cd=True)
+        self.step("gate.md step 10's optional flag, only for a run directory that records no source of its own: "
+                  "add one `--source <FILE:LINE | standard | .aas/config:<n>>` per such source line to the receipt "
+                  "command above (gate.md:513-516's fenced form)",
+                  "[--source <FILE:LINE | standard | .aas/config:<n>>]…", None)
         self.step("write the gate line", self.J(f"gate: <CLEAR|BLOCKED|UNVERIFIED> head={self.head} mode={mode} — "
                                                 "<reason>"))
 
     def review_round(self):
-        """(plan wave, review round): the first review is round 1, each rework after the approval adds one."""
-        wave = 1
+        """(plan wave, review round): the first review is round 1, each rework after the approval adds one, and so
+        does a request change after a review (S1: that review's answers stay as they are; the new one is a new
+        round, so no evidence file is overwritten)."""
+        wave = None
         for _, text in self.all("plan_round"):
             found = re.search(r"wave=(\d+)", text)
             if found:
                 wave = int(found.group(1))
+        if wave is None:                        # tier XS or S: the wave of the approved plan (wave_round)
+            wave = self.approvals_voided() + 1
         i, _ = self.newest("plan_approved")
-        return wave, 1 + len(self.after(i, "audit_rework"))
+        rnd, reviewed = 1, False
+        for _, prefix, text in self.after(i, *PREFIXES, "?"):
+            if prefix == "audit_rework":
+                rnd, reviewed = rnd + 1, False
+            elif prefix == "review" or (prefix == "call" and text.startswith("review ")):
+                reviewed = True
+            elif reviewed and self.changes_request(prefix, text):
+                rnd, reviewed = rnd + 1, False
+        return wave, rnd
+
+    @staticmethod
+    def changes_request(prefix, text):
+        """S1 (build_prompt.request_changing, shared with done_check.py): a `spec:` line, a `request:` line, a
+        `steer:` other than `land=`, an `unblocked:` that is no approval or resume. Unknown: it changes it."""
+        if prefix in ("spec", "narrowed"):
+            return True
+        try:
+            import build_prompt
+            if prefix == "?":                   # a stamped line next_step does not know: build_prompt decides
+                return build_prompt.request_changing(text)
+            return build_prompt.request_changing((prefix, text))
+        except Exception:                       # noqa: BLE001  (cannot tell: treat it as a change, never as none)
+            return prefix in ("request", "steer", "unblocked", "?")
+
+    def review_start(self):
+        """S1, the same rule as done_check.py: the line index where the newest review began, the EARLIEST of the
+        seats' newest `call: review …` lines (of the newest wave and round their answer files name, when they name
+        one); with no call line, the newest `review:` line; None before any review."""
+        calls = []
+        for i, text in self.all("call"):
+            if not text.startswith("review "):
+                continue
+            parts = text.split()
+            found = re.search(r"review-w(\d+)-r(\d+)-", text)
+            calls.append((i, parts[1] if len(parts) > 1 else "", (int(found.group(1)), int(found.group(2)))
+                          if found else None))
+        if calls:
+            named = [c[2] for c in calls if c[2] is not None]
+            if named:
+                calls = [c for c in calls if c[2] == max(named)]
+            newest = {}
+            for i, agent, _ in calls:
+                newest[agent] = max(i, newest.get(agent, i))
+            return min(newest.values())
+        reviews = [i for i, _ in self.all("review")]
+        return max(reviews) if reviews else None
+
+    def request_changed_after_review(self):
+        """G7, S1: the first line after the newest review began (review_start) that changes the request the
+        reviewers saw, as `<prefix>: <text>`; None when there is none or no review yet."""
+        start = Task.review_start(self)
+        if start is None:
+            return None
+        for _, prefix, text in self.after(start, *PREFIXES, "?"):
+            if self.changes_request(prefix, text):
+                return f"{prefix}: {text[:100]}"
+        return None
 
     def station5(self):
         self.done.append(f"gate {self.receipt['result']} on {self.short}")
@@ -1293,9 +1626,16 @@ class Task:
             self.cmd("the mechanical score", 'python3 "$SKILL/scripts/mech_score.py" --static "$G/static.txt" '
                      '--receipt "$G/receipt.txt" > "$EV/mech-score.json"; echo "exit $?"', "review.md §2")
         merged = self.merged
+        changed = self.request_changed_after_review()
+        if changed and merged and same_commit(merged.get("head"), self.pr_head) and merged.get("diff") == self.bind_diff():
+            self.step(f"the request changed after review ({changed}): the reviewers did not see it, so this review "
+                      "does not count; review again in a new round (S1, done_check.py refuses it otherwise)", None)
+            merged = None
         if merged and same_commit(merged.get("head"), self.pr_head) and merged.get("diff") == self.bind_diff():
             self.done.append(f"review-merged.json {merged.get('result')}")
             result = str(merged.get("result"))
+            if result in PASSING or result == "REWORK":
+                self.merged_lines(merged)
             if result in PASSING:
                 self.step("the review passed on this diff: open the PR (station 6)",
                           self.J("state: gating → review — review " + result))
@@ -1361,15 +1701,14 @@ class Task:
                  '--block DECISIONS="$W/io/decisions.txt" --block PLAN="$ROOT/.aas/tasks/<slug>.plan.md" '
                  '--block PLAN_LISTS="$W/io/plan-lists.txt" --block RECEIPT="$W/io/receipt.txt" --block DIFF="$W/io/diff.txt" --spill-dir "$W/a/base/.aas/blocks" '
                  '--out "$W/io/review-grok.prompt.md"')
-        check_tpl = ('python3 "$SKILL/scripts/check_review.py" check --answer "$EV/review-w<wave>-r<round>-<agent>.out" '
-                     '--run-dir "$W/io/review-<agent>" --diff "$W/io/diff.txt" --receipt "$G/receipt.txt" --spec '
-                     '"$W/io/spec.txt" --request "$W/io/request.txt" --plan "$ROOT/.aas/tasks/<slug>.plan.md" '
-                     '--signatures "$EV/signatures.txt" --derived-signatures "$EV/signatures-derived.txt" --prompt '
-                     '"$W/io/review-<agent>.prompt.md" --mechanical <the `mechanical` field of mech-score.json> --ev '
-                     '"$EV" --repo <your worktree> --base <base sha> --head <head sha> --model <model>{stand}{prior} > '
-                     '"$EV/review-w<wave>-r<round>-<agent>.check.json"; echo "exit $?"')
+        check_tpl = CHECK_TPL
         # From review round 2 on (review.md §8): the PRIOR_FINDINGS block and --prior, --prior-findings, --prior-severity.
-        prior = self.prior_findings() if rnd > 1 else None
+        prior = (self.prior_findings() or None) if rnd > 1 else None    # a round from a request change has none
+        sfx = f"-r{rnd}" if rnd > 1 else ""     # round 2 on: its own run directories and prompts, nothing overwritten
+        if sfx:
+            build = build.replace('review-grok.prompt.md"', f'review-grok{sfx}.prompt.md"')
+            check_tpl = check_tpl.replace('"$W/io/review-<agent>" ', f'"$W/io/review-<agent>{sfx}" ').replace(
+                '"$W/io/review-<agent>.prompt.md"', f'"$W/io/review-<agent>{sfx}.prompt.md"')
         prior_flags = ""
         if prior is not None:
             build = build.replace(' --block DIFF="$W/io/diff.txt"',
@@ -1391,7 +1730,7 @@ class Task:
                     self.done.append(os.path.basename(retry))
                     checks.append(name + "-retry")
                 elif str((load_json(check) or {}).get("verdict")) == "INCONCLUSIVE":
-                    self.reask(name, agent, seat, build, check_tpl.format(stand=stand, prior=prior_flags), cph)
+                    self.reask(name, agent, seat, build, check_tpl.format(stand=stand, prior=prior_flags), cph, sfx)
                     checks.append(name + "-retry")
                 else:
                     checks.append(name)
@@ -1407,8 +1746,9 @@ class Task:
                      'python3 "$SKILL/scripts/check_review.py" plan-lists --plan "$ROOT/.aas/tasks/<slug>.plan.md" '
                      '--diff "$W/io/diff.txt" --signatures "$EV/signatures.txt" --derived-signatures '
                      '"$EV/signatures-derived.txt" > "$W/io/plan-lists.txt"', "reviewers.md step 1")
-            self.step("write the blocks RECEIPT (it starts with $G/receipt.txt unchanged) and DECISIONS under $W/io/ "
-                      "(reviewers.md step 1, the table): " + self.decisions_text() + "; PLAN is the plan file itself, "
+            self.step("write the block RECEIPT (it starts with $G/receipt.txt unchanged) under $W/io/ (reviewers.md "
+                      "step 1, the table); DECISIONS is the decisions-block output above: " + self.decisions_text()
+                      + "; PLAN is the plan file itself, "
                       "unchanged; the read budget is review.md §4's, 12 plus 4 per changed file, at most 60: "
                       + (f"{budget} for this diff" if budget else "count the diff's files") + ". build_prompt.py refuses a review without REQUEST, SPEC, "
                       "PLAN, RECEIPT and DIFF" + (": tier XS too" if self.tier == "XS" else ""), None)
@@ -1418,29 +1758,31 @@ class Task:
                       "category, location, description; no reviewer, score or verdict (review.md §3)", None)
         for agent, seat, name in calls:
             self.checkout(seat, head=True)
-            if prior is None:
+            if prior is None and not sfx:
                 self.cmd(f"build {name}'s prompt", build.replace("grok", name).replace("$W/a/", f"$W/{seat}/"),
                          "reviewers.md step 1")
-            else:                               # reviewers.md's form has no PRIOR_FINDINGS block: `text` is null
-                self.step(f"build {name}'s prompt with the PRIOR_FINDINGS block (review round {rnd})",
+            else:                               # the round's names, the PRIOR_FINDINGS block: `text` is null
+                self.step(f"build {name}'s prompt (review round {rnd}: the prompt {name}{sfx}"
+                          + (", with the PRIOR_FINDINGS block" if prior is not None else "") + ")",
                           self.fill(build.replace("grok", name).replace("$W/a/", f"$W/{seat}/")), None)
             self.step("copy it into its checkout: this is $P (reviewers.md step 3)",
-                      self.fill(f'cp "$W/io/review-{name}.prompt.md" "$W/{seat}/base/.aas/review-{name}.prompt.md"'),
-                      None)
-        self.run_calls("review", [(a, s, "") for a, s, _ in calls])
+                      self.fill(f'cp "$W/io/review-{name}{sfx}.prompt.md" '
+                                f'"$W/{seat}/base/.aas/review-{name}{sfx}.prompt.md"'), None)
+            self.bundle_step(name, "review", seat, suffix=sfx)
+        self.run_calls("review", [(a, s, sfx) for a, s, _ in calls])
         for agent, seat, name, cph, stand in todo:
             if (agent, seat, name) in calls:
                 self.step(f"copy {name}'s answer untouched",
-                          self.fill(f'cp "$W/io/review-{name}/out.log" "$EV/review-w<wave>-r<round>-{name}.out"', ph),
-                          None)
-            if prior is None:
+                          self.fill(f'cp "$W/io/review-{name}{sfx}/out.log" "$EV/review-w<wave>-r<round>-{name}.out"',
+                                    ph), None)
+            if prior is None and not sfx:
                 self.cmd(f"check {name}'s answer", check_tpl.format(stand=stand, prior=""), "review.md §8", cph)
             else:                               # review.md §8 gives the round-2 flags in words: `text` is null
-                self.step(f"check {name}'s answer (review round {rnd}: --prior, --prior-findings, one --prior-severity "
-                          "per F<k>; review.md §8)", self.fill(check_tpl.format(stand=stand, prior=prior_flags), cph),
-                          None)
+                self.step(f"check {name}'s answer (review round {rnd}: its run directory and prompt {name}{sfx}"
+                          + ("; --prior, --prior-findings, one --prior-severity per F<k>" if prior is not None else "")
+                          + "; review.md §8)", self.fill(check_tpl.format(stand=stand, prior=prior_flags), cph), None)
             self.call_line("review", name, "<the check verdict>",
-                           os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.out"), f"review-{name}")
+                           os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.out"), f"review-{name}{sfx}")
         merge = ('python3 "$SKILL/scripts/check_review.py" merge --a "$EV/<…>-<agent A>.check.json" --b '
                  '"$EV/<…>-<agent B>.check.json" --head <head sha> --diff <the 64-hex fingerprint> --receipt '
                  '"$G/receipt.txt" --journal "$ROOT/.aas/tasks/<slug>.md" > "$EV/review-merged.json"')
@@ -1455,6 +1797,30 @@ class Task:
         self.step("write one review: line per reviewer",
                   self.J(f"review: <reviewer> <verdict> P0=<n> P1=<n> head={self.head} diff={self.bind_diff()}"))
 
+    def merged_lines(self, merged):
+        """The journal lines a merged review result asks for, each until the journal has it: one `review:` line per
+        reviewer of review-merged.json (the bare agent name, its verdict and counts, this head and diff), and every
+        `needs_human:` entry the merge lists (a stand-in or one-independent PASS, STORE-EXT-PAY, …)."""
+        head, diff = merged.get("head") or self.head, merged.get("diff") or self.bind_diff()
+        written = [t for _, t in self.all("review")]
+        for seat in merged.get("reviewers") or []:
+            if not isinstance(seat, dict) or not seat.get("agent"):
+                continue
+            name = FILE_AGENT.get(seat["agent"], seat["agent"])
+            if any(t.split()[:1] == [name] and f"diff={diff}" in t and same_commit(
+                    (re.search(r"head=(\S+)", t) or [None, None])[1], head) for t in written):
+                continue
+            self.step(f"write {name}'s review: line (SKILL.md journal table; the values of review-merged.json)",
+                      self.J(f"review: {name} {seat.get('verdict')} P0={seat.get('P0')} P1={seat.get('P1')} "
+                             f"head={head} diff={diff}"))
+        asked = {t for _, t in self.all("needs_human")}
+        for item in merged.get("needs_human") or []:
+            text = str(item).strip()
+            if text.startswith("needs_human: "):
+                text = text[len("needs_human: "):]
+            if text and text not in asked:
+                self.step("write the needs_human: line the merge lists (review.md §10)", self.J(f"needs_human: {text}"))
+
     def prior_findings(self):
         """[(F<k>, P0|P1|P2 or None)] of the audit_rework: lines since plan_approved (review.md §3: F1..Fn as numbered
         there), in order, each id once."""
@@ -1467,7 +1833,7 @@ class Task:
                     out.append((fid, sev or None))
         return out
 
-    def reask(self, name, agent, seat, build, check_tpl, cph):
+    def reask(self, name, agent, seat, build, check_tpl, cph, sfx=""):
         """review.md §8, Inconclusive: the same prompt built again with a REASK block (the check file's `reask`
         text), the same agent in a new run directory `…-retry`, the answer `…-retry.out` checked with that prompt and
         --first the first check file. The text gives these changes in words, so `text` is null."""
@@ -1475,27 +1841,29 @@ class Task:
         self.step(f"{name}'s answer is INCONCLUSIVE: ask once more (review.md §8); its reask text as the REASK block",
                   self.fill('python3 -c \'import json, sys; print(json.load(open(sys.argv[1]))["reask"])\' '
                             + first + ' > "$W/io/reask-<agent>.txt"', cph), None)
+        again = sfx + "-retry"
         self.step(f"build {name}'s prompt again: the same blocks plus REASK",
                   self.fill(build.replace("grok", name).replace("$W/a/", f"$W/{seat}/").replace(
                       ' --spill-dir', ' --block REASK="$W/io/reask-<agent>.txt" --spill-dir').replace(
-                      f'review-{name}.prompt.md"', f'review-{name}-retry.prompt.md"'), cph), None)
+                      f'review-{name}{sfx}.prompt.md"', f'review-{name}{again}.prompt.md"'), cph), None)
         self.step("copy it into its checkout: this is $P of the re-ask",
-                  self.fill(f'cp "$W/io/review-{name}-retry.prompt.md" "$W/{seat}/base/.aas/review-{name}-retry.prompt.md"'),
-                  None)
-        self.start_wait("review", agent, seat, "-retry")
+                  self.fill(f'cp "$W/io/review-{name}{again}.prompt.md" '
+                            f'"$W/{seat}/base/.aas/review-{name}{again}.prompt.md"'), None)
+        self.bundle_step(name, "review", seat, suffix=again)
+        self.start_wait("review", agent, seat, again)
         self.step(f"copy {name}'s second answer untouched beside the first",
-                  self.fill(f'cp "$W/io/review-{name}-retry/out.log" "$EV/review-w<wave>-r<round>-{name}-retry.out"',
+                  self.fill(f'cp "$W/io/review-{name}{again}/out.log" "$EV/review-w<wave>-r<round>-{name}-retry.out"',
                             cph), None)
         retry = check_tpl.replace('<agent>.out"', '<agent>-retry.out"').replace(
-            '"$W/io/review-<agent>" ', '"$W/io/review-<agent>-retry" ').replace(
-            '"$W/io/review-<agent>.prompt.md"', '"$W/io/review-<agent>-retry.prompt.md"').replace(
+            f'"$W/io/review-<agent>{sfx}" ', f'"$W/io/review-<agent>{again}" ').replace(
+            f'"$W/io/review-<agent>{sfx}.prompt.md"', f'"$W/io/review-<agent>{again}.prompt.md"').replace(
             ' > "$EV/review-w<wave>-r<round>-<agent>.check.json"',
             f' --first {first} > "$EV/review-w<wave>-r<round>-<agent>-retry.check.json"')
         self.step(f"check the re-ask with its own prompt and --first the first check (review.md §8)",
                   self.fill(retry, cph), None)
         self.call_line("review", name, "<the check verdict>",
                        os.path.join(self.ev, f"review-w{cph['<wave>']}-r{cph['<round>']}-{name}-retry.out"),
-                       f"review-{name}-retry")
+                       f"review-{name}{again}")
 
     # ---- stations 6, 7, 8 -----------------------------------------------------------------------
     def head_moved(self):
@@ -1513,15 +1881,40 @@ class Task:
         self.done.append("review passed")
         if self.base_moved():
             self.trial_merge_step()
+        body = os.path.join(self.ev, "pr-body.md")
+        if not os.path.isfile(body):
+            receipt = (self.receipt or {}).get("path")
+            self.step("write the PR body as $EV/pr-body.md (handover.md, PR body; checklists.md PR)"
+                      + ("; tier XS too: a line `receipt_sha256: <sha256 of $G/receipt.txt>` and every decision: line "
+                         "of the journal verbatim" if self.tier == "XS" else "") + "; keep the current body there",
+                      (f"shasum -a 256 {q(receipt)} | cut -d' ' -f1" if receipt and self.tier == "XS" else None), None)
+        else:
+            self.done.append("$EV/pr-body.md")
+        visibility = os.path.join(self.ev, "repo-visibility.json")
+        self.step("before anything leaves (the first push, a comment): read the repo's visibility (handover.md, "
+                  "Personal data on a public repo)" + (" — done" if os.path.isfile(visibility) else ""),
+                  None if os.path.isfile(visibility) else
+                  self.fill('python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --touch "$LOCK" --out '
+                            '"$EV/repo-visibility.json" --err "$EV/repo-visibility.err" -- gh repo view --json '
+                            'visibility'), None)
+        vis = str((load_json(visibility) or {}).get("visibility", "")).upper() if os.path.isfile(visibility) else ""
+        if vis not in ("PRIVATE", "INTERNAL"):
+            self.step("not PRIVATE or INTERNAL (or not read yet): scan what would leave; exit 1 or 2: push and post "
+                      "nothing, the task is `evidence: local` for this head (handover.md)",
+                      self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan '
+                                + ('"$EV/bundle" ' if self.tier != "XS" else "") + '"$EV/pr-body.md"'), None)
         self.step("push the branch, never with force (SKILL.md station 6)",
                   f"cd {q(self.wt)} && " + self.fill("git push origin <head branch>"), None)
         if not self.number:
-            self.step("open the PR with handover.md's body (gh pr create), then write the `pr:` line", None)
+            self.step("open the PR with that body", self.fill(
+                f'gh pr create --base {self.base or "<base>"} --head <head branch> --title "<title>" '
+                '--body-file "$EV/pr-body.md"'), None)
             self.step("record it", self.J("pr: #<n> <url>"))
         if self.tier == "XS":
             self.done.append("tier XS: no evidence branch, no evidence bundle (SKILL.md, Runbook per tier)")
         else:
-            self.step("push the evidence pieces of the tier (handover.md, Evidence bundle)", None)
+            self.step("push the evidence pieces of the tier (handover.md, Evidence bundle), only after the scan "
+                      "above passed or the repo is PRIVATE or INTERNAL", None)
         minutes = str(self.config.get("ci_wait_minutes") or "30").strip()      # SKILL.md, config: default 30
         total = str(int(minutes) * 60) if minutes.isdigit() and int(minutes) > 0 else "<ci_wait_minutes × 60>"
         self.step("wait for the PR's CI checks, at most ci_wait_minutes, through run_logged.py (SKILL.md station 6)",
@@ -1710,6 +2103,7 @@ class Task:
             self.cmd(f"the verdict of round {k} is MALFORMED: move it aside (never redirect onto the --first file) "
                      f"and ask {agent} once more", 'mv "$EV/merge-verdict-r<k>.json" "$EV/merge-verdict-r<k>-malformed.json"',
                      "reviewers.md, The merge verdict (MALFORMED)", {"<k>": k})
+            self.bundle_step(agent, "merge", k=k, suffix="-retry", no_tools=agent == "claude")
             self.step(f"call {agent} again with the same prompt ($P) in the run directory $W/io/merge-r{k}-{agent}-retry "
                       "(reviewers.md step 5); copy the answer untouched",
                       self.fill(f'cp "$W/io/merge-r{k}-{agent}-retry/out.log" "$EV/merge-r{k}-{agent}-retry.out"'), None)
@@ -1760,6 +2154,7 @@ class Task:
         self.cmd("copy it into the checkout: this is $P (reviewers.md step 3)",
                  'cp "$W/io/merge-r<k>-<agent>.prompt.md" "<checkout>/.aas/merge-<agent>.prompt.md"',
                  "reviewers.md, The merge verdict", dict(ph, **{"<checkout>": f"{self.w}/{seat}/base" if self.w else None}))
+        self.bundle_step(name, "merge", k=k, no_tools=agent == "claude")
         self.start_wait(f"merge-r{k}", agent, seat)
         self.cmd("copy the answer untouched", 'cp "$W/io/merge-r<k>-<agent>/out.log" "$EV/merge-r<k>-<agent>.out"',
                  "reviewers.md, The merge verdict", ph)
@@ -1852,6 +2247,82 @@ class Task:
             self.step("a blocked task still writes the report and the handover line (handover.md, closing steps 3, "
                       "4, 6)", self.J("handover: NOT DONE head=<sha|none> diff=<fingerprint|none> report=<path>"))
 
+    def independence(self):
+        """S2: the number of independent providers that may sit a seat (callable, confined, not the author's), 2, 1
+        or 0, and why. preflight.json's `independence` (an int, or {"level", "why", "config_line"}) when it has one;
+        the journal can only lower it (a reviewer_down: line): the lower of that and what next_step counts."""
+        pre = load_json(os.path.join(self.ev, "preflight.json")) if self.exists else None
+        given = (pre or {}).get("independence") if isinstance(pre, dict) else None
+        level = why = line = None
+        if isinstance(given, dict):
+            level, why, line = given.get("level"), given.get("why"), given.get("config_line")
+        elif isinstance(given, int) and not isinstance(given, bool):
+            level = given
+        if isinstance(pre, dict):
+            # preflight.py writes `independence_why` and `independence_raise` (the .aas/config lines that raise it).
+            if why is None and isinstance(pre.get("independence_why"), str):
+                why = pre["independence_why"]
+            raise_lines = pre.get("independence_raise")
+            if line is None and isinstance(raise_lines, list) and raise_lines \
+                    and all(isinstance(r, str) for r in raise_lines):
+                line = "; ".join(raise_lines)
+            if line is None and isinstance(pre.get("independence_config_line"), str):
+                line = pre["independence_config_line"]
+        counted = reasons = None
+        if self.exists and self.author in PROVIDER:
+            seated = self.callable_agents()
+            counted = min(2, len(seated))
+            reasons = []
+            for agent in AGENTS:
+                if agent in seated:
+                    continue
+                if PROVIDER[agent] in (self.author_providers() or {PROVIDER[self.author]}):
+                    reasons.append(f"{FILE_AGENT[agent]}: the author's provider")
+                else:
+                    reasons.append(f"{FILE_AGENT[agent]}: {self.policy_reason(agent) or 'down or not confined'}")
+            if line is None and counted < 2 and self.excluded("agy") == "web search not accepted (config)" \
+                    and PROVIDER["agy"] not in (self.author_providers() or {PROVIDER[self.author]}):
+                line = "add to .aas/config: web_search_ok: antigravity"
+        known = [n for n in (level, counted) if isinstance(n, int)]
+        if isinstance(level, int) and isinstance(counted, int) and counted < level and reasons:
+            why = "; ".join(reasons) + (f" (preflight said {level}: {why})" if why else f" (preflight said {level})")
+        return {"level": min(known) if known else None, "preflight": level, "counted": counted,
+                "why": why or ("; ".join(reasons) if reasons else None), "config_line": line,
+                "merge_eligible": bool(known) and min(known) >= 2}
+
+    def checklist(self):
+        """G4, F2: where the task is in references/checklists.md: the tier's section and its first numbered step
+        that names the current station (`station <n>`, or a range `stations <a>–<b>`)."""
+        path = os.path.join(self.skill, "references", "checklists.md")
+        out = {"file": path, "tier": self.tier, "station": self.station, "step": None, "text": None}
+        text = read(path)
+        if text is not None and self.station == 0:
+            # START — station 0, every tier: the tier is not known yet.
+            lines = text.splitlines()
+            at = next((i for i, line in enumerate(lines) if line.startswith("**START")), None)
+            if at is not None:
+                first = next((line for line in lines[at + 1:] if re.match(r"\s*1\.\s", line)), lines[at])
+                out.update(step=1, text=(lines[at].strip("*").split("**")[0] + ": " +
+                                         re.sub(r"^\s*1\.\s+", "", first))[:240], block="START")
+                return out
+        if text is None or not self.tier or not isinstance(self.station, int):
+            out["note"] = "no checklists.md" if text is None else "no tier or station yet"
+            return out
+        section = None
+        for line in text.splitlines():
+            if re.match(r"#+\s", line):
+                section = re.search(r"(?<![A-Za-z])" + re.escape(self.tier) + r"(?![A-Za-z])", line) is not None
+                continue
+            found = re.match(r"\s*(\d+)\.\s+(.*)", line)
+            if not (section and found):
+                continue
+            for a, b in re.findall(r"[Ss]tations?\s+(\d)(?:\s*(?:[–-]|to|and)\s*(\d))?", found.group(2)):
+                if int(a) <= self.station <= int(b or a):
+                    out.update(step=int(found.group(1)), text=found.group(2)[:240])
+                    return out
+        out["note"] = f"no step of tier {self.tier} names station {self.station}"
+        return out
+
     def output(self):
         facts = {"root": self.root, "slug": self.slug, "journal": self.journal_path, "plan": self.plan,
                  "draft": self.draft, "ev": self.ev, "lock": self.lock, "runs": self.runs, "worktree": self.wt}
@@ -1863,14 +2334,549 @@ class Task:
                           "head_branch": self.head_branch,
                           "report_first_line": (self.done_check or {}).get("report_first_line"),
                           "receipt": {k: v for k, v in (self.receipt or {}).items() if k != "text"} or None})
-        return {"state": self.state, "station": self.station, "tier": self.tier, "land": self.land, "facts": facts,
+        return {"state": self.state, "station": self.station, "tier": self.tier, "land": self.land,
+                "checklist": self.checklist(), "independence": self.independence(), "facts": facts,
                 "done": self.done, "next": self.next, "waiting": self.waiting}
+
+
+# ---- next_step.py do <action>: one step of the text done by a script, every check of that step kept ------------
+
+class Refuse(Exception):
+    pass
+
+
+STATES = ("new", "ready", "running", "gating", "review", "done", "blocked")
+# SKILL.md, States and the journal: the straight line and the other moves; any state may go to ready or blocked.
+MOVES = {("new", "ready"), ("ready", "running"), ("running", "gating"), ("gating", "review"), ("review", "done"),
+         ("gating", "running"), ("review", "running"), ("review", "gating"), ("blocked", "ready")}
+HEX = r"[0-9a-f]{7,64}"
+WHO = r"(?:claude|grok|antigravity)"
+# The journal forms of SKILL.md's table (and unblock.md's `unblock[T#]`), as each line's text must read after its
+# prefix. A kind not here is refused; `request` and `gate_diagnostic` may run over several lines.
+FORMS = {
+    "session": r"(?:start|end) " + WHO + r" \S+(?: .+)?|end \(inferred\)",
+    "state": r"[a-z]+ → [a-z]+ — .+",
+    "request": r"(?s)\S.*",
+    "preflight": WHO + r" confined=(?:yes|no) images=(?:yes|no) flags=(?:ok|missing\b.*?) env=clean(?: .+)?",
+    "derived": r"(?:scope|priority|kind|base) = .+ — (?:from \".+\"|default)",
+    "spec": r"\S.*",
+    "plan_round": r"wave=[1-9]\d* round=[1-9]\d* open=\S+ verdict=\S+ result=(?:CONVERGED|NOT_CONVERGED|NEEDS_DECISION)"
+                  r" deadlock=(?:none|[1-5])(?: .+)?",
+    "plan_approved": r".+ sha256=[0-9a-f]{64}",
+    "steer": r"land=(?:merge|pr)|(?!land=)\S.*",          # S1: the land steer is bare, one line, nothing after
+    "snapshot": HEX,
+    "gate": r"(?:CLEAR|BLOCKED|UNVERIFIED) head=" + HEX + r" mode=(?:scoped|full) — .+",
+    "review": r"\S+ .+? P0=\d+ P1=\d+ head=" + HEX + r" diff=[0-9a-f]{64}",
+    "call": r"\S+ " + WHO + r" \S+ .+ run=\S+(?: nonce=[0-9a-f]{16})? start=\S+ elapsed=\d+(?:\.\d+)?(?: — .+)?",
+    "vote_self": r"Q[1-9]\d* " + WHO + r" \d+",
+    "repro": r"not run — .+",
+    "CI": r".+ runs .+ \(.+:\d+(?:-\d+)?\)|none — .+|running",
+    "exited": r"\S+ (?:\d+|lost)|session — .+",
+    "worktree_files": r"missing .+",
+    "red_seen": r"adopted " + HEX + r"|.+ " + HEX + r" exit \d+",
+    "rebased": HEX + r" -> " + HEX,
+    "guard_pinned": r".+ " + HEX,
+    "red_signal_amended": r".+ \| .+ → .+ \| .+",
+    "tmp": r"/.*",
+    "reviewer_down": WHO + r"(?: — .+)?",
+    "reviewer_up": WHO + r"(?: .+)?",
+    "root_cause": r"\S.*",
+    "narrowed": r"dropped AC-\S+ — .+",
+    "split": r"[a-z0-9][a-z0-9-]{0,39}(?: after [a-z0-9][a-z0-9-]{0,39})? — .+",
+    "audit_rework": r"\S.*",
+    "unblock": r"\S+ digest=\S+: .{1,300}",
+    "gate_diagnostic": r"(?s)\S.*",
+    "ladder reset": r"\S.*",
+    "no_change": r"\S.*",
+    "budget_exceeded": r".+ \(steps \d+/10, active \d+/\d+ min\)",
+    "decision": r"Q[1-9]\d* .+",
+    "friction": r"(?:tool|rule|reviewer|env|wait) — .+ — cost \d+ min(?:, \d+ calls?)?(?: — fix: .+)?",
+    "needs_human": r"\S.*",
+    "unblocked": r"\S.*",
+    "merge_verdict": r"(?:APPROVE_MERGE|BLOCK — .+) " + WHO + r" r[1-9]\d* head=" + HEX + r" file=\S+",
+    "pr": r"#[1-9]\d* \S+",
+    "handover": r"(?:DONE|DONE WITH WATCH|NOT DONE) head=\S+ diff=\S+ report=\S+",
+    "land_queue": r"#[1-9]\d*(?: #[1-9]\d*)*",
+    "land_item": r"#[1-9]\d* slug=\S+ result=(?:merged \S+|stopped — .+|skipped — depends on #[1-9]\d*)",
+}
+MULTILINE = ("request", "gate_diagnostic")
+MACHINE_FIELDS = ("changes_ac", "widens_scope", "user_visible", "locked_path")
+
+
+def opts_of(argv, names, flags=()):
+    """{--name: value} of `argv` for the value options `names` and the bare flags `flags`; the rest, in order."""
+    out, rest, i = {n: None for n in names}, [], 0
+    out.update({f: False for f in flags})
+    while i < len(argv):
+        arg = argv[i]
+        if arg in flags:
+            out[arg] = True
+            i += 1
+        elif arg in names:
+            if i + 1 >= len(argv) or out[arg] is not None:
+                raise Refuse(f"{arg} needs one value, given once")
+            out[arg] = argv[i + 1]
+            i += 2
+        else:
+            rest.append(arg)
+            i += 1
+    return out, rest
+
+
+def task_of(opts):
+    root, slug = opts.get("--root"), opts.get("--slug")
+    if not root or not slug:
+        raise Refuse("--root ROOT and --slug SLUG are required")
+    root = os.path.abspath(root)
+    if not os.path.isdir(root):
+        raise Refuse(f"--root {root} is not a directory")
+    if not SLUG.fullmatch(slug):
+        raise Refuse(f"--slug {slug!r}: lower-case letters, digits and hyphens, at most 40")
+    return Task(root, slug, os.path.abspath(opts.get("--skill") or os.path.dirname(HERE)))
+
+
+def lock_is_mine(task):
+    """SKILL.md, Task lock: only the session that holds the lock writes the task's journal."""
+    try:
+        import lock
+        mine = lock.chain()
+        record, unreadable = lock.read_lock(task.lock)
+        word, reason, ours = lock.judge(task.lock, record, unreadable, mine)
+    except Exception as err:                    # noqa: BLE001  (lock.py's BadInput: no chain, no ps)
+        raise Refuse(f"cannot tell whose the task lock is ({err}): lock.py acquire exits 2 the same way")
+    if not ours:
+        raise Refuse(f"the task lock is not this session's ({word} — {reason}); take it first: "
+                     f"python3 -B \"$SKILL/scripts/lock.py\" acquire {q(task.lock)} --agent <agent>")
+
+
+def call_in_flight(w):
+    """reviewers.md step 4: between the read-only listing before a call and the one after it, no journal line and
+    no evidence file of the task is written. True while ro-before.txt is newer than ro-after.txt (or alone)."""
+    if not w:
+        return False
+    before, after = os.path.join(w, "io", "ro-before.txt"), os.path.join(w, "io", "ro-after.txt")
+    return os.path.isfile(before) and (not os.path.isfile(after) or os.path.getmtime(after) < os.path.getmtime(before))
+
+
+def blocked_from(lines):
+    """The <from> of the newest `state: <from> → blocked — …` line of (prefix, text) pairs, or None."""
+    for prefix, text in reversed(lines):
+        found = re.match(r"([a-z]+) → blocked\b", text) if prefix == "state" else None
+        if found:
+            return found.group(1)
+    return None
+
+
+def resumed_since_block(lines):
+    """True when an `unblocked:` resume (build_prompt.is_resume) follows the newest `→ blocked` state line."""
+    import build_prompt
+    at = max((i for i, (p, t) in enumerate(lines) if p == "state" and re.match(r"[a-z]+ → blocked\b", t)),
+             default=None)
+    return at is not None and any(p == "unblocked" and build_prompt.is_resume(t) for p, t in lines[at + 1:])
+
+
+def check_line(task, kind, text):
+    """Refuse unless `<kind>: <text>` is a form SKILL.md defines and may come next in this journal."""
+    import build_prompt
+    import _secrets
+    if kind not in FORMS and not re.fullmatch(r"unblock\[T[1-5]\]", kind):
+        raise Refuse(f"unknown journal kind {kind!r}: one of {', '.join(sorted(FORMS))} or unblock[T<1-5>]")
+    base = "unblock" if kind.startswith("unblock[") else kind
+    if "\n" in text and base not in MULTILINE:
+        raise Refuse(f"a `{kind}:` line is one line")
+    for extra in text.split("\n")[1:]:
+        if build_prompt.JOURNAL_STAMP.match(extra) or (build_prompt.JOURNAL_ENTRY.match(extra) and build_prompt.
+                                                         JOURNAL_ENTRY.match(extra).group(1) in build_prompt.JOURNAL_PREFIXES):
+            raise Refuse(f"a later line of this `{kind}:` text would be read as a journal line of its own: {extra[:60]!r}")
+    if not re.fullmatch(FORMS[base], text.strip() if base not in MULTILINE else text):
+        raise Refuse(f"`{kind}: {text[:80]}` is not the form SKILL.md writes for `{kind}:` ({FORMS[base]})")
+    if len(text) > 300 and base in ("friction",):
+        raise Refuse("a `friction:` line is at most 300 characters")
+    if _secrets.has_credential(text) or _secrets.sec_002("", text):
+        raise Refuse("the line holds a credential or a secret-like value; a journal never does (SKILL.md, Secrets)")
+    lines = task.lines
+    if not task.exists:
+        if not (kind == "session" and text.startswith("start ")):
+            raise Refuse("a new journal starts with `session: start <agent> <model>` (SKILL.md station 0)")
+        return
+    if kind == "request" and any(p == "request" for p, _ in lines):
+        raise Refuse("the journal already has its `request:` line; it is never written twice or edited")
+    if kind == "state":
+        old, new = re.match(r"([a-z]+) → ([a-z]+)", text).groups()
+        states = [re.search(r"(?:→|->)\s*([a-z_]+)", t) for p, t in lines if p == "state"]
+        now = ([s.group(1) for s in states if s] or ["new"])[-1]
+        if old not in STATES or new not in STATES:
+            raise Refuse(f"states are {', '.join(STATES)}")
+        if old != now:
+            raise Refuse(f"the task is `{now}`, not `{old}`: a state line starts from the current state")
+        back = blocked_from(lines) if old == "blocked" else None
+        if old == "blocked" and new != "ready":
+            # SKILL.md, States: `blocked` → the state before it, only after a resume of the stop that blocked it.
+            if new != back or not resumed_since_block(lines):
+                raise Refuse(f"`blocked → {new}`: a blocked task goes back to `{back or '?'}` (the <from> of the newest "
+                             "`state: <from> → blocked` line) only after its `unblocked: quota|infra|t3 — resumed by "
+                             "<agent>` line; else `blocked → ready` with the user's words")
+        elif (old, new) not in MOVES and new not in ("ready", "blocked"):
+            raise Refuse(f"`{old} → {new}` is not a move of SKILL.md's state table")
+    if kind == "spec":
+        head = re.split(r"(?<!\S)(?:AC-\d+:|nfr:)", text, 1)[0]
+        for key, pattern in (("kind", r"kind=(?:behaviour|refactor|config|docs)"), ("priority", r"priority=P[0-3]"),
+                             ("scope", r"scope=\S+")):
+            if not re.search(r"(?<!\S)" + pattern + r"(?!\S)", head):
+                raise Refuse(f"the spec: line needs `{pattern}` before its first AC and nfr: (SKILL.md station 0; "
+                             "gate_receipt.py exits 2 without kind, priority and scope)")
+    if kind == "narrowed" and any(p == "narrowed" for p, _ in lines):
+        raise Refuse("a task is narrowed once (SKILL.md journal table)")
+    if kind == "decision":
+        qid = text.split()[0]
+        if any(p == "decision" and t.split()[:1] == [qid] for p, t in lines):
+            raise Refuse(f"{qid} already has its decision: line; it is written once and never edited")
+        klass = re.search(r"(?<!\S)class(?::\s*|=)(big|small)(?![\w])", text)
+        if not klass:
+            raise Refuse("a decision: line says `class=big|small` (or `class: big|small`)")
+        fields = {f: re.search(r"(?<!\S)" + f + r"=([yn])(?!\S)", text) for f in MACHINE_FIELDS}
+        missing = [f for f, m in fields.items() if not m]
+        if missing:
+            raise Refuse(f"a decision: line carries {', '.join(f + '=y|n' for f in MACHINE_FIELDS)}; missing: "
+                         f"{', '.join(missing)}")
+        if klass.group(1) == "small" and any(m.group(1) == "y" for m in fields.values()):
+            raise Refuse("a decision with a `y` field is big: vote first (SKILL.md, How to vote)")
+        if klass.group(1) == "big" and not any(p == "vote_self" and t.split()[:1] == [qid] for p, t in lines):
+            raise Refuse(f"a big decision needs your `vote_self: {qid} …` line first, written before anyone is called")
+    if kind == "vote_self":
+        qid = text.split()[0]
+        if any(p == "decision" and t.split()[:1] == [qid] for p, t in lines):
+            raise Refuse(f"{qid} is decided already: vote_self comes before the calls and the decision: line")
+    if kind == "unblocked":
+        ids = re.match(r"(N[1-9]\d*(?:,\s*N[1-9]\d*)*) — ", text)
+        count = sum(1 for p, _ in lines if p == "needs_human")
+        for nid in re.findall(r"N([1-9]\d*)", ids.group(1)) if ids else []:
+            if int(nid) > count:
+                raise Refuse(f"N{nid} names no needs_human: line (the journal has {count})")
+        import build_prompt
+        if "approved by" in text and not build_prompt.is_approval(text):
+            raise Refuse("an approval is exactly `N<k>[, N<k>…] — approved by <human>`, `run code of PR #<n> by "
+                         "<author> — approved by <human>` or `takeover by <agent> — approved by <human>` (<human>: "
+                         "1 to 4 names, nothing after); a human's answer is written without `approved by` (S1)")
+        if re.match(r"(?:quota|infra|t3)\b", text) and "resumed by" in text and not build_prompt.is_resume(text):
+            raise Refuse("a resume is exactly `quota|infra|t3 — resumed by claude|grok|antigravity`, nothing after")
+        resume = re.fullmatch(r"(quota|infra|t3) — resumed by \S+", text) if build_prompt.is_resume(text) else None
+        stop = {"quota": "quota exhausted", "infra": "restore ", "t3": "T3 needs a fresh session"}
+        if resume and not any(p == "needs_human" and stop[resume.group(1)] in t for p, t in lines):
+            # unblock.md, infra: also valid when the newest `state:` line is `<from> → blocked — infra …` (a T5
+            # stop, `seats: none`, or no other agent callable writes no stop line).
+            states = [t for p, t in lines if p == "state"]
+            infra_stop = resume.group(1) == "infra" and states and \
+                re.match(r"[a-z]+ → blocked — infra\b", states[-1]) is not None
+            if not infra_stop:
+                raise Refuse(f"no `needs_human:` stop line of kind {resume.group(1)} to resume from" +
+                             (" and the newest state: line is not `<from> → blocked — infra …`"
+                              if resume.group(1) == "infra" else ""))
+
+
+def do_journal(task, rest):
+    """`do journal <kind> <text>`: check the line, then append it with the time in front."""
+    if len(rest) != 2:
+        raise Refuse("usage: next_step.py do journal --root ROOT --slug SLUG <kind> <text>")
+    kind, text = rest[0], rest[1].rstrip("\n")
+    if task.exists:
+        task.facts()
+    check_line(task, kind, text)
+    lock_is_mine(task)
+    if call_in_flight(task.w if task.exists else None):
+        raise Refuse("a call is in flight: ro-before.txt is newer than ro-after.txt; take the listing after the call "
+                     "and compare it first (reviewers.md step 4: no journal line between the two)")
+    sep = " " if kind.startswith("unblock[") else ": "
+    line = f"{time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime())} {kind}{sep}{text}"
+    old = read(task.journal_path) or ""
+    os.makedirs(os.path.dirname(task.journal_path), exist_ok=True)
+    with open(task.journal_path, "a", encoding="utf-8") as handle:
+        handle.write(("\n" if old and not old.endswith("\n") else "") + line + "\n")
+    return {"appended": line, "journal": task.journal_path}
+
+
+RO_STATE = """cd {root} || exit 1
+echo "== files and evidence"
+python3 -c 'import hashlib, os, sys; ps = sys.argv[2:] + sorted(os.path.join(t, f) for t, _, fs in os.walk(sys.argv[1]) for f in fs); [print(hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else "missing", p) for p in ps]' \\
+  {ev} .aas/config .aas/memory.md {journal} {lock}
+echo "== refs";          git for-each-ref {head_ref} {base_ref} refs/stash
+echo "== worktrees"      # this task's only: the main checkout, your worktree, the review and verdict checkouts, any path naming <slug>
+git worktree list --porcelain | awk -v r={root} -v w={wt} -v a={a} -v b={b} -v v={v} -v s={slug} '
+  BEGIN {{ RS = "" }}
+  {{ split($0, l, "\\n"); p = substr(l[1], 10)
+    if (p == r || p == w || p == a || p == b || index(p, v) == 1 || index(p, s)) print $0 "\\n" }}'
+echo "== task worktree"; if [ -d {wt} ]; then git -C {wt} status --porcelain; else echo missing; fi
+for c in {checkouts}; do echo "== checkout $c"
+  if [ -d "$c" ]; then git -C "$c" rev-parse HEAD; git -C "$c" status --porcelain; else echo missing; fi; done
+"""
+
+
+def do_ro_state(task, opts):
+    """`do ro-state [--verdict <k>]`: write $W/io/ro_state.sh, reviewers.md step 4's listing with the real paths."""
+    if not task.exists:
+        raise Refuse(f"no journal {task.journal_path}")
+    task.facts()
+    if not task.w or not os.path.isdir(os.path.join(task.w, "io")):
+        raise Refuse("no `tmp:` line names the call directory $W with its io/ yet (reviewers.md, Preparing a call)")
+    if not task.base:
+        raise Refuse("the spec: line names no base=<branch>: the listing needs refs/heads/<base>")
+    branch = (git(task.wt, "symbolic-ref", "--short", "-q", "HEAD") if os.path.isdir(task.wt) else None) \
+        or task.head_branch
+    if not branch:
+        raise Refuse("the task's branch is unknown (an adopted PR without its pr-<n>.json)")
+    k = opts.get("--verdict")
+    if k is not None and not re.fullmatch(r"[1-9]\d*", k):
+        raise Refuse("--verdict takes the verdict round <k>")
+    w = task.w
+    seats = [f"{w}/v{k}/base", f"{w}/v{k}/base/.aas/head"] if k else \
+        [f"{w}/a/base", f"{w}/b/base", f"{w}/a/base/.aas/head", f"{w}/b/base/.aas/head"]
+    tasks = ".aas/tasks/" + task.slug
+    script = RO_STATE.format(root=q(task.root), ev=q(tasks + ".evidence"), journal=q(tasks + ".md"),
+                             lock=q(tasks + ".lock"), head_ref=q("refs/heads/" + branch),
+                             base_ref=q("refs/heads/" + task.base), wt=q(task.wt), a=q(f"{w}/a/base"),
+                             b=q(f"{w}/b/base"), v=q(f"{w}/v"), slug=q(task.slug),
+                             checkouts=" ".join(q(c) for c in seats))
+    path = os.path.join(w, "io", "ro_state.sh")
+    if call_in_flight(w) and read(path) != script:
+        raise Refuse("a call is in flight (ro-before.txt is newer than ro-after.txt): compare with the script it "
+                     "was taken with before writing another (reviewers.md, After each call, step 1)")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(script)
+    return {"wrote": path, "before": f"sh {q(path)} > {q(os.path.join(w, 'io', 'ro-before.txt'))} 2>&1",
+            "after": f"sh {q(path)} > {q(os.path.join(w, 'io', 'ro-after.txt'))} 2>&1 && diff "
+                     f"{q(os.path.join(w, 'io', 'ro-before.txt'))} {q(os.path.join(w, 'io', 'ro-after.txt'))}"}
+
+
+BUNDLE_STATIONS = re.compile(r"plan|review|adjudication|rebuttal|images|t3|vote-Q[1-9]\d*|merge")
+GROK_NO_ASK = "ask_user_question,exit_plan_mode,enter_plan_mode"
+
+
+def agent_command(agent, p, checkout, task, effort="medium", no_tools=False):
+    """The read-only command of reviewers.md, "The call commands", with the real paths written in."""
+    if agent == "grok":
+        home = os.path.expanduser("~")
+        return ["grok", "--permission-mode", "plan", "--disallowed-tools", GROK_NO_ASK, "--no-subagents", "--no-memory",
+                "--disable-web-search", "--reasoning-effort", effort, "--deny", f"Read({home}/**)",
+                "--deny", f"Read({task.root}/**)", "--deny", f"Read({task.wt}/**)", "--prompt-file", p]
+    if agent == "antigravity":
+        settings = json.dumps({"permissions": {"allow": [f"read_file({checkout}/**)"],
+                                               "deny": ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)"]}},
+                              separators=(",", ":"))
+        return ["agy", "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--print-timeout", "900s",
+                f"-p=Read the file {p} and follow it exactly. Output only what it asks for."]
+    if no_tools:
+        return ["claude", "-p", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands",
+                "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config"]
+    return ["claude", "-p", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands",
+            "--safe-mode", "--restricted", "--disallowedTools",
+            "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,Agent,AskUserQuestion,ExitPlanMode", "--strict-mcp-config"]
+
+
+def recorded_prompts(io_dir):
+    """{path: {sha256, …}} of every prompt or stdin file a run under io_dir recorded (run_logged.py start)."""
+    out = {}
+    for name in ("prompt", "stdin"):
+        for path in glob.glob(os.path.join(glob.escape(io_dir), "*", name)):
+            for line in (read(path) or "").splitlines():
+                sha, _, file = line.partition(" ")
+                if file:
+                    out.setdefault(os.path.realpath(file), set()).add(sha)
+    return out
+
+
+def do_bundle(task, opts):
+    """`do bundle --agent <a> --station <s> --seat a|b [--round <k>] [--suffix -retry…] [--prompt FILE] [--no-tools]
+    [--low]`: check the built prompt and its spilled blocks, copy it into the seat's checkout as $P (reviewers.md
+    step 3) and print the exact start and wait commands of step 5."""
+    import build_prompt
+    agent = {"agy": "antigravity"}.get(opts.get("--agent"), opts.get("--agent"))
+    station = opts.get("--station") or ""
+    if agent not in ("claude", "grok", "antigravity"):
+        raise Refuse("--agent is claude, grok or antigravity")
+    if not BUNDLE_STATIONS.fullmatch(station):
+        raise Refuse("--station is plan, review, adjudication, rebuttal, images, t3, vote-Q<n> or merge (a cross-challenger ruling is a vote: --station vote-Q<n>)")
+    suffix = opts.get("--suffix") or ""
+    if suffix and not re.fullmatch(r"-(?:retry\d*|r[1-9]\d*(?:-retry\d*)?)", suffix):
+        raise Refuse("--suffix is -retry, -retry<n>, -r<n> or -r<n>-retry (reviewers.md step 5: a new run directory "
+                     "per call; review round <n> ≥ 2 names its runs -r<n>)")
+    if not task.exists:
+        raise Refuse(f"no journal {task.journal_path}")
+    task.facts()
+    if not task.w:
+        raise Refuse("no `tmp:` line names the call directory $W yet (reviewers.md, Preparing a call)")
+    io_dir = os.path.join(task.w, "io")
+    wave = rnd = None
+    if station == "review":
+        # Review round <n> ≥ 2 runs under its own names (-r<n>), so no run directory, prompt or answer of an earlier
+        # round is used again; the answer and check file carry the same round.
+        wave, rnd = task.review_round()
+        named = re.match(r"-r([1-9]\d*)", suffix)
+        if rnd > 1 and (not named or int(named.group(1)) != rnd):
+            raise Refuse(f"this is review round {rnd}: its runs are named -r{rnd} (--suffix -r{rnd}, or -r{rnd}-retry "
+                         "for a re-ask), so nothing of an earlier round is overwritten")
+        if rnd == 1 and named:
+            raise Refuse("this is review round 1: no -r<n> suffix (-retry for a re-ask)")
+    if station == "merge":
+        k = opts.get("--round")
+        if not k or not re.fullmatch(r"[1-9]\d*", k):
+            raise Refuse("--station merge needs --round <k>: its checkout is $W/v<k>/base")
+        seat, stem, p_name = f"v{k}", f"merge-r{k}-{agent}", f"merge-{agent}.prompt.md"
+    else:
+        seat = opts.get("--seat")
+        if seat not in ("a", "b"):
+            raise Refuse("--seat a|b: the agent directory $W/a or $W/b whose checkout the call stands in")
+        stem, p_name = f"{station}-{agent}", None
+    checkout = os.path.join(task.w, seat, "base")
+    if not os.path.isfile(os.path.join(checkout, ".aas", "files.txt")):
+        raise Refuse(f"{checkout} is not a prepared checkout (no .aas/files.txt): reviewers.md, Preparing a call")
+    head_copy = os.path.isdir(os.path.join(checkout, ".aas", "head"))
+    if station in ("review", "merge") and not head_copy:
+        raise Refuse(f"a {station} call reads the head copy {checkout}/.aas/head, which is missing")
+    if station == "plan" and head_copy:
+        raise Refuse("a challenge gets no head copy: remove the seat's head copy and checkout and build it again "
+                     "(reviewers.md, After each call)")
+    source = opts.get("--prompt") or next((c for c in (os.path.join(io_dir, f"{stem}{suffix}.prompt.md"),
+                                                       os.path.join(io_dir, f"{stem}.prompt.md")) if os.path.isfile(c)),
+                                          os.path.join(io_dir, f"{stem}.prompt.md"))
+    if os.path.realpath(os.path.dirname(os.path.abspath(source))) != os.path.realpath(io_dir):
+        raise Refuse(f"--prompt must be the file build_prompt.py --out wrote under {io_dir}")
+    if not re.fullmatch(re.escape(stem) + r"(?:-[a-z0-9]+)*\.prompt\.md", os.path.basename(source)):
+        raise Refuse(f"--prompt must be this call's own prompt, {stem}[-<suffix>].prompt.md (built with --agent "
+                     f"{'agy' if agent == 'antigravity' else agent} for --station {station.split('-')[0]})")
+    try:
+        with open(source, "rb") as handle:
+            data = handle.read()
+        nonce, blocks, spilled = build_prompt.parse_prompt(data, root=checkout)
+    except OSError as err:
+        raise Refuse(f"cannot read the prompt {source}: {err.strerror}")
+    except (ValueError, UnicodeDecodeError) as err:
+        raise Refuse(f"{source} is not a prompt build_prompt.py wrote for this checkout: {err}")
+    notes = {m.group(1): (m.group(2), int(m.group(3)), m.group(4)) for m in
+             (build_prompt.SPILL_NOTE.match(line) for line in data.decode("utf-8").split("\n")) if m}
+    for name, (rel, size, digest) in notes.items():
+        with open(os.path.join(checkout, *rel.split("/")), "rb") as handle:
+            raw = handle.read()
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+            raise Refuse(f"the spilled block {name} at {checkout}/{rel} is not the one the prompt names (size or "
+                         "sha256): build the prompt again with this seat's --spill-dir")
+    no_tools = bool(opts.get("--no-tools"))
+    if no_tools and agent != "claude":
+        raise Refuse("--no-tools is Claude's command with no tools only")
+    if no_tools and spilled:
+        raise Refuse("a call with no tools cannot read a spilled block: build with --no-tools, or use the read-only "
+                     "Claude command (reviewers.md step 1)")
+    effort = "medium"
+    if opts.get("--low"):
+        first = os.path.join(io_dir, stem)
+        if agent != "grok" or not suffix:
+            raise Refuse("--low is Grok's one retry after a timeout, in its new run directory (--suffix)")
+        if read(os.path.join(first, "exit")) is None or read(os.path.join(first, "exit")).strip() not in ("124", "125"):
+            raise Refuse(f"--low only after the call in {first} ended by time (exit 124 or 125): reviewers.md, Grok")
+        for cmdline in glob.glob(os.path.join(glob.escape(io_dir), glob.escape(stem) + "*", "cmdline")):
+            if "--reasoning-effort\nlow\n" in (read(cmdline) or "") + "\n":
+                raise Refuse(f"{os.path.dirname(cmdline)} already ran at low: one retry at low, never more")
+        effort = "low"
+    run = os.path.join(io_dir, stem + suffix)
+    if os.path.exists(run):
+        raise Refuse(f"{run} already holds a run: a run directory is used once (`start` exits 64); use a new "
+                     "--suffix (-retry, -retry2, -r2)")
+    if preflight_blocks(task, agent):
+        raise Refuse(preflight_blocks(task, agent))
+    p = os.path.join(checkout, ".aas", p_name or os.path.basename(source))
+    if os.path.isfile(p):
+        with open(p, "rb") as handle:
+            same = handle.read() == data
+        used = recorded_prompts(io_dir).get(os.path.realpath(p))
+        if not same and used:
+            raise Refuse(f"{p} was sent by an earlier run with other bytes; a prompt a run recorded is never replaced "
+                         "(done_check.py re-checks every seat from it)")
+    os.makedirs(os.path.join(checkout, ".aas", "blocks"), exist_ok=True)
+    shutil.copyfile(source, p)
+    extra = sorted(set(os.listdir(os.path.join(checkout, ".aas", "blocks"))) -
+                   {rel.rsplit("/", 1)[-1] for rel, _, _ in notes.values()})
+    lead = ["python3", os.path.join(task.skill, "scripts", "run_logged.py"), "start", run]
+    if agent == "claude":
+        lead += ["--stdin", p]                  # reviewers.md, Claude: right after `start <dir>`, before its `--`
+    lead += ["--err", run + ".err", "--register", task.runs, "--", "python3",
+             os.path.join(task.skill, "scripts", "preflight.py"), "wrap", "--preflight",
+             os.path.join(task.ev, "preflight.json"), "--agent", agent, "--dir", os.path.join(task.w, seat), "--"]
+    start = f"cd {q(checkout)} && " + " ".join(q(a) for a in lead + agent_command(agent, p, checkout, task, effort,
+                                                                                    no_tools))
+    wait = " ".join(q(a) for a in ["python3", os.path.join(task.skill, "scripts", "run_logged.py"), "wait", run,
+                                   "--max", "540", "--total", "900", "--idle", "960", "--touch", task.lock])
+    out = {"prompt": source, "P": p, "nonce": nonce, "spilled": sorted(spilled), "run_dir": run,
+           "blocks_not_in_prompt": extra, "start": start, "wait": wait,
+           "answer": os.path.join(run, "out.log"),
+           "note": "take the read-only listing before the first start (do ro-state, then its `before` command) and "
+                   "after the last wait; repeat `wait` while it exits 75"}
+    if station == "review":
+        # review.md §8: the check of this answer, --journal included (the DECISIONS binding); this run's directory,
+        # prompt, wave and round filled in, the answer and check file named for the same round as the run (-r<n>).
+        # A stand-in seat adds --stand-in; from round 2 on, the --prior flags next_step prints when there are any.
+        retry = "-retry" if suffix.endswith("-retry") or re.search(r"-retry\d*$", suffix) else ""
+        template = CHECK_TPL.format(stand="", prior="").replace(
+            '--run-dir "$W/io/review-<agent>"', '--run-dir "<this run>"').replace(
+            '--prompt "$W/io/review-<agent>.prompt.md"', '--prompt "<this prompt>"')
+        if retry:
+            template = template.replace('<agent>.out"', '<agent>-retry.out"').replace(
+                ' > "$EV/review-w<wave>-r<round>-<agent>.check.json"',
+                ' --first "$EV/review-w<wave>-r<round>-<agent>.check.json" > '
+                '"$EV/review-w<wave>-r<round>-<agent>-retry.check.json"')
+        out["check"] = task.fill(template, {"<agent>": agent, "<this run>": run, "<this prompt>": source,
+                                            "<wave>": wave, "<round>": rnd})
+        out["answer_copy"] = os.path.join(task.ev, f"review-w{wave}-r{rnd}-{agent}{retry}.out")
+    return out
+
+
+def preflight_blocks(task, agent):
+    """Why preflight.json does not let this agent be called (wrap would refuse it too), or None."""
+    pre = load_json(os.path.join(task.ev, "preflight.json"))
+    if not isinstance(pre, dict):
+        return f"no readable {task.ev}/preflight.json: run preflight.py check first (station 0)"
+    if agent in (pre.get("excluded") or {}):
+        return f"{agent} is left out in preflight.json ({pre['excluded'][agent]})"
+    entry = (pre.get("providers") or {}).get(agent) or {}
+    if entry.get("callable") is not True or entry.get("confined") != "yes":
+        return f"preflight.json does not show {agent} callable and confined: it is never called (reviewers.md)"
+    return None
+
+
+def do_main(argv):
+    """`next_step.py do <action> --root ROOT --slug SLUG …`: print one JSON object, exit 0; refused: exit 2."""
+    if not argv:
+        print("next_step: usage: next_step.py do journal|ro-state|bundle --root ROOT --slug SLUG …", file=sys.stderr)
+        return 2
+    action = argv[0]
+    try:
+        if action == "journal":
+            opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill"))
+            out = do_journal(task_of(opts), rest)
+        elif action == "ro-state":
+            opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill", "--verdict"))
+            if rest:
+                raise Refuse(f"unexpected arguments {' '.join(rest)}")
+            out = do_ro_state(task_of(opts), opts)
+        elif action == "bundle":
+            opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill", "--agent", "--station", "--seat", "--round",
+                                            "--suffix", "--prompt"), ("--no-tools", "--low"))
+            if rest:
+                raise Refuse(f"unexpected arguments {' '.join(rest)}")
+            out = do_bundle(task_of(opts), opts)
+        else:
+            raise Refuse(f"unknown action {action!r}: journal, ro-state or bundle")
+    except Refuse as why:
+        print(f"refused: {why}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    return 0
 
 
 def main(argv):
     if any(arg in ("-h", "--help") for arg in argv):
         print(__doc__)
         return 0
+    if argv[:1] == ["do"]:
+        return do_main(argv[1:])
     args = {"--root": None, "--slug": None, "--skill": None}
     i = 0
     while i < len(argv):

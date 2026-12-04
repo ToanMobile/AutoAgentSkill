@@ -4,7 +4,9 @@ The working process of [AutoAgentFactory](https://github.com/ToanMobile/AutoAgen
 
 Three agents rotate: **Claude Code**, **Grok CLI** and **Antigravity CLI**. The agent that takes the task is the author. The other two challenge the plan, review the code and vote on big decisions. The author never approves their own work.
 
-Antigravity is opt-in: its web search cannot be switched off, so it is called only when `.aas/config` has `web_search_ok: antigravity`. Without that line the reviewers are Claude and Grok, so a task authored by one of them has a single independent reviewer: it can reach `DONE` after a human closes the review line, but `land: merge` never merges it.
+Antigravity is opt-in: its web search cannot be switched off, so it is called only when `.aas/config` has `web_search_ok: antigravity`. Without that line the reviewers are Claude and Grok, so a task authored by one of them has a single independent reviewer: it can reach `DONE` after a human closes the review line, but `land: merge` never merges it. Preflight prints the task's independence level (`independence: 2|1|0`) and, below 2, the exact `.aas/config` line that would raise it.
+
+**macOS only.** Reviewer calls run inside a `sandbox-exec` profile (read-only, no shell tools, no localhost, no network clients). On any other OS preflight stops at once with `needs_human: run this task on macOS`.
 
 ## The workflow
 
@@ -24,7 +26,7 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 |---|---|---|---|
 | Spec and plan | Writes the spec and the plan contract | Challenge the plan blind; vote on open questions | Tier by rule, self-check, convergence computed from their answers |
 | Write | Red test first, then the smallest fix | — | Narrow test run |
-| Gate | Runs each step, never judges it | Pre-audit a locked-file change | Static checks, locked files, build · lint · test from the base, red→green oracle |
+| Gate | Runs each step, never judges it | — | Static checks, locked files, build · lint · test from the base, red→green oracle |
 | Review | Checks every citation, merges the two answers | Two blind reviews on clean checkouts: yes/no checklist plus seven scores | Mechanical score, diff fingerprint |
 | Land and report | PR, evidence bundle, report | One independent merge verdict (`APPROVE_MERGE` or `BLOCK`) before any merge | Trial merge, CI checks, merge risk read from the diff, repo memory |
 
@@ -69,11 +71,11 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | UI/UX: four screen states, accessibility, hit targets, tokens, capture and measurement after render; Maestro flows on a named device (`maestro --device <serial> test`) as E2E proof | `references/ui.md` |
 | — | Mobile apps: store rules, fixes, four judgement checks | `references/store.md` |
 | — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check, the friction retro | `scripts/` |
-| — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images), assembled by `build_prompt.py --station` | `templates/` |
+| — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images, merge), assembled by `build_prompt.py --station` | `templates/` |
 
-**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (one it did not open is adopted as a task) is brought up to date with the base, gated, reviewed, waits for green CI, and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. `.aas/config` is never edited.
+**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (one it did not open is adopted as a task) is brought up to date with the base, gated, reviewed, waits for green CI, and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. Code from a PR by someone other than you (or a bot in `trusted_authors`) is not run until a human writes the `approved by` line. `.aas/config` is never edited.
 
-`scripts/next_step.py` reads a task's journal and evidence and prints the next commands, exactly as the text writes them.
+`scripts/next_step.py` is the driver: run it at every station boundary and do what it prints. It reads the task's journal and evidence and prints the next commands exactly as the text writes them, the tier checklist step it is on, and the independence level. `next_step.py do journal|ro-state|bundle` writes a checked journal line, the reviewers' read-only state script, or a ready reviewer call. `references/checklists.md` lists each tier's commands in order on one page.
 
 Every friction the agent meets (a refused command, a re-asked reviewer, a wait) is written to the task journal as a `friction:` line; `retro.py` sums them at station 7 and the report links the result.
 
@@ -83,7 +85,8 @@ The skill is written in English. The agent reports in the language of your reque
 
 ## Requirements
 
-- `git`, `bash`, `python3`.
+- macOS (reviewer calls are confined with `sandbox-exec`; other systems are refused).
+- `git`, `bash`, `python3` 3.9 or newer (the one macOS ships is enough).
 - At least two of the three CLIs, logged in: `claude`, `grok`, `agy` (`agy` only with `web_search_ok: antigravity`). Reviews are fully independent only with three providers.
 - `gh` if you want the agent to open pull requests.
 
@@ -152,12 +155,15 @@ prod: always                # answer every production-standard area for every ta
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
 providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok)
 web_search_ok: antigravity  # allow Antigravity, whose web search cannot be switched off, so what it reads can leave in a search query (default: not allowed)
-evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR)
+evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>` so a human can see them from the PR; on a public repo, or when visibility is unknown, only after `done_check.py pii-scan` finds no email, phone number or secret)
 worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files copied (never linked) into each task worktree and the oracle's temporary worktrees
 android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
 ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
 timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
-gate_total_minutes: 60      # the longest a gate command (`cmd-*`) may run before it is BLOCKED as timed out (default: 30); oracle, mutation and CI waits are capped at 60 minutes
+gate_total_minutes: 90      # the longest a gate command (`cmd-*`) may run before it is killed (default: 60); a command killed at the cap stops with `needs_human: set gate_total_minutes: <n> in .aas/config`; oracle, mutation and CI waits are capped at 60 minutes
+gate_cmd: make test         # a gate command the agent may run; commands are otherwise taken only from machine-readable files (package.json, Makefile, CI workflows, pyproject, …), never from prose such as README or CLAUDE.md
+trusted_authors: dependabot[bot], renovate[bot]   # bots whose PRs the agent may run (gate, oracle, install) without a human's `approved by` line; anyone else's PR code needs one first
+task_wall_hours: 12         # stop a task open longer than this wall-clock time (default and maximum: 24)
 gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
 ```
 
@@ -171,7 +177,7 @@ The `.aas/` folder also holds each task's journal, the converged plan, the untou
 
 The skill keeps the process and the rules of aaf. It lacks three things only a program can provide:
 
-- **No sandbox and no command hook.** The agent keeps the hard rules itself.
+- **No sandbox for the author and no command hook.** The agent keeps the hard rules itself; only the reviewer calls are sandboxed.
 - **No signed receipt.** The gate receipt is text; its value is that anyone can rerun the same commands on the same commit.
 - **No background process.** No task queue and no 24/7 loop; one agent session works one task.
 

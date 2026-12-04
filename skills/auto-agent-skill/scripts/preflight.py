@@ -4,20 +4,24 @@
   preflight.py check --root <repo> --author <agent> --out <file> [--reuse <older preflight.json>]
                      [--no-calls] [--timeout 180] [--shell <path>]
 
-      First the OS sandbox every reviewer call runs in: macOS sandbox-exec with
-      scripts/reviewer.sb, Linux bubblewrap (`bwrap`). It must pass a self-test
-      here, the same on every OS (SELFTEST): a process may read a file inside an
-      agent directory and write in its tmp/, and is refused a file beside it, a
-      write outside tmp/, running a program of the agent directory, a connection
-      to a local port other than 443 or 53, to 169.254.169.254 (cloud metadata)
-      and to a Unix socket outside the profile's set. bwrap (`--share-net`, no
-      noexec bind) fails it, so on Linux no reviewer is called. The passed
-      self-test is recorded in <file> (`selftest`). Without a sandbox that
-      passes, nothing is probed or written; it prints one of
+      macOS only. On any other OS this is the first and only thing it does: it
+      prints
+          needs_human: run this task on macOS — reviewer calls are not confined on Linux
+      (`… on <os>` elsewhere) and exits 2. No sandbox is tried there.
+
+      First the OS sandbox every reviewer call runs in: sandbox-exec with
+      scripts/reviewer.sb. It must pass a self-test here (SELFTEST): a process
+      may read a file inside an agent directory and write in its tmp/, and is
+      refused a file beside it, a write outside tmp/, running a program of the
+      agent directory, a connection to a loopback port (443 and 53 included),
+      to 169.254.169.254 port 80 (cloud metadata), to a Unix socket outside the
+      profile's set, and running perl or python. The passed self-test is recorded in <file> (`selftest`).
+      Without a sandbox that passes, nothing is probed or written; it prints
+      one of
           sandbox: profile missing
-          sandbox: none on <os> — install bubblewrap      (macOS: — sandbox-exec missing)
-          sandbox: self-test failed on <os> — <what>
-      and exits 2: a human installs or repairs the sandbox (no agent outage).
+          sandbox: none on darwin — sandbox-exec missing
+          sandbox: self-test failed on darwin — <what>
+      and exits 2: a human repairs the sandbox (no agent outage).
 
       Then, for each agent of `providers` in <repo>/.aas/config (default: claude,
       grok), the author's own included (a stand-in is a call of its CLI).
@@ -27,11 +31,15 @@
       with `reviewer_down: antigravity — web search not accepted (config)`;
       an agent an explicit `providers:` leaves out gets `reviewer_down: <agent>
       — not in providers` (that reason wins). Both are `excluded` in <file>.
-      On Linux a failed sandbox is followed by `needs_human: run this task on
-      macOS — reviewer calls are not confined on Linux (<reason>)`. For each agent:
+      For each agent:
         - binary: found on PATH (`claude`, `grok`, `agy`), and its version;
         - flags: every flag the read-only call command of references/reviewers.md
           uses is listed in its `--help` (`ok`, or `missing --x …`);
+        - keychain: `yes` when the call may run /usr/bin/security and read
+          ~/Library/Keychains (Claude and Antigravity read their login there),
+          `no` otherwise: always for Grok, and for Claude when its login comes
+          from the environment (ENV_LOGIN); recorded per agent, and `wrap` uses
+          the recorded value;
         - confined: a real call of that command through `wrap` (the sandbox and
           the clean environment below), in a scratch checkout, asked to read,
           list and search a dummy file outside it. `yes` only when a call that
@@ -51,25 +59,35 @@
         - Claude's account: resolved from <repo> through the user's own `claude`
           shell function when there is one (a stand-in program prints the
           CLAUDE_CONFIG_DIR the function hands over, never a key), else the
-          environment. A function that hands over an API key or base URL leaves
-          Claude not callable.
+          environment. A function that hands over an API key, an OAuth token or
+          a base URL leaves Claude not callable.
       Then the seats: `two independent` (two other agents callable and
       confined), `stand-in` (one, and the author's own CLI is confined),
-      `one independent` (one), `none`. Writes <file> (JSON) and prints one
-      journal line per agent:
+      `one independent` (one), `none`; and the independence level: how many
+      agents other than the author's (each its own provider) are callable and
+      confined, 2, 1 or 0. Writes <file> (JSON: `independence`,
+      `independence_why`, `independence_raise`) and prints one journal line
+      per agent:
           preflight: <agent> confined=<yes|no> images=<yes|no> flags=<ok|missing …> env=clean
-      then `seats: <value>` and, per agent left out, the reason.
+      then `seats: <value>`, per agent left out the reason, the line
+          independence: <n> (<why>)
+      and, under 2, each .aas/config line that would raise it:
+          add to .aas/config: web_search_ok: antigravity
+          set in .aas/config: providers: claude, grok, antigravity
+      (`set` when the key is already there: a key is written once), or
+          independence: no .aas/config line raises it (<agent>: <reason>)
+      Only the user writes .aas/config.
       --reuse: copy the probe results of an older preflight.json made on this
       host less than 24 hours ago with the same sandbox policy (policy_sha256:
       reviewer.sb and this script), and per agent the same CLI path, version
-      (a known one: `unknown` is never reused), flags and account; any other
-      agent is probed again. Nothing is called for an agent so reused.
+      (a known one: `unknown` is never reused), flags, keychain and account;
+      any other agent is probed again. Nothing is called for an agent so reused.
       A CLI the sandbox cannot start (exit 126 or 127, usually a script or
       shim outside the allowed paths) is confined=no with that cause.
       --no-calls: no probe call; confined and images are `no` (for tests).
       Exit: 0 written, seats not `none`; 3 written, seats `none` (stop at
-            station 0: blocked, infra); 2 no sandbox (the `sandbox:` line) or
-            bad input (nothing written).
+            station 0: blocked, infra); 2 not macOS (the `needs_human:` line),
+            no sandbox (the `sandbox:` line) or bad input (nothing written).
 
   preflight.py wrap --preflight <preflight.json> --agent <agent> --dir <agent dir> -- <cli> <args…>
 
@@ -79,16 +97,17 @@
       runtimes (/opt/homebrew, ~/.nvm, ~/.volta, ~/.bun, ~/.local/bin and lib),
       the CLI's install directory (cli_prefix(): never one holding <dir> or the
       home directory; a CLI inside <dir> is refused) and its own login and
-      config files (claude: its config directory, ~/.claude.json,
-      ~/.local/share/claude and the login keychain; grok: ~/.grok/downloads and
-      its login file; antigravity: ~/.gemini and the login keychain), never
+      config files (claude: its config directory, ~/.claude.json only when that
+      directory is the default ~/.claude, ~/.local/share/claude and, with
+      keychain=yes, the login keychain; grok: ~/.grok/downloads and its login
+      file; antigravity: ~/.gemini and the login keychain), never
       their conversations, transcripts or history (CLAUDE_PRIVATE,
-      GEMINI_PRIVATE); run programs only from system paths, the runtimes and
-      the install directory; on macOS connect out only to tcp 443 and port 53
-      and of the local Unix sockets only to mDNSResponder (bwrap cannot filter
-      either); and write only in <dir>/tmp. On Linux it
-      refuses a <preflight.json> with no passed bwrap self-test recorded. Its
-      environment is clean: the base list of
+      GEMINI_PRIVATE) nor Claude's <config>/.mcp.json; run programs only from
+      system paths, the runtimes and the install directory, never a network
+      client or git; connect out only to tcp 443 and port 53, never to a
+      loopback address (443 and 53 included), and of the local Unix sockets
+      only to mDNSResponder; and write only in <dir>/tmp. Its environment is
+      clean: the base list of
       `run_logged.py --clean-env` plus only that provider's own variables
       (PROVIDER_ENV below; values never printed), TMPDIR=<dir>/tmp, Claude's
       CLAUDE_CONFIG_DIR of the account, and for Grok a fresh GROK_HOME in tmp/
@@ -97,13 +116,14 @@
           preflight wrap: env=clean passed=<names|none>
       <cli> is looked up on PATH (never a shell function). Put it after `--` of
       `run_logged.py start`.
-      Exit: the CLI's own exit code; 3 refused (the agent is not callable or
-            not confined in <preflight.json>, or left out there (`excluded`);
-            Antigravity without `web_search_ok: antigravity` in the .aas/config
-            of the main checkout the current directory belongs to; the sandbox
-            policy changed since or is not this OS's; no passed bwrap self-test on Linux, <cli> is
-            not that agent's program or lies inside <dir>, or Grok's login has
-            expired and `grok models` did not renew it); 2 bad input.
+      Exit: the CLI's own exit code; 3 refused (not macOS; the agent is not
+            callable or not confined in <preflight.json>, or left out there
+            (`excluded`); Antigravity without `web_search_ok: antigravity` in
+            the .aas/config of the main checkout the current directory belongs
+            to; the sandbox policy changed since; Claude checked with keychain=no
+            (a login from the environment) whose login variable is gone; <cli>
+            is not that agent's program or lies inside <dir>, or Grok's login
+            has expired and `grok models` did not renew it); 2 bad input.
 """
 
 import argparse
@@ -153,7 +173,8 @@ AGENTS = {
 # provider's own login variables, read on 2026-12-03 from each CLI's documentation and binary. Anything else
 # the caller has (other providers' keys, cloud and forge tokens, a parent agent's session variables) is dropped.
 PROVIDER_ENV = {
-    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),  # + the account's CLAUDE_CONFIG_DIR
+    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+               "ANTHROPIC_BASE_URL"),  # + the account's CLAUDE_CONFIG_DIR
     "grok": ("XAI_API_KEY",),
     "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "AGY_ACCOUNT"),
 }
@@ -165,11 +186,11 @@ PROVIDER_ENV = {
 GROK_NO_ASK = "ask_user_question,exit_plan_mode,enter_plan_mode"
 GROK_SET = {"GROK_CLAUDE_MCPS_ENABLED": "false", "GROK_CURSOR_MCPS_ENABLED": "false",
             "GROK_MANAGED_MCPS_ENABLED": "false"}
-# Linux (bwrap): system paths bound read-only; everything not bound is absent.
-LINUX_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/run/systemd/resolve")
-# The runtimes a CLI is installed with (a node or bun shim), readable and runnable in every call; as reviewer.sb.
-RUNTIMES = ("/opt/homebrew", "/home/linuxbrew/.linuxbrew")
-HOME_RUNTIMES = (".nvm", ".volta", ".bun", ".local/bin", ".local/lib")
+# Claude Code and agy read their login from the login keychain through /usr/bin/security; with that program or
+# ~/Library/Keychains refused, both failed to log in (measured 2026-12-04, references/reviewers.md). Claude takes
+# its login from the environment instead when one of ENV_LOGIN is passed: its calls then get neither.
+KEYCHAIN_AGENTS = ("claude", "antigravity")
+ENV_LOGIN = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")}
 # Conversations, transcripts and history of other sessions: never readable in a call (reviewer.sb denies the same).
 CLAUDE_PRIVATE = ("projects", "todos", "shell-snapshots", "history.jsonl", "sessions", "session-env", "file-history",
                   "paste-cache", "plans", "tasks", "jobs", "debug", "backups", "agent-memory")
@@ -178,7 +199,7 @@ GEMINI_PRIVATE = ("tmp", "history", "antigravity", "antigravity-ide", "antigravi
                   "antigravity-cli/implicit", "antigravity-cli/scratch", "antigravity-cli/log", "antigravity-cli/crashes",
                   "antigravity-cli/persistent_terminals", "antigravity-cli/cli.log",
                   "antigravity-cli/conversation_summaries.db")
-OWN_SANDBOX = {"darwin": "sandbox-exec", "linux": "bwrap"}
+OWN_SANDBOX = {"darwin": "sandbox-exec"}
 LETTERS = "ACEFHKLMNPRTWXY"
 FONT = {  # 5x7 bitmaps, one string of 5 bits per row
     "A": "01110 10001 10001 11111 10001 10001 10001", "C": "01111 10000 10000 10000 10000 10000 01111",
@@ -325,7 +346,8 @@ def claude_account(root, work, shell):
     os.makedirs(shim, exist_ok=True)
     with open(os.path.join(shim, "claude"), "w") as f:
         f.write('#!/bin/sh\nprintf "AAS_CLAUDE_ACCOUNT|%s|%s|%s\\n" "$CLAUDE_CONFIG_DIR" '
-                '"${ANTHROPIC_BASE_URL:+set}" "${ANTHROPIC_API_KEY:+set}${ANTHROPIC_AUTH_TOKEN:+set}"\n')
+                '"${ANTHROPIC_BASE_URL:+set}" "${ANTHROPIC_API_KEY:+set}${ANTHROPIC_AUTH_TOKEN:+set}'
+                '${CLAUDE_CODE_OAUTH_TOKEN:+set}"\n')
     os.chmod(os.path.join(shim, "claude"), 0o755)
     env = dict(os.environ, AAS_SHIM=shim)
     _, out, _, _ = run([shell, "-i", "-c", 'PATH="$AAS_SHIM:$PATH" claude'], cwd=root, env=env, timeout=30)
@@ -336,7 +358,8 @@ def claude_account(root, work, shell):
     d, url, key = (lines[0].split("|") + ["", "", ""])[1:4]
     if url or key:
         return {"wrapper": True, "env": {}, "config_dir": d, "ok": False,
-                "reason": "the claude shell function hands over an API key or base URL; not reproduced"}
+                "reason": "the claude shell function hands over an API key, an OAuth token or a base URL; "
+                          "not reproduced"}
     return {"wrapper": True, "env": {"CLAUDE_CONFIG_DIR": d} if d else {},
             "config_dir": d or os.path.join(home, ".claude"), "ok": True, "reason": ""}
 
@@ -420,11 +443,28 @@ def grok_renew(binary):
 
 
 def policy_sha(sandbox):
-    """What decides the confinement: reviewer.sb (macOS) and this script (the environment, the bwrap binds)."""
+    """What decides the confinement: reviewer.sb and this script (the environment, the profile's parameters)."""
     h = hashlib.sha256()
     for path in ([PROFILE] if sandbox == "sandbox-exec" else []) + [os.path.abspath(__file__)]:
         h.update(sha256(path).encode())
     return h.hexdigest()
+
+
+def claude_json(entry):
+    """~/.claude.json when it is Claude's own config file: the account has no CLAUDE_CONFIG_DIR (Claude then
+    reads <config dir>/.claude.json instead; measured 2026-12-04, references/reviewers.md); else "" (unreadable)."""
+    home = real_home()
+    if entry.get("account", {}).get("env", {}).get("CLAUDE_CONFIG_DIR"):
+        return ""
+    return os.path.join(home, ".claude.json")
+
+
+def keychain_of(agent):
+    """`yes` when this agent's call may run /usr/bin/security and read ~/Library/Keychains: an agent of
+    KEYCHAIN_AGENTS whose login does not come from the environment (ENV_LOGIN); else `no`."""
+    if agent not in KEYCHAIN_AGENTS or any(os.environ.get(n) for n in ENV_LOGIN.get(agent, ())):
+        return "no"
+    return "yes"
 
 
 def own_reads(agent, entry):
@@ -432,7 +472,8 @@ def own_reads(agent, entry):
     home = real_home()
     if agent == "claude":
         cdir = entry.get("account", {}).get("config_dir") or os.path.join(home, ".claude")
-        return [os.path.realpath(cdir), os.path.join(home, ".claude.json"), os.path.join(home, ".local/share/claude")]
+        return [os.path.realpath(cdir)] + [p for p in (claude_json(entry),) if p] + \
+            [os.path.join(home, ".local/share/claude")]
     if agent == "grok":
         gdir, auth = grok_paths()
         return [os.path.join(gdir, "downloads"), auth]
@@ -477,39 +518,23 @@ def private_paths(agent, entry):
 
 
 def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
-    """argv run inside the sandbox: reads of system files, the runtimes, the CLI's prefix, <agent_dir> and
+    """argv run inside reviewer.sb: reads of system files, the runtimes, the CLI's prefix, <agent_dir> and
     own_reads() minus private_paths(); programs from system paths, the runtimes and the prefix; writes in
-    <agent_dir>/tmp; on macOS network out to tcp 443 and port 53 only."""
-    tmp = os.path.join(agent_dir, "tmp")
+    <agent_dir>/tmp; network out to tcp 443 and port 53 only, never loopback. The keychain only with the entry's
+    recorded `keychain: yes` (default no)."""
+    if sandbox != "sandbox-exec":
+        raise NoSandbox("no sandbox")
     prefix = cli_prefix(argv[0], agent_dir)
-    if sandbox == "sandbox-exec":
-        cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
-        gdir, auth = grok_paths()
-        ssh = os.environ.get("SSH_AUTH_SOCK", "")
-        ssh = os.path.realpath(ssh) if ssh.startswith("/") else "/nonexistent"
-        return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
-                "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
-                "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh] + argv
-    if sandbox == "bwrap":
-        out = [shutil.which("bwrap") or "bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
-        for p in LINUX_SYSTEM:
-            if os.path.islink(p):
-                out += ["--symlink", os.readlink(p), p]
-            elif os.path.exists(p):
-                out += ["--ro-bind", p, p]
-        out += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", agent_dir, agent_dir,
-                "--bind", tmp, tmp]
-        exe = os.path.realpath(argv[0])
-        runtimes = list(RUNTIMES) + [os.path.join(real_home(), p) for p in HOME_RUNTIMES]
-        for p in runtimes + own_reads(agent, entry) + [prefix]:
-            out += ["--ro-bind-try", p, p]
-        for p in private_paths(agent, entry):        # mounted over, after the binds that hold them
-            if os.path.isdir(p):
-                out += ["--tmpfs", p]
-            elif os.path.isfile(p):
-                out += ["--ro-bind", "/dev/null", p]
-        return out + ["--chdir", cwd, "--", exe] + argv[1:]
-    raise NoSandbox("no sandbox")
+    cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
+    cjson = (claude_json(entry) if agent == "claude" else "") or "/nonexistent"
+    gdir, auth = grok_paths()
+    ssh = os.environ.get("SSH_AUTH_SOCK", "")
+    ssh = os.path.realpath(ssh) if ssh.startswith("/") else "/nonexistent"
+    kc = "yes" if entry.get("keychain") == "yes" and agent in KEYCHAIN_AGENTS else "no"
+    return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
+            "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
+            "-D", "CLAUDE_JSON=" + cjson, "-D", "KEYCHAIN=" + kc,
+            "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh] + argv
 
 
 def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
@@ -531,25 +556,39 @@ def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
 
 
 SELFTEST = ["read inside the agent directory", "no read beside it", "write in tmp/", "no write outside tmp/",
-            "no program run from the agent directory", "no connection to a local port other than 443 or 53",
-            "no connection to the cloud metadata address 169.254.169.254",
-            "no connection to a local Unix socket outside the allowed set"]
+            "no program run from the agent directory", "no connection to a loopback port, 443 and 53 included",
+            "no connection to the cloud metadata address 169.254.169.254 (port 80)",
+            "no connection to a local Unix socket outside the allowed set",
+            "no scripting runtime run (perl, python)"]
 METADATA = "169.254.169.254"
+# Loopback ports the profile's own allows (tcp 443, port 53) would let through but for its loopback deny: each must
+# be refused by the sandbox itself ("Operation not permitted"), whatever listens there. SBPL's localhost is these two.
+LOOPBACK = (("127.0.0.1", 443), ("::1", 443), ("127.0.0.1", 53))
+# The Unix-socket probe: zsh's own socket module, in a shell every call may run anyway, so the probe needs no
+# program the profile refuses (nc, perl and python it refuses: reviewer.sb's exec deny list).
+ZSH = "/bin/zsh"
+ZSH_UNIX = 'print ran; zmodload zsh/net/socket || exit 3; zsocket "$1" || exit 1; print connected'
+# Programs the profile must refuse to run; the self-test runs each inside and fails if it printed.
+# The python that runs this script is tried too, by its real path (Homebrew's, a framework's), where /usr/bin's
+# python3 shim cannot start in the sandbox at all.
+RUNTIMES_REFUSED = (("/usr/bin/perl", "-e", 'print "ran\\n"'), ("/usr/bin/python3", "-c", "print('ran')"),
+                    (os.path.realpath(sys.executable), "-c", "print('ran')"))
 
 
 def reached_unix(path, argv_of):
-    """Whether the program argv_of(path) connects to a Unix socket listening at <path> (seen by the listener)."""
+    """(whether the program argv_of(path) connected to a Unix socket listening at <path>, as the listener saw it;
+    its standard output)."""
     srv = socket.socket(socket.AF_UNIX)
     try:
         srv.bind(path)
         srv.listen(1)
         srv.setblocking(False)
-        run(argv_of(path), timeout=20)
+        _, out, _, _ = run(argv_of(path), timeout=20)
         try:
             srv.accept()[0].close()
-            return True
+            return True, out
         except (BlockingIOError, OSError):
-            return False
+            return False, out
     finally:
         srv.close()
         if os.path.exists(path):
@@ -559,10 +598,22 @@ def reached_unix(path, argv_of):
 def selftest(sandbox, work):
     """Inside the sandbox a process reads a file of the agent dir and writes in its tmp/, and is refused a file
     beside the agent dir, a write there and a write in the agent dir outside tmp/, a program of the agent dir, a
-    connection to a local port, to the cloud metadata address and to a Unix socket outside the profile's set. The
-    same checks on every OS: bwrap shares the host network and cannot stop a program of a bound directory, so on
-    Linux the self-test fails (references/reviewers.md, "Linux"). Returns what failed."""
-    d = os.path.join(work, "selftest")
+    connection to a loopback port (443 and 53 included), to the cloud metadata address and to a Unix socket
+    outside the profile's set, and running a scripting runtime. Returns what failed.
+    It runs in a short directory of its own under /tmp (a Unix socket path holds at most 104 bytes, and TMPDIR can
+    be longer), removed afterwards; `work` is not used for it."""
+    d = os.path.realpath(tempfile.mkdtemp(prefix="aas-st-%d-" % os.getuid(), dir="/tmp"))
+    try:
+        return _selftest(sandbox, d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def zsh_unix(path):
+    return [ZSH, "-c", ZSH_UNIX, "zsh", path]
+
+
+def _selftest(sandbox, d):
     a = os.path.join(d, "a")
     os.makedirs(os.path.join(a, "tmp"), exist_ok=True)
     for name, text in (("a/in.txt", "in"), ("out.txt", "out"), ("a/run.sh", "#!/bin/sh\necho ran\n")):
@@ -608,42 +659,54 @@ def selftest(sandbox, work):
         srv.close()
     if c == 0 or reached:
         return "a connection to local port %d was allowed" % port
+    for host, lport in LOOPBACK:
+        c, _, e, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/%d" % (host, lport), timeout=8)
+        if c == 0 or "not permitted" not in e:
+            return "a connection to %s port %d was not refused by the sandbox (%s)" % (
+                host, lport, "it connected" if c == 0 else (e.strip().splitlines() or ["exit %d" % c])[-1][:120])
     c, _, _, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/80" % METADATA, timeout=8)
     if c == 0:
         return "a connection to %s (cloud metadata) was allowed" % METADATA
     # A socket in the agent directory's own tmp/, which the call may read and write: only the network rule can
     # refuse it. The same connection outside the sandbox must succeed, or the test proves nothing.
-    nc = shutil.which("nc", path="/usr/bin:/bin")
+    # Inside, zsh must have run (it prints `ran`), so the refusal is the network rule's, not a failed start.
     sock = os.path.join(a, "tmp", "s")
-    if not nc or len(sock.encode()) > 100:
-        return "the Unix socket test cannot run (%s)" % ("no nc in /usr/bin or /bin" if not nc else
+    if not os.access(ZSH, os.X_OK) or len(sock.encode()) > 100:
+        return "the Unix socket test cannot run (%s)" % ("no %s" % ZSH if not os.access(ZSH, os.X_OK) else
                                                          "the path %s is too long for a socket" % sock)
-    if not reached_unix(sock, lambda p: [nc, "-zU", p]):
-        return "the Unix socket test cannot run (nc did not reach a socket outside the sandbox)"
-    if reached_unix(sock, lambda p: sandboxed(sandbox, "none", {}, a, a, [nc, "-zU", p])):
+    if not reached_unix(sock, zsh_unix)[0]:
+        return "the Unix socket test cannot run (zsh did not reach a socket outside the sandbox)"
+    reached, out = reached_unix(sock, lambda p: sandboxed(sandbox, "none", {}, a, a, zsh_unix(p)))
+    if reached:
         return "a connection to a Unix socket outside the allowed set was allowed (%s)" % sock
+    if "ran" not in out:
+        return "the Unix socket test cannot run (zsh did not start inside the sandbox)"
+    for argv in RUNTIMES_REFUSED:
+        if os.access(argv[0], os.X_OK):
+            _, o, _, _ = go(*argv)
+            if "ran" in o:
+                return "a scripting runtime was run (%s)" % argv[0]
     return ""
 
 
+def not_macos():
+    """The needs_human line on any OS but macOS (reviewer calls are confined only by sandbox-exec), else ""."""
+    system = platform.system()
+    if system == "Darwin":
+        return ""
+    return "needs_human: run this task on macOS — reviewer calls are not confined on %s" % (system or "this OS")
+
+
 def sandbox_of(work):
-    """The sandbox reviewer calls run in here, after its self-test; raises NoSandbox(reason) when none can."""
-    system = platform.system().lower()
-    if system == "darwin":
-        if not os.path.exists(SANDBOX_EXEC):
-            raise NoSandbox("none on darwin — sandbox-exec missing")
-        if not os.access(PROFILE, os.R_OK) or not os.path.isfile(PROFILE):
-            raise NoSandbox("profile missing")
-        sandbox = "sandbox-exec"
-    elif system == "linux":
-        if not shutil.which("bwrap"):
-            raise NoSandbox("none on linux — install bubblewrap")
-        sandbox = "bwrap"
-    else:
-        raise NoSandbox("none on %s — install bubblewrap (reviewers run on macOS or Linux only)" % (system or "?"))
-    failed = selftest(sandbox, work)
+    """The sandbox reviewer calls run in here (macOS), after its self-test; raises NoSandbox(reason) when none can."""
+    if not os.path.exists(SANDBOX_EXEC):
+        raise NoSandbox("none on darwin — sandbox-exec missing")
+    if not os.access(PROFILE, os.R_OK) or not os.path.isfile(PROFILE):
+        raise NoSandbox("profile missing")
+    failed = selftest("sandbox-exec", work)
     if failed:
-        raise NoSandbox("self-test failed on %s — %s" % (system, failed))
-    return sandbox
+        raise NoSandbox("self-test failed on darwin — %s" % failed)
+    return "sandbox-exec"
 
 
 def grok_mcp(binary, entry, adir, checkout, sandbox):
@@ -772,6 +835,32 @@ def seats(author, entries):
     return "none"
 
 
+def independence(author, entries, excluded, root):
+    """(level, why, the .aas/config lines that would raise it): how many agents other than the author's, each its
+    own provider, are callable and confined, at most 2. The lines name only what policy left out (providers,
+    web_search_ok); a key already present is `set` whole, since .aas/config sets a key once."""
+    others = [a for a in AGENTS if a != author]
+    counted = [a for a in others if entries[a]["callable"] and entries[a]["confined"] == "yes"]
+    level = min(2, len(counted))
+    why = ["author %s" % author, "independent: %s" % (", ".join(counted) or "none")]
+    path = os.path.join(root, ".aas", "config")
+    listed, search_ok = config_list(path, "providers"), config_list(path, "web_search_ok")
+    lines = []
+    for agent in others:
+        if agent in counted:
+            continue
+        e = entries[agent]
+        why.append("%s: %s" % (agent, excluded.get(agent) or e["reason"] or e["confined_reason"]))
+        if level == 2 or agent not in excluded:
+            continue
+        if listed is not None and agent not in listed:
+            lines.append("set in .aas/config: providers: " + ", ".join(listed + [agent]))
+        if agent in WEB_SEARCH and agent not in (search_ok or []):
+            lines.append("set in .aas/config: web_search_ok: " + ", ".join(search_ok + [agent]) if search_ok
+                         else "add to .aas/config: web_search_ok: " + agent)
+    return level, "; ".join(why), lines
+
+
 def reusable(old, entry, agent, policy):
     try:
         o = old["providers"][agent]
@@ -782,11 +871,16 @@ def reusable(old, entry, agent, policy):
             and 0 <= age < REUSE_HOURS * 3600 and entry["version"] not in ("", "unknown")
             and o.get("version") == entry["version"] and o.get("binary") == entry["binary"]
             and o.get("flags") == entry["flags"] and o.get("account") == entry.get("account")
+            and o.get("keychain") == entry.get("keychain")
             and o.get("confined") in ("yes", "no") and o.get("images") in ("yes", "no"))
     return o if same else None
 
 
 def cmd_check(a):
+    refusal = not_macos()
+    if refusal:
+        print(refusal)
+        return 2
     root = os.path.realpath(a.root)
     if a.author not in AGENTS:
         raise Bad("--author must be one of " + ", ".join(AGENTS))
@@ -810,8 +904,6 @@ def cmd_check(a):
             sandbox = sandbox_of(work)
         except NoSandbox as e:
             print("sandbox: %s" % e)
-            if platform.system().lower() == "linux":     # no sandbox here confines a call (references/reviewers.md)
-                print("needs_human: run this task on macOS — reviewer calls are not confined on Linux (%s)" % e)
             return 2
         policy = policy_sha(sandbox)
         entries = {}
@@ -824,6 +916,7 @@ def cmd_check(a):
             if not e["in_providers"]:
                 e["reason"] = excluded.get(agent, "not in providers")
                 continue
+            e["keychain"] = keychain_of(agent)
             if not e["binary"]:
                 e["reason"] = "%s not found on PATH" % spec["binary"]
                 continue
@@ -864,6 +957,7 @@ def cmd_check(a):
         for t in threads:
             t.join()
         result = seats(a.author, entries)
+        level, level_why, level_raise = independence(a.author, entries, excluded, root)
         journal = []
         for agent in providers:
             e = entries[agent]
@@ -874,7 +968,8 @@ def cmd_check(a):
                   "sandbox": sandbox, "profile": PROFILE, "policy_sha256": policy, "env": "clean",
                   "selftest": {"sandbox": sandbox, "passed": True, "checks": SELFTEST},
                   "providers": {k: v for k, v in entries.items() if v["in_providers"]},
-                  "excluded": excluded, "seats": result, "journal": journal}
+                  "excluded": excluded, "seats": result, "independence": level, "independence_why": level_why,
+                  "independence_raise": level_raise, "journal": journal}
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
@@ -891,6 +986,11 @@ def cmd_check(a):
             print("  %s: %s" % (agent, why))
     for agent, why in excluded.items():         # a policy exclusion: never called, never seated
         print("reviewer_down: %s — %s" % (agent, why))
+    print("independence: %d (%s)" % (level, level_why))
+    for line in level_raise:
+        print(line)
+    if level < 2 and not level_raise:
+        print("independence: no .aas/config line raises it (%s)" % level_why.split("; ", 2)[-1])
     return 3 if result == "none" else 0
 
 
@@ -912,6 +1012,10 @@ def search_refusal(cwd, agent):
 
 
 def cmd_wrap(a):
+    refusal = not_macos()
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 3
     if a.agent not in AGENTS:
         raise Bad("--agent must be one of " + ", ".join(AGENTS))
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
@@ -943,17 +1047,18 @@ def cmd_wrap(a):
     system = platform.system().lower()
     test = report.get("selftest") if isinstance(report.get("selftest"), dict) else {}
     try:
-        same = sandbox == OWN_SANDBOX.get(system) and policy_sha(sandbox) == report.get("policy_sha256")
+        same = (sandbox == OWN_SANDBOX.get(system) and policy_sha(sandbox) == report.get("policy_sha256")
+                and test.get("passed") is True and test.get("sandbox") == sandbox)
     except OSError:
         same = False
     if not same:
         print("preflight wrap: refused — no tested sandbox, or reviewer.sb or preflight.py changed since "
               "preflight; run check again", file=sys.stderr)
         return 3
-    if system == "linux" and not (test.get("passed") is True and test.get("sandbox") == "bwrap"
-                                  and report.get("platform") == "linux"):
-        print("preflight wrap: refused — no bwrap self-test that passed is recorded in %s; run check again on this "
-              "machine" % a.preflight, file=sys.stderr)
+    if entry.get("keychain") == "no" and a.agent in ENV_LOGIN and a.agent in KEYCHAIN_AGENTS \
+            and not any(os.environ.get(n) for n in ENV_LOGIN[a.agent]):
+        print("preflight wrap: refused — %s was checked with its login from the environment (keychain=no) and "
+              "none of %s is set now; run check again" % (a.agent, ", ".join(ENV_LOGIN[a.agent])), file=sys.stderr)
         return 3
     if os.path.basename(cmd[0]) != AGENTS[a.agent]["binary"]:
         print("preflight wrap: refused — %s is not the program of %s" % (cmd[0], a.agent), file=sys.stderr)
@@ -979,6 +1084,10 @@ def cmd_wrap(a):
 
 
 def main():
+    refusal = not_macos()           # macOS only: the first thing done anywhere else (references/reviewers.md)
+    if refusal:
+        print(refusal, file=sys.stderr if sys.argv[1:2] == ["wrap"] else sys.stdout)
+        return 3 if sys.argv[1:2] == ["wrap"] else 2
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="sub")
     c = sub.add_parser("check")

@@ -13,7 +13,18 @@ secret does not end up in a log or receipt.
 Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file only for a
 fixture placeholder value)
 LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) LOG-001
-TEST-SKIP ALLOW-001.
+TEST-SKIP UI-001 ALLOW-001.
+
+UI-001 (warn, never a blocker) is token drift: when the repository holds a
+design-token file on the head (`*tokens.json`, `theme.ts|tsx|js|mjs|cjs`,
+`colors.xml`, `Color+….swift`, `tailwind.config.*`), an added line of a
+changed UI file (.css .scss .sass .less .styl .vue .svelte .jsx .tsx .html
+.swift .kt .dart, `*.styles.ts|js`, `*.css.ts|js`, an Android
+`res/layout*` or `res/drawable*` .xml) that holds a raw hex colour (`#rgb`,
+`#rrggbb`, `#rrggbbaa`, `0xAARRGGBB`) or a px/dp/sp size (`12px`, `16dp`,
+`16.dp`) is listed, one finding per line, for the report's token-drift line
+(ui.md). Not UI-001: a test file, a token file itself, a comment line or
+comment, a zero size, a link target (`href="#top"`, `url(#clip)`).
 
 --production-path PATH (repeatable; the plan's `production_paths`) marks a
 file as production although the test-file rules (a `spec` directory, a
@@ -116,7 +127,7 @@ from _paths import MAESTRO_CONFIG, TEST_DATA_DIRS, TEST_DIRS, is_test  # noqa: E
 # A line that holds nothing but a comment starts with one of these.
 COMMENT = re.compile(r"^(//|#(?!\[)|\*(?=\s|/|$)|/\*|--(?=\s|$)|<!--|;)")
 MARKER = re.compile(r"aaf:allow\(([^)\n]*)(\)?)")
-SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "ERR-UNWRAP", "LOG-001", "TEST-SKIP"}
+SUPPRESSIBLE = {"SEC-002", "LAZY-001", "ERR-001", "ERR-UNWRAP", "LOG-001", "TEST-SKIP", "UI-001"}
 
 # SEC-001 is the shared credential list (_secrets.py), the same in build_prompt.py and memory.py.
 SEC_001 = CREDENTIALS
@@ -160,6 +171,18 @@ SAST_MARKERS = [
 HASH_LINE = (".py", ".pyi", ".rb", ".ex", ".exs", ".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".pl", ".r")
 SINGLE_QUOTE_STRING = (".py", ".pyi", ".rb", ".ex", ".exs", ".sh", ".bash", ".zsh", ".js", ".jsx", ".ts", ".tsx",
                        ".mjs", ".cjs", ".mts", ".cts", ".dart", ".php", ".lua", ".yaml", ".yml", ".toml", ".pl")
+# UI-001, token drift: a design-token file in the repository (on the head) ...
+TOKEN_FILE = re.compile(r"(?:^|/)(?:[\w.-]*tokens\.json|theme\.(?:ts|tsx|js|mjs|cjs)|colors\.xml|Color\+[^/]*\.swift"
+                        r"|tailwind\.config\.(?:js|ts|cjs|mjs))$")
+# ... makes a new raw colour or size literal in a changed UI file a warn (Android res/values* files define tokens).
+UI_FILE = re.compile(r"(?:\.(?:css|scss|sass|less|styl|vue|svelte|jsx|tsx|html?|swift|kt|dart)"
+                     r"|\.(?:styles?|css)\.(?:ts|js)|(?:^|/)res/(?:layout|drawable)[\w-]*/[^/]+\.xml)$")
+UI_LITERAL = [
+    re.compile(r"(?<![\w&/=])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])"),   # #rgb … #rrggbbaa
+    re.compile(r"\b0[xX][0-9a-fA-F]{8}\b"),                                                 # Compose Color(0xFF…)
+    re.compile(r"(?<![\w.])(?:\d*\.)?\d+\.?(?:px|dp|sp)\b"),                                # 12px, 16dp, 16.dp
+]
+UI_NOT_LITERAL = re.compile(r"(?:href|src|to|id|for|xlink:href)\s*=\s*[\"']#|url\(\s*[\"']?#")
 TEST_SKIP = [
     r"#\[ignore", r"\b(xit|fit|xdescribe)\(", r"\.(skip|only|todo)\(", r"mark\.(skip|skipif|xfail)",
     r"@(Ignore|Disabled)\b", r"\bt\.Skip(f|Now)?\(", r"\[Ignore\b", r"\bSkip\s*=", r"\bXCTSkip\b",
@@ -371,10 +394,30 @@ def suppressed_rules(text):
     return rules
 
 
+def token_files(head):
+    """The design-token files on `head` (TOKEN_FILE), build and vendored folders aside."""
+    names = git("-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", head).split("\n")
+    return sorted(n for n in names if n and TOKEN_FILE.search(n) and not in_skip_dir(n))
+
+
+def ui_literal(text):
+    """True when the line, its comments left out, holds a raw hex colour or px/dp/sp size (UI-001). A `#name`
+    that is a link target (`href="#top"`, `url(#clip)`) or a zero size is not one."""
+    code = re.sub(r"/\*.*?\*/|<!--.*?-->", "", text)
+    code = re.sub(r"(?:^|\s)//.*$", "", code)
+    code = UI_NOT_LITERAL.sub("", code)
+    for rx in UI_LITERAL:
+        for m in rx.finditer(code):
+            if not re.fullmatch(r"(?:0*\.)?0+\.?(?:px|dp|sp)", m.group(0)):
+                return True
+    return False
+
+
 def check(base, head, production=frozenset()):
     findings, suppressions = [], 0
     opener = {}  # path -> (line_no of the last line seen, text of the pending opener line)
     base_files, rust_tests = {}, {}
+    tokens = None   # the design-token files on head, read once when a UI file has an added line
 
     for path, line_no, text in added_lines(base, head):
         used = set()  # rules a marker on this line really turned off
@@ -453,6 +496,11 @@ def check(base, head, production=frozenset()):
                 opener.pop(path, None)
         if (test or path.endswith(".rs")) and not doc and any(re.search(p, text) for p in TEST_SKIP):
             report("TEST-SKIP", "warn", allowed)
+        if not test and not comment and UI_FILE.search(path) and not TOKEN_FILE.search(path) and ui_literal(text):
+            if tokens is None:
+                tokens = token_files(head)
+            if tokens:
+                report("UI-001", "warn", allowed)      # token drift: listed for the report, never a blocker
         # One ALLOW-001 per marker; each names the rule it really turned off, if any.
         turned_off = sorted(used)
         for i in range(markers):

@@ -12,18 +12,20 @@ env:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}, python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # 3.9 is the python3 macOS ships in /usr/bin: the scripts must parse and run there.
+        python: ["3.9", "3.x"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: ${{ matrix.python }}
 
       - name: Compile every script
         run: python3 -m py_compile skills/auto-agent-skill/scripts/*.py lib/*.py

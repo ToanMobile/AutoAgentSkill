@@ -6,7 +6,7 @@ suite or a reviewer call may need longer. This script is the one sanctioned
 way to run such a command without losing its exit code.
 
   run_logged.py run   [--timeout 900] [--idle N] [--stdin FILE] [--out FILE] [--err FILE] [--touch FILE]
-                      [--role ROLE] [--source FILE:LINE] [ENV] -- <cmd...>
+                      [--role ROLE] [--source FILE:LINE|standard|.aas/config:N] [ENV] -- <cmd...>
       Foreground, in its own process group. When the limit is passed the whole
       group is killed. --out FILE takes stdout only and --err FILE stderr
       only; a stream without its option stays on this script's stdout or
@@ -20,7 +20,7 @@ way to run such a command without losing its exit code.
       a line break `\n`), and `run_logged: role=<ROLE>` and
       `run_logged: source=<FILE:LINE>` when given.
 
-  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [--role ROLE] [--source FILE:LINE]
+  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [--role ROLE] [--source FILE:LINE|standard|.aas/config:N]
                       [ENV] -- <cmd...>
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
       The command line is saved as <dir>/cmdline, one argument per line (a
@@ -71,7 +71,10 @@ way to run such a command without losing its exit code.
 --role ROLE: what the command is to the gate (lint, test, build, oracle …):
 letters, digits and `_.:-`, at most 64 characters. --source FILE:LINE: where
 its text comes from; FILE (relative to the working directory) must have that
-line. Both are refused with 64 when malformed.
+line. --source standard (the stack's default runner) and --source
+.aas/config:<n> (a `gate_cmd:` line of the main checkout's .aas/config) are
+taken as given: gate_receipt.py checks them. Both are refused with 64 when
+malformed.
 
 ENV, for `run` and `start`:
   --clean-env        run the command with an allowlisted environment only:
@@ -304,10 +307,15 @@ def git_head():
 
 
 def role_source(found):
-    """(role or None, source `FILE:LINE` or None); a bad value is a usage error."""
+    """(role or None, source `FILE:LINE`, `standard`, `.aas/config:<n>` or None); a bad value is a usage error."""
     role, source = found.get("--role"), found.get("--source")
     if role is not None and not ROLE.fullmatch(role):
         raise Usage(f"--role {role!r}: letters, digits and `_.:-`, at most 64 characters (lint, test, build …)")
+    if source is not None and (source == "standard" or re.fullmatch(r"\.aas/config:[1-9][0-9]*", source)):
+        # gate.md step 7: `standard` (the stack's default runner, its manifest on the base) and `.aas/config:<n>`
+        # (a `gate_cmd:` line of the main checkout's .aas/config, which a worktree does not hold): gate_receipt.py
+        # checks both against the base and the main checkout.
+        return role, source
     if source is not None:
         found_ = re.fullmatch(r"(.+):([1-9][0-9]*)", source)
         if not found_:

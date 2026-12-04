@@ -5,9 +5,10 @@
 Usage:
   done_check.py --journal FILE --merged FILE --receipt FILE --ev DIR
                 --head SHA --fingerprint SHA256
-                (--ci-file FILE --pr-file FILE [--repo DIR] | --no-forge REASON)
+                (--ci-file FILE --pr-file FILE | --no-forge REASON) [--repo DIR]
                 [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
                 [--verdict $EV/merge-verdict-r<k>.json]...
+  done_check.py pii-scan PATH...     (B9: the personal-data scan of the evidence)
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
   --merged         $EV/review-merged.json, as `check_review.py merge` printed it
@@ -36,14 +37,22 @@ Usage:
                    permission`, exit 0) answers `user.login` <login> with
                    `permission` `read` or `none`; otherwise that account's
                    review still counts. Both are listed in the output
-  --repo           a checkout that holds the receipt's base commit. The
-                   newest `CI:` journal line counts only in the form
-                   `CI: <job> runs <command> (<file>:<line>[-<line>])`, when
-                   <file> is a CI definition of locked_files.py's `CI` list,
-                   `git show <receipt base>:<file>` holds <command> on that
-                   line and names <job> (or the check's `workflow`), and
-                   <job> is a check of --ci-file that ended SUCCESS.
-                   Without --repo it never counts
+  --repo           a checkout that holds the receipt's base commit; default
+                   (for the re-check and --no-forge): the checkout that holds
+                   the journal's .aas/. The newest `CI:` journal line counts
+                   only with --repo, in the form `CI: <job> runs <command>
+                   (<file>:<line>[-<line>])`, when <job> is a check of
+                   --ci-file that ended SUCCESS, <file> is a GitHub Actions
+                   workflow (.github/workflows/<name>.yml) of the receipt's
+                   base, and, the workflow parsed (B6), the cited lines lie
+                   inside the `run:` value of a step of the job <job> (its
+                   key, its `name:`, or `<name> (<values>)` with a strategy
+                   matrix) and <command> is one whole command line of that
+                   script (a `|` line, backslash-joined lines, or the whole
+                   one-line value), never a substring; never a step or job
+                   with `if:`/`continue-on-error:`, a `shell:` step or
+                   default, or a script with shell control flow (exit, if,
+                   case, loops, a heredoc, set +e, || true)
   --no-forge       no forge, no forge CLI, or no PR: CI is `none`. Refused
                    when the evidence directory holds ci-checks.json or
                    pr-view.json. The checkout (--repo, else the one holding
@@ -98,12 +107,17 @@ counts) and `merge_ok`: true only when missing and merge_blockers are empty
 and merge_verdict is APPROVE_MERGE. Merge only on `merge_ok: true`.
 
 Merge risk. The receipt line `merge risk: SEC <..>; DATA <..>; API <..>;
-ROLLOUT <..>` (gate_receipt.py, from the diff): each area whose value is not
+ROLLOUT <..>; RELY <..>; OBS <..>` (gate_receipt.py, from the diff): each area whose value is not
 `none` (`found <path:line>`, `cannot tell`, anything else) is a merge
 blocker `merge risk <AREA>: <value>`, and so is an area missing from the
 line or a receipt without it. An active SEC area is a blocker in every case.
+Each `for_human` sentence of the newest $EV/plan-selfcheck-w*-r*.json is the
+blocker `for the human: "<sentence>": a human merges`. Two PASS seats with
+a stand-in are `PASS (one independent reviewer)` (F3, as check_review.py merge:
+the independent seat's score; two stand-ins: no PASS): the blocker `one reviewer`, and
+the item until `needs_human: review the diff — only …` is closed.
 
-The review seats' check files (agy C5): `diff_verified` true; on tiers XS, M and L
+The review seats' check files (agy C5): `diff_verified` true; on every tier
 `plan_sha256` equal to the newest `plan_approved: … sha256=<h>` and to the
 plan file beside the journal (<slug>.plan.md); on M and L PLAN-OMISSION and
 DIFF-SCOPE in `ids_asked` and the plan's `changed_signatures` in
@@ -131,16 +145,25 @@ check` prints when its recorded call (`argv`, every other file it names
 unchanged by `inputs_sha256`) is replayed here, in process, with the pinned
 inputs: the
 answer in --ev, its run_dir, --receipt, the approved plan, the numbered diff
-of the receipt's base..head in --repo, REQUEST and SPEC built from the journal
-by build_prompt.request_block / spec_block (S-M4: the check's
-`request_sha256` and `spec_sha256` must be theirs), and the prompt file its
+of the receipt's base..head in the checkout, REQUEST, SPEC and DECISIONS built
+by build_prompt.request_block / spec_block / decisions_block from the journal
+lines before that seat's newest `call:` line (S1: what it was sent; S-M4,
+A5: the check's `request_sha256`, `spec_sha256` and `decisions_sha256` must
+be theirs; a --journal of the call gets the journal up to that line), and the
+prompt file its
 run recorded, which must still exist (an image-only answer: the prompt of
 `images_prompt_sha256`, recorded by its own run). review-merged.json must be
 what its recorded `merge` call prints for those check files and the bound
 answers (`journal_sha256` aside: the journal grows). No `argv` is an item.
 The path keys (argv, inputs_sha256, callers_file, proof_dir) are left out of
 the equality; the files are compared by their sha256 keys. A difference, a refused input or a check_review.py that does not
-load is an item `re-check: …`.
+load is an item `re-check: …`. A `request:` or `spec:` line, or a line
+build_prompt.request_changing accepts (S1: a `steer:` other than `steer:
+land=…`, an `unblocked:` that is neither an approval `… — approved by
+<human>` nor a resume `quota|infra|t3 — resumed by <agent>`), written after
+the earliest seat's `call:` line is the item `the request changed after
+review (<line>): re-run station 5`; without request_changing, every later
+`steer:` or `unblocked:` line is (fail closed).
 
 Who may receive the source ($ROOT/.aas/config, $ROOT from the journal's
 <root>/.aas/tasks/, else --repo): the agents of `providers` (default claude,
@@ -216,6 +239,15 @@ receipt that waits for area evidence never counts as CLEAR.
 Other merge blockers also: an active area MONEY, INFRA or SEC on the
 receipt.
 
+A receipt that waits for area evidence (`area evidence is the only blocking
+reason`) is the item `gate is BLOCKED: evidence … waits for a human` until
+every source of its machine line `waiting: <kind> <name> · …` has its own
+closed approval: secrets/sast `run <tool> for SECRETS|SAST` and prod `run
+<what> for <AREA>` closed after the newest `gate:` line, ui `measure <item>
+…`/`UI measures for …` closed after the newest `review:` line (no `waiting:`
+line: the tools, items and logs the receipt's own lines mark unavailable,
+and every $EV/prod-*-unavailable.log). It never counts as CLEAR.
+
 Risk areas, read from the receipt's `risk areas:` line: every active area
 except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
 (the latter is an item of its own until a closed `needs_human: run <what>
@@ -223,8 +255,29 @@ for <AREA>` line, `run a dependency audit …` for DEP, written after the
 newest `gate:` line shows the run was done elsewhere; it stays a merge
 blocker); `PERF`
 needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs the
-receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok`
-(gate_receipt.py checks the logs; any other value is an item).
+receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok keyboard=ok`
+(gate_receipt.py checks the logs; any other value is an item). ROLLOUT or OBS
+needs the non-empty lines `rollout stages:` and `abort when:`, DATA `engine:`
+and `replica lag:`, in the `## Operations` section of $EV/pr-body.md; a
+placeholder value (none, n/a, TBD, -, ?, <…>) is no value (an item); a DATA
+value `unknown`/`not known`/`unsure`, or a placeholder, is the merge blocker
+`merge risk DATA: cannot tell` (B8).
+
+Adopted PRs (task `pr-<n>`, B7): the run_logged.py run directory pr-<n>.run/
+(`gh pr view <n> --json …,number,…,author`, exit 0, in $EV or the newest
+$ROOT/.aas/tasks/land-*.evidence/) gives the author, never a bare JSON file;
+unless it is the gh user (run directory gh-user.run/ of `gh api user`) or a bot
+(`is_bot`) listed in .aas/config `trusted_authors:`, an `unblocked: run code of
+PR #<n> by <author> — approved by <human>` line, or a `needs_human: run code of
+PR #<n> by <author> …` closed in that approval form, must come before the first
+`gate:` or `red_seen:` line; else, or without that file, an item.
+
+Tier XS (B9, B11): every `call: review` answer with text needs its check
+file $EV/<answer stem>.check.json; a check file that is not JSON, or one of a
+tier XS seat with PLAN-TEST in `blocking_yes` or a PLAN-TEST finding, is an
+item (back to station 1 as tier
+M); with a PR, $EV/pr-body.md must hold the receipt's sha256 and every
+`decision:` line verbatim.
 
 Every reviewer's answer file, and its image-only answer file when the merged
 result names one, must be in the evidence directory with exactly the bytes
@@ -232,14 +285,19 @@ whose sha256 the merged result recorded; so must every file of the merged
 result's `bound` (adjudication and rebuttal answers), and every name of
 `adjudication_files` must be in `bound`.
 
-Big decisions. A `decision:` line is big when it says `class: big`, or when
+Big decisions. A `decision:` line is big when it says `class: big`; when one
+of its machine fields `changes_ac=`, `widens_scope=`, `user_visible=`,
+`locked_path=` is `y`, missing, given twice or not exactly y|n, or its
+`class:` is not exactly big|small (B5; only these exact tokens are set aside
+before the question is read); or when
 its question or options read as one of SKILL.md's list (an AC dropped,
 deferred, narrowed or changed; the scope widened; a locked path; an open
 question; a T5 step; two product readings or interpretations; user-visible
 behaviour the request did not mention; a plan-challenge deadlock; `pass_env`,
 `home_allow` or `allow-credential-env`), whatever class word it carries. Only
 process phrases count: narrowing the task, request, AC, plan or spec; a
-locked file, path or test; widening the scope or adding to it. Its votes:
+locked file, path or test; widening the scope or adding to it, with a verb;
+a reading of the spec, request, requirement or issue. Its votes:
   - yours: `vote-Q<n>-w<k>-r<round>-<you>.out`, whose vote equals the newest
     `vote_self: Q<n> <agent> <option>`;
   - another agent's: `vote-Q<n>-w<k>-r<round>-<agent>[-retry].out` (not
@@ -279,6 +337,7 @@ import argparse
 import contextlib
 import fnmatch
 import glob
+import gzip
 import hashlib
 import io
 import json
@@ -294,7 +353,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import locked_files  # noqa: E402  (the CI definition list, one place)
 
 LINE = re.compile(r"^(?:\S+\s+)?(state|needs_human|unblocked|narrowed|review|vote_self|decision|repro|root_cause|"
-                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict|gate)"
+                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict|gate|"
+                  r"red_seen)"
                   r":\s*(.*)$")
 PASSING = ("Consensus PASS", "PASS after adjudication")
 TIER_S = "PASS (tier S, one reviewer)"
@@ -304,7 +364,19 @@ ONE_INDEPENDENT = "PASS (one independent reviewer)"
 CI_RUNS = re.compile(r"^(?!(?:none|running)\b)(?P<job>\S.*?)\s+runs\s+(?P<cmd>\S.*?)\s+"
                      r"\((?P<file>\S[^()]*?):(?P<first>\d+)(?:-(?P<last>\d+))?\)$", re.I)
 WAITING = re.compile(r"\b(lock and area evidence|area evidence|lock) (?:is|are) the only blocking reasons?\b")
-RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)     # any line that starts so is a resume form, never the user's words
+RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)     # the kind of a resume form (is_resume decides the form)
+
+
+def s1_predicate(name):
+    """build_prompt's S1 predicate `name` (is_approval, is_resume), the one rule next_step uses too (G, part d); a
+    build_prompt without it gives a predicate that is always False, so nothing counts as an approval or resume."""
+    try:
+        sys.dont_write_bytecode = True
+        import build_prompt                 # noqa: E402
+        found = getattr(build_prompt, name, None)
+    except Exception:                       # noqa: BLE001  (fail closed)
+        found = None
+    return found if callable(found) else (lambda text: False)
 # The needs_human: line each resume form ends, and no other.
 OWN_STOP = {"quota": re.compile(r"^quota exhausted\b", re.I), "infra": re.compile(r"^restore\s+\S", re.I),
             "t3": re.compile(r"^T3 needs a fresh session\b", re.I)}
@@ -325,9 +397,9 @@ SEC_OK = re.compile(r"^\W*(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\((N\
 AREAS = {"DATA", "API", "PERF", "RELY", "OBS", "SEC", "PRIV", "MONEY", "ROLLOUT", "DEP", "INFRA", "UI"}
 ALWAYS_FLOOR = {"SEC", "MONEY", "DEP", "INFRA"}       # production.md section 2 may add to these, never remove
 # The unconditional area lines of production.md section 4; SEC in every case (strict: authorisation is hard to
-# rule out from a diff), DATA, API and ROLLOUT through the receipt's `merge risk:` line.
+# rule out from a diff), DATA, API, ROLLOUT, RELY and OBS through the receipt's `merge risk:` line.
 NO_AUTO_MERGE_AREAS = ("MONEY", "INFRA", "SEC")
-MERGE_RISK_AREAS = ("SEC", "DATA", "API", "ROLLOUT")
+MERGE_RISK_AREAS = ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS")   # gate_receipt.py prints six (C5)
 CONSUMER = re.compile(r"^confirm consumer\s+\S.*\bof\s+\S", re.I)     # plan.md external_consumers, one per consumer
 # The merge verdict: check_review.py verdict's output, and what done_check recomputes from it.
 VERDICT_FILE = re.compile(r"^merge-verdict-r(\d+)\.json$")
@@ -341,7 +413,7 @@ NO_VERDICT = "no independent merge verdict on this head"
 PROVIDER_OF = {"claude": "anthropic", "grok": "xai", "antigravity": "google"}
 AGENT_ALIAS = {"agy": "antigravity"}
 DEPLOY_WORDS = re.compile(r"(?i)\b(?:deploy|publish|release)\w*")
-UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")   # ui.md section 3, required items
+UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md section 3, required items (C9)
 XS_ASKED = ("PLAN-TEST", "PLAN-COMPLETENESS")    # check_review.py's XS_ITEMS: the tier XS seat's plan items
 CI_GREEN, CI_NEUTRAL = {"SUCCESS"}, {"SKIPPED", "NEUTRAL"}
 CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"}
@@ -353,14 +425,17 @@ VERB_WIDEN = r"(?:widen|broaden|expand|extend|grow|enlarg)\w*"
 VERB_ADD = r"(?:add|includ|bring|pull|mov|put)\w*"
 OWNER = r"(?:the\s+|this\s+|its\s+|our\s+|their\s+)?(?:task|request|plan|change|PR|spec)?(?:'s)?\s*"
 THING = r"(?:task|request|ACs?|AC-\d+|plan|spec|scope)"
+VERB_SCOPE = r"(?:add|includ|widen|expand|pull|bring|move|put|reduc|cut|shrink|drop)\w*"   # B5: a verb before `scope`
 BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
              re.compile(rf"\bAC(?:-\d+|s)?\b.*\b{VERB_AC}|\b{VERB_AC}.*\bAC(?:-\d+|s)?\b")),
             ("the scope widened", re.compile(
                 rf"(?i:\b{VERB_WIDEN}\s+{OWNER}scope\b|\bscope\s+(?:is\s+|was\s+|gets\s+|got\s+)?{VERB_WIDEN}"
                 rf"|\b{VERB_ADD}\b.*?\b(?:to|into)\s+(?:the|this|its|our|their)\s+{OWNER}scope\b"
                 rf"|\b{VERB_ADD}\b.*?\binto\s+scope\b|\boutside\s+(?:of\s+)?{OWNER}scope\b|\bscope=\S"
-                # the auditor's r7 phrasings: `in scope?`, `add X to scope`, `out of scope`
-                rf"|\b(?:in|into|to)\s+(?:the\s+|this\s+)?scope\b|\bout[- ]of[- ]scope\b)")),
+                # the r7 auditor's phrasings, with a verb (B5: `in this scope` alone is a variable's scope, no decision)
+                rf"|\b{VERB_SCOPE}\s+(?:the\s+|this\s+)?scope\b"
+                rf"|\b{VERB_SCOPE}\s+(?:\S+\s+){{1,5}}?(?:in|into|to|of|out\s+of)\s+(?:the\s+|this\s+)?scope\b"
+                r"|\bbe\s+(?:in|out\s+of)\s+(?:the\s+|this\s+)?scope\b|\bout[- ]of[- ]scope\b)")),
             ("a locked path", re.compile(r"(?i:\blocked[ _-](?:files?|paths?|tests?|configs?)\b"
                                          r"|\b(?:hard|soft|human)(?:-only)?[- ]tier\b"
                                          r"|\b(?:is|are|was|were|it's|stays?)\s+locked\b|\(locked\)"
@@ -376,7 +451,9 @@ BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
                                      rf"|\b(?:reduc|cut|shrink|trim|limit)\w*\s+(?:down\s+)?(?:the\s+|this\s+|its\s+)?scope\b"
                                      rf"|\b{VERB_AC}\b.*?\brequirements?\b)")),
             ("two product readings", re.compile(
-                r"(?i:\binterpretations?\b|\binterpret(?:s|ed|ing)?\b|\bproduct readings?\b"
+                # B5: only a reading of the task: `spec interpretation`, `interpret the request`, not `header interpretation`
+                r"(?i:\b(?:spec|request|requirement|AC|issue)s?\s+interpretations?\b"
+                r"|\binterpret\w*\s+(?:the|this)\s+(?:spec|request|requirement|issue)s?\b|\bproduct readings?\b"
                 r"|\b(?:two|2|both|other|second|another)\s+readings?\b|\breadings?\s+(?:of|\(\d)|\breads?\s+as\b)")),
             ("user-visible behaviour the request did not mention", re.compile(
                 r"(?i:\buser[- ]visible\b|\bvisible to (?:the )?users?\b|\busers? (?:will )?(?:see|notice)s?\b"
@@ -385,7 +462,35 @@ BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
                 r"|\bbeyond (?:what (?:was|is|we were|I was) (?:asked|requested)|the request)\b)")),
             ("pass-env, home-allow or allow-credential-env", re.compile(
                 r"(?i:\bpass[-_ ]env\b|\bhome[-_ ]allow\b|\ballow[-_]credential[-_]env\b)")))
-NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible|class)\s*:", re.I)
+NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible)\s*:", re.I)
+# B5: the machine fields of a `decision:` line (SKILL.md, "Full autonomy"); a `y`, or a field missing, makes it big
+DECISION_FIELDS = ("changes_ac", "widens_scope", "user_visible", "locked_path")
+# Only an exact machine token is stripped before BIG_TEXT reads the question: words glued to one stay and are read
+MACHINE_WORD = re.compile(r"(?<![\w-])(?:(?:changes_ac|widens_scope|user_visible|locked_path)=[yn]|class\s*[:=]\s*"
+                          r"(?:big|small))[,;]?(?=[\s|]|$)", re.I)
+
+
+def big_reasons(text):
+    """Why a `decision:` line (its text after the prefix) is big; empty when it is small. Big: `class: big` (or
+    `class=big`); a machine field `y`, missing or not `y|n`; or its question or options read as SKILL.md's list
+    (BIG_TEXT, a cross-check: it makes a line big even when every field says `n`)."""
+    question = " | ".join(f for f in MACHINE_WORD.sub(" ", text).split("|") if not NOT_QUESTION.match(f))
+    why = [what for what, pattern in BIG_TEXT if pattern.search(question)]
+    classes = re.findall(r"(?<![\w-])class\s*[:=]\s*([^\s|]*)", text, re.I)
+    if any(re.fullmatch(r"big[,;]?", c, re.I) for c in classes):
+        why.append("class big")
+    if any(not re.fullmatch(r"(?:big|small)[,;]?", c, re.I) for c in classes):
+        why.append("class not big|small")
+    if len(classes) > 1:
+        why.append("class given twice")
+    for field in DECISION_FIELDS:
+        found = re.findall(rf"(?<![\w-]){field}=([^\s|]*)", text)
+        value = found[0].rstrip(",;").lower() if len(found) == 1 else None
+        if value == "y":
+            why.append(f"{field}=y")
+        elif value != "n":
+            why.append(f"{field} " + ("missing" if not found else "not y|n" if len(found) == 1 else "given twice"))
+    return why
 PRODUCTION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "production.md")
 
 
@@ -433,27 +538,78 @@ def always_areas():
 
 
 def needs_human_lines(journal):
-    """Number the needs_human: lines and find the unblocked: line that closes each."""
+    """Number the needs_human: lines and find the unblocked: line that closes each. A line closed by its id again
+    (after a newer review, E2E-6) counts from its newest closing; `closings` keeps every (index, text)."""
     lines, unknown, without_id = [], [], []
     for i, (prefix, text) in enumerate(journal):
         if prefix == "needs_human":
-            lines.append({"id": f"N{len(lines) + 1}", "text": text, "at": i, "closed_by": None, "closed_at": None})
+            lines.append({"id": f"N{len(lines) + 1}", "text": text, "at": i, "closed_by": None, "closed_at": None,
+                          "closings": []})
         elif prefix == "unblocked":
-            resume, by_id = RESUME.match(text), BY_ID.match(text)
+            resume = RESUME.match(text) if s1_predicate("is_resume")(text) else None    # the exact form only
+            by_id = BY_ID.match(text)
             if resume:
                 for line in lines:
                     if line["closed_by"] is None and OWN_STOP[resume.group(1).lower()].match(line["text"]):
                         line["closed_by"], line["closed_at"] = text, i
+                        line["closings"].append((i, text))
             elif by_id:
                 named = {name.strip() for name in by_id.group(1).split(",")}
                 known = {line["id"] for line in lines}
                 unknown += sorted(named - known)
                 for line in lines:
-                    if line["id"] in named and line["closed_by"] is None:
+                    if line["id"] in named:            # the newest closing counts (E2E-6)
                         line["closed_by"], line["closed_at"] = text, i
+                        line["closings"].append((i, text))
             else:
                 without_id.append(text)
     return lines, unknown, without_id
+
+
+def run_elsewhere(ev, nh, journal):
+    """{AREA: the needs_human line that shows its run was done elsewhere, or None} for every
+    $EV/prod-<AREA>-unavailable.log. Run elsewhere (agy C9): a closed `needs_human: run <what> for <AREA>` (DEP:
+    `run a dependency audit …`) written after the newest `gate:` line, as a closed UI measure line is; never
+    auto-merged."""
+    gates_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "gate"]
+    out = {}
+    for path in sorted(glob.glob(os.path.join(ev, "prod-*-unavailable.log"))):
+        area = os.path.basename(path)[5:-16]
+        asked = re.compile(r"run a dependency audit\b" if area == "DEP" else rf"run .+ for {re.escape(area)}\b", re.I)
+        done = [line for line in nh if asked.match(line["text"]) and line["closed_at"] is not None
+                and line["at"] > (gates_at[-1] if gates_at else -1)]
+        out[area] = done[-1] if done else None
+    return out
+
+
+WAIT_KINDS = ("secrets", "sast", "ui", "prod")
+
+
+def waiting_sources(receipt, ev):
+    """([(kind, name)], why not readable): what a WAIT_AREA receipt waits on. Read from its machine line `waiting:
+    <kind> <name> · …` (gate_receipt.py, kinds secrets|sast|ui|prod); a receipt without that line (an older
+    gate_receipt.py) gives the union of its `secret scanner:`/`sast:` tools `unavailable here`, its `ui measures:`
+    items `=unavailable`, its `area evidence:` logs `prod-<AREA>-unavailable.log` and those logs in $EV."""
+    line = re.search(r"^waiting:[ \t]*(.*)$", receipt, re.M)
+    if line:
+        out = []
+        for part in (p.strip() for p in line.group(1).split("·")):
+            found = re.fullmatch(r"(\S+)\s+(\S+)", part)
+            if not found or found.group(1) not in WAIT_KINDS:
+                return out, f"`waiting:` names `{part}`, not `<secrets|sast|ui|prod> <name>`"
+            out.append((found.group(1), found.group(2)))
+        return out, (None if out else "the `waiting:` line names nothing")
+    out = []
+    for kind, label in (("secrets", "secret scanner"), ("sast", "sast")):
+        text = re.search(rf"^{label}:(.*)$", receipt, re.M)
+        out += [(kind, tool) for tool in re.findall(r"(\S+) unavailable here", text.group(1) if text else "")]
+    ui = re.search(r"^ui measures:(.*)$", receipt, re.M)
+    out += [("ui", item) for item in re.findall(r"([a-z-]+)=unavailable\b", ui.group(1) if ui else "")]
+    area = re.search(r"^area evidence:(.*)$", receipt, re.M)
+    areas = set(re.findall(r"prod-([A-Z]+)-unavailable\.log", area.group(1) if area else ""))
+    areas |= {os.path.basename(p)[5:-16] for p in glob.glob(os.path.join(ev, "prod-*-unavailable.log"))}
+    out += [("prod", a) for a in sorted(areas)]
+    return out, (None if out else "the receipt has no `waiting:` line and names no source that waits")
 
 
 def ci_from_file(path):
@@ -495,6 +651,138 @@ def open_change_requests(pr, ignore):
     return sorted(login for key, (login, state) in latest.items() if state == "CHANGES_REQUESTED" and key not in ignore)
 
 
+YAML_KEY = re.compile(r"""^(\s*)(?:-\s+)?(['"]?)([A-Za-z0-9_.-]+)\2\s*:(?:\s+|$)(.*)$""")
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def yaml_value(raw):
+    """A one-line plain or quoted YAML scalar: quotes removed, a plain scalar's ` #` comment dropped."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        body = raw[1:-1]
+        return body.replace("''", "'") if raw[0] == "'" else body.replace('\\"', '"')
+    return re.split(r"\s+#", raw, 1)[0].strip()
+
+
+def child_block(lines, at):
+    """The index range (start, end) of the lines under line `at`: every later line that is blank, a comment, or more
+    indented than it, up to the first that is not."""
+    own, end = indent_of(lines[at]), at + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith("#")
+                                or indent_of(lines[end]) > own):
+        end += 1
+    return at + 1, end
+
+
+def run_commands(lines, at, key_col):
+    """The commands of a `run:` key on line `at` (0-based) whose key starts at column key_col: [(command, first,
+    last)] with 1-based line numbers. A one-line value is one command; a `|` block gives one command per line (a line
+    ending in `\\` joins the next); a `>` block is one folded command. None when the value cannot be read here."""
+    value = YAML_KEY.match(lines[at]).group(4).strip()
+    if value and value[0] not in "|>":
+        if value[0] in "[{&*!" or (value[0] in "'\"" and (len(value) < 2 or value[-1] != value[0])):
+            return None
+        return [(yaml_value(value), at + 1, at + 1)]
+    style = value[:1]
+    body, end = [], at + 1
+    while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > key_col):
+        body.append((end, lines[end]))
+        end += 1
+    while body and not body[-1][1].strip():
+        body.pop()
+    if not body:
+        return None
+    if style == ">":
+        return [(" ".join(text.strip() for _, text in body if text.strip()), body[0][0] + 1, body[-1][0] + 1)]
+    out, pending = [], None
+    for i, text in body:
+        part = text.strip()
+        if pending:
+            command, first = pending
+            part, pending = command + " " + part, None
+        else:
+            first = i + 1
+        if not part:
+            continue
+        if part.endswith("\\"):
+            pending = (part[:-1].rstrip(), first)
+            continue
+        out.append((part, first, i + 1))
+    if pending:
+        out.append((pending[0], pending[1], body[-1][0] + 1))
+    return out
+
+
+# A `run:` script whose failure might not turn the step red, or that might skip the command: shell control flow, an
+# early exit, a heredoc body, errexit switched off (B6, audit r8)
+SCRIPT_GUARD = re.compile(r"^(?:exit|return|if|then|else|elif|fi|case|esac|while|until|for|do|done|trap|set\s+\+\w*e)\b|"
+                          r"^[({]|<<|\|\|\s*(?:true|:|exit)\b|;\s*(?:exit|true)\b")
+# Step or job keys that can skip a step or keep its failure from failing the check
+GUARD_KEYS = ("if", "continue-on-error", "shell")
+
+
+def workflow_jobs(text):
+    """{job id: {"name": its `name:` or None, "matrix": bool, "runs": [(run line, [(command, first, last)]), …]}} of a GitHub
+    Actions workflow, read with a small indentation parser (B6): the `run:` value of each item of each job's
+    `steps:` list. A job whose steps cannot be read (a flow list, an anchor) has no runs."""
+    lines = text.splitlines()
+    top = next((i for i, l in enumerate(lines) if re.match(r"""^['"]?jobs['"]?\s*:\s*(?:#.*)?$""", l)), None)
+    if top is None:
+        return {}
+    jobs, (start, end) = {}, child_block(lines, top)
+    keys = [i for i in range(start, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+    if not keys:
+        return {}
+    job_col = indent_of(lines[keys[0]])
+    for i in keys:
+        found = YAML_KEY.match(lines[i])
+        if indent_of(lines[i]) != job_col or not found or lines[i].lstrip().startswith("-"):
+            continue
+        job = {"name": None, "matrix": False, "runs": [], "guard": None}
+        jobs[found.group(3)] = job
+        j0, j1 = child_block(lines, i)
+        fields = [k for k in range(j0, j1) if lines[k].strip() and not lines[k].lstrip().startswith("#")]
+        field_col = indent_of(lines[fields[0]]) if fields else None
+        for k in fields:
+            key = YAML_KEY.match(lines[k])
+            if not key or indent_of(lines[k]) != field_col or lines[k].lstrip().startswith("-"):
+                continue
+            if key.group(3) == "name":
+                job["name"] = yaml_value(key.group(4))
+            elif key.group(3) in ("if", "continue-on-error"):
+                job["guard"] = f"the job has `{key.group(3)}:` (line {k + 1})"
+            elif key.group(3) == "defaults" and any(re.match(r"\s+shell\s*:", lines[m])
+                                                    for m in range(*child_block(lines, k))):
+                job["guard"] = f"the job sets a `shell:` default (line {k + 1})"
+            elif key.group(3) == "strategy":
+                job["matrix"] = any(re.match(r"\s+matrix\s*:", lines[m]) for m in range(*child_block(lines, k)))
+            elif key.group(3) == "steps" and not key.group(4).split("#", 1)[0].strip():
+                s0, s1 = child_block(lines, k)
+                for m in range(s0, s1):
+                    item = re.match(r"^(\s*)-\s+", lines[m])
+                    if not item:
+                        continue
+                    col = len(item.group(0))                # the column of the item's keys
+                    found_runs, guard = [], None
+                    for n in range(m, child_block(lines, m)[1] if indent_of(lines[m]) < col else m + 1):
+                        step = YAML_KEY.match(lines[n])
+                        on_item = n == m or indent_of(lines[n]) == col
+                        if step and on_item and step.group(3) in GUARD_KEYS:
+                            guard = f"the step has `{step.group(3)}:` (line {n + 1})"
+                        if step and on_item and step.group(3) == "run":
+                            commands = run_commands(lines, n, col)
+                            if commands:
+                                found_runs.append((n + 1, commands))
+                    for run_line, commands in found_runs:
+                        why = guard or next((f"its script has `{c}` (line {a})" for c, a, _ in commands
+                                             if len(commands) > 1 and SCRIPT_GUARD.search(c)), None)
+                        job["runs"].append((run_line, commands, why))   # the `run:` line, its commands, why not
+    return jobs
+
+
 def ci_line_shown(ci_line, receipt, repo, checks):
     """None when the CI: line is verified, otherwise why not."""
     runs = CI_RUNS.match(ci_line or "")
@@ -508,7 +796,7 @@ def ci_line_shown(ci_line, receipt, repo, checks):
         return f"{runs.group('file')} of the `CI:` line is not a CI definition (locked_files.py, CI list)"
     if not repo:
         return "the `CI:` line is not verified: no --repo"
-    base = re.search(r"^base:\s*([0-9a-f]{7,40})\b", receipt, re.M)
+    base = re.search(r"^base:\s*([0-9a-f]{7,64})\b", receipt, re.M)
     if not base:
         return "the receipt has no `base: <sha>` to verify the `CI:` line against"
     shown = subprocess.run(["git", "-C", repo, "show", f"{base.group(1)}:{runs.group('file')}"],
@@ -517,16 +805,34 @@ def ci_line_shown(ci_line, receipt, repo, checks):
         return f"{runs.group('file')} is not in the receipt's base {base.group(1)}"
     first = int(runs.group("first"))
     last = int(runs.group("last") or first)
-    lines = shown.stdout.splitlines()
-    cited = " ".join(" ".join(lines[max(first, 1) - 1:last]).split())
-    if first < 1 or last < first or " ".join(runs.group("cmd").split()) not in cited:
-        return f"{runs.group('file')}:{runs.group('first')} on the base does not hold `{runs.group('cmd')}`"
-    # The job (or its workflow's name) is named on a line of its own, not only inside the cited command.
-    rest = "\n".join(lines[:max(first, 1) - 1] + lines[last:])
-    names = {runs.group("job")} | {str(c.get("workflow") or "").strip() for c in green} - {""}
-    if not any(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", rest) for name in names):
-        return f"{runs.group('file')} on the base names neither the job `{runs.group('job')}` nor its workflow"
-    return None
+    where = f"{runs.group('file')}:{runs.group('first')}" + (f"-{runs.group('last')}" if runs.group("last") else "")
+    if first < 1 or last < first:
+        return f"{where}: not a line range"
+    # B6 (Grok C4): the workflow is parsed; the cited lines lie inside a `run:` value of a step of the named job, and
+    # the command is one whole command line of that script (or the whole one-line value), never a substring of it
+    if not re.match(r"^\.github/workflows/[^/]+\.ya?ml$", runs.group("file")):
+        return (f"{runs.group('file')} is not a GitHub Actions workflow (.github/workflows/<name>.yml): only a "
+                "workflow's job steps can be read to show the check runs the suite")
+    job = runs.group("job")
+    jobs = workflow_jobs(shown.stdout)
+    named = [spec for key, spec in jobs.items() if job in (key, spec["name"])
+             or (spec["matrix"] and any(job.startswith(f"{n} (") and job.endswith(")") for n in (key, spec["name"]) if n))]
+    if not named:
+        return f"{runs.group('file')} on the base has no job `{job}` (its key or its `name:`) with readable steps"
+    command = " ".join(runs.group("cmd").split())
+    for spec in named:
+        for key_line, script, guard in spec["runs"]:
+            if not (key_line <= first and last <= script[-1][2]):
+                continue
+            if any(" ".join(cmd.split()) == command and first <= a and b <= last for cmd, a, b in script):
+                guard = spec["guard"] or guard
+                if guard:
+                    return (f"{where}: `{runs.group('cmd')}` may not run, or its failure may not fail `{job}`: {guard} "
+                            "(cite a plain step of a job without `if:`/`continue-on-error:`)")
+                return None
+            return (f"{where} lies in a `run:` step of `{job}` on the base, but `{runs.group('cmd')}` is not one whole "
+                    "command line of it")
+    return f"{where} on the base is not inside a `run:` value of a step of the job `{job}`"
 
 
 def ignore_honoured(ev, login):
@@ -660,6 +966,17 @@ def read_run(run):
     return out, code, cmdline
 
 
+def journal_checkout(journal_path):
+    """The checkout whose .aas/tasks/ holds the journal (<root>/.aas/tasks/<slug>.md), when it is a git checkout."""
+    tasks = os.path.dirname(os.path.abspath(journal_path))
+    aas = os.path.dirname(tasks)
+    if os.path.basename(tasks) != "tasks" or os.path.basename(aas) != ".aas":
+        return None
+    root = os.path.dirname(aas)
+    found = subprocess.run(["git", "-C", root, "rev-parse", "--git-dir"], capture_output=True)
+    return root if found.returncode == 0 else None
+
+
 def config_of(journal_path, repo):
     """The keys of $ROOT/.aas/config that decide who may receive the source: ($ROOT from the journal's
     <root>/.aas/tasks/<slug>.md, else --repo). No file: the defaults."""
@@ -738,7 +1055,13 @@ def derived_pass(checks, merged, tier):
     providers = [str(c["provider"] or "").lower() for c in checks]
     if "" in providers or providers[0] == providers[1]:
         return None, None
-    if verdicts == ["PASS", "PASS"]:
+    if verdicts == ["PASS", "PASS"] and stand_in:
+        # F3, as check_review.py merge: one seat is independent, its score is taken; both stand-ins: no result
+        independent = [c for c in checks if not c["stand_in"]]
+        if not independent:
+            return None, None
+        result, seat = "PASS (one independent reviewer)", independent[0]
+    elif verdicts == ["PASS", "PASS"]:
         result, seat = "Consensus PASS", min(checks, key=lambda c: c["llm_avg"] if c["llm_avg"] is not None else 0)
     elif (sorted(verdicts) == ["PASS", "REJECT"] and not stand_in and not any(c["P0"] for c in checks)
           and all(c["class"] == "well_formed" and c["reject_kind"] in ("P1", "SCORE")
@@ -773,8 +1096,8 @@ def approved_plan(journal_path, journal):
 
 def seat_inputs(checks, tier, plan_facts):
     """Items where a seat's check was not made from the approved plan and a verified diff (agy C5): `diff_verified`
-    true; on tiers M and L also `plan_sha256` = the approved plan, PLAN-OMISSION and DIFF-SCOPE among `ids_asked`, and
-    every changed_signatures entry of the plan among `signatures_required`."""
+    true; `plan_sha256` = the approved plan on every tier; on tiers M and L also PLAN-OMISSION and DIFF-SCOPE among
+    `ids_asked`, and every changed_signatures entry of the plan among `signatures_required`."""
     plan, path, digest, why = plan_facts
     items = []
     for i, check in enumerate(checks):
@@ -782,14 +1105,14 @@ def seat_inputs(checks, tier, plan_facts):
         if check.get("diff_verified") is not True:
             items.append(f"the check of {who} did not verify its numbered diff against the repo (`diff_verified` is not "
                          "true: check_review.py check --repo)")
-        if tier == "S":
-            continue
-        if why:
+        if why:                                # every tier, S included (A1, r8)
             items.append(f"the check of {who} cannot be compared with the approved plan: {why}")
         elif not digest or sha256(path) != digest:
             items.append(f"the plan {os.path.basename(path)} is not the one the newest plan_approved: line hashes")
         elif check.get("plan_sha256") != digest:
             items.append(f"the check of {who} was made against another plan than the approved one (`plan_sha256`)")
+        if tier == "S":
+            continue
         asked = set(map(str, check.get("ids_asked") or []))
         if tier == "XS":                       # the one XS reviewer answers check_review.XS_ITEMS from the plan (A2)
             for need in XS_ASKED:
@@ -1019,44 +1342,105 @@ def differing(fresh, saved):
 
 class Recheck:
     """Re-runs `check_review.py check` for every seat and `merge` for the merged result, in process, from the files
-    the task pins (S-M5): the answer in $EV, the run directory, the gate receipt, the approved plan, REQUEST and SPEC
-    built from the journal by build_prompt.request_block and spec_block, and the prompt file the run recorded."""
+    the task pins (S-M5): the answer in $EV, the run directory, the gate receipt, the approved plan, REQUEST, SPEC
+    and DECISIONS built by build_prompt from the journal prefix that ends at the seat's `call:` line (S1: what that
+    reviewer was sent), and the prompt file the run recorded. `checkout` is --repo, else the checkout that holds the
+    journal's .aas/ (B3)."""
 
-    def __init__(self, args, journal, plan_facts, tier):
+    def __init__(self, args, journal, plan_facts, tier, checkout=None):
         self.args, self.journal, self.tier = args, journal, tier
+        self.checkout = checkout
         self.plan_path, self.plan_digest = plan_facts[1], plan_facts[2]
         self.items, self.tmp = [], tempfile.mkdtemp(prefix="done-check-recheck-")
         self.diff = None
+        self.text = read(args.journal, "journal")
+        self.lines = self.text.splitlines(keepends=True)
         try:
-            self.cr, bp = review_tools()
+            self.cr, self.bp = review_tools()
         except Exception as err:            # noqa: BLE001  (fail closed: no re-check, no seat counts)
-            self.cr, self.why = None, f"check_review.py or build_prompt.py does not load ({type(err).__name__}: {err})"
+            self.cr, self.bp = None, None
+            self.why = f"check_review.py or build_prompt.py does not load ({type(err).__name__}: {err})"
             return
         self.why = None
-        text = read(args.journal, "journal")
-        self.blocks = {}
-        for name, build in (("REQUEST", bp.request_block), ("SPEC", bp.spec_block)):
+        for name, build in (("REQUEST", self.bp.request_block), ("SPEC", self.bp.spec_block)):
             try:
-                self.blocks[name] = build(text)
+                build(self.text)
             except ValueError as err:
-                self.blocks[name] = None
                 self.items.append(f"{RECHECK}the {name} block cannot be built from the journal: {err}")
         receipt = read(args.receipt, "receipt")
         base, head, _ = self.cr.receipt_range(receipt)
-        if not args.repo:
-            self.why = "done_check.py ran without --repo: the numbered diff cannot be rebuilt"
+        if not checkout:
+            self.why = ("done_check.py ran without --repo, and the journal is not under <checkout>/.aas/tasks/: the "
+                        "numbered diff cannot be rebuilt")
         elif not base:
             self.why = "the receipt has no `base: <sha> head: <sha>` line"
         else:
-            done = subprocess.run(["git", "-C", args.repo, "diff", base, head], capture_output=True)
+            done = subprocess.run(["git", "-C", checkout, "diff", base, head], capture_output=True)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "numbered_diff.py")
             numbered = subprocess.run([sys.executable, "-B", script], input=done.stdout, capture_output=True) \
                 if done.returncode == 0 else None
             if numbered is None or numbered.returncode != 0:
-                self.why = f"`git diff {base[:12]} {head[:12]} | numbered_diff.py` fails in --repo {args.repo}"
+                self.why = f"`git diff {base[:12]} {head[:12]} | numbered_diff.py` fails in the checkout {checkout}"
             else:
                 self.diff = self.write("diff.txt", numbered.stdout)
         self.base, self.head = base, head
+
+    def call_at(self, answer):
+        """The index, in the journal's physical lines, of the newest `call:` line naming the answer file, or None."""
+        found = None
+        for i, line in enumerate(self.lines):
+            m = LINE.match(line.rstrip("\r\n"))
+            if m and m.group(1) == "call" and answer and names(answer, m.group(2)):
+                found = i
+        return found
+
+    def blocks_before(self, at):
+        """({REQUEST, SPEC[, DECISIONS]}: body or None, [items]) built from the journal lines before index `at`: the
+        blocks the reviewer called on that line was sent (S1). DECISIONS only when build_prompt has decisions_block."""
+        prefix, out, items = "".join(self.lines[:at]), {}, []
+        builders = [("REQUEST", self.bp.request_block), ("SPEC", self.bp.spec_block)]
+        if hasattr(self.bp, "decisions_block"):
+            builders.append(("DECISIONS", self.bp.decisions_block))
+        for name, build in builders:
+            try:
+                out[name] = build(prefix)
+            except ValueError as err:
+                out[name] = None
+                items.append(f"the {name} block cannot be built from the journal before its `call:` line: {err}")
+        return out, items
+
+    def changed_after(self, checks):
+        """Items for every line that changes the request written after the earliest seat's `call:` line (S1): a `spec:`
+        or `request:` line, or a line build_prompt.request_changing() accepts. An approval (`— approved by`), a resume
+        (`unblocked: quota|infra|t3 — resumed by …`) and `steer: land=…` change nothing. Fails closed: without
+        request_changing, a later `steer:` or `unblocked:` line is an item."""
+        if self.bp is None:
+            return []
+        calls = [self.call_at(os.path.basename(str(c.get("answer_file") or ""))) for c in checks]
+        calls = [at for at in calls if at is not None]
+        if not calls:
+            return []
+        judge = getattr(self.bp, "request_changing", None)
+        items = []
+        for prefix, text in self.bp.journal_entries("".join(self.lines[min(calls):])):
+            short = " ".join((f"{prefix}: {text}" if prefix else str(text)).split())[:160]
+            if prefix in ("spec", "request", "narrowed"):     # checked here, as build_prompt says (G, part d)
+                changed = True
+            elif not callable(judge):
+                changed = None if prefix in ("steer", "unblocked") else False
+            else:
+                try:
+                    changed = bool(judge((prefix, text)))       # the entry, so a line over several lines is read whole
+                except Exception:              # noqa: BLE001  (fail closed: a line it cannot judge changes the request)
+                    changed = True
+            if changed is None:
+                items.append(f"the request may have changed after review ({short}): build_prompt.py has no "
+                             "request_changing() to tell an approval or resume from a request: re-run station 5")
+            elif changed:
+                items.append(f"the request changed after review ({short}): re-run station 5"
+                             + (" (an approval is written `unblocked: N<k> — approved by <human>`)"
+                                if prefix == "unblocked" else ""))
+        return items
 
     def write(self, name, data):
         path = os.path.join(self.tmp, name)
@@ -1109,22 +1493,47 @@ class Recheck:
         if self.cr is None or self.why:
             return [f"{RECHECK}the check of {who} cannot be re-run: {self.why}"]
         items, pinned = [], {}
-        # S-M4: the REQUEST and SPEC the seat was sent are the journal's (the sha256 of the UTF-8 block body)
-        for name, key in (("REQUEST", "request_sha256"), ("SPEC", "spec_sha256")):
-            body = self.blocks.get(name)
+        # S1: the blocks the seat was sent are built from the journal prefix that ends at its `call:` line, so an
+        # approval, a resume or `steer: land=` written after it never changes them; a line that changes the request
+        # after it is an item of its own (changed_after)
+        answer = os.path.basename(str(check.get("answer_file") or ""))
+        at = self.call_at(answer)
+        if at is None:
+            return [f"{RECHECK}the check of {who} cannot be re-run: no `call:` line names {answer or 'its answer'}, so "
+                    "the REQUEST it was sent cannot be rebuilt"]
+        blocks, why = self.blocks_before(at)
+        items += [f"{RECHECK}the check of {who}: {w}" for w in why]
+        # S-M4 and A5: REQUEST, SPEC and DECISIONS sent are the journal's (the sha256 of the UTF-8 block body)
+        for name, key in (("REQUEST", "request_sha256"), ("SPEC", "spec_sha256"), ("DECISIONS", "decisions_sha256")):
+            if name == "DECISIONS" and key not in check:
+                continue                    # a check_review.py that does not bind DECISIONS yet: its re-run says so
+            if name not in blocks:
+                items.append(f"{RECHECK}the check of {who} binds DECISIONS, but build_prompt.py has no "
+                             "decisions_block() to rebuild it from the journal")
+                continue
+            body = blocks.get(name)
             if body is None:
-                return [f"{RECHECK}the check of {who} cannot be re-run without the journal's {name} block"]
-            if check.get(key) != hashlib.sha256(body.encode("utf-8")).hexdigest():
+                return items + [f"{RECHECK}the check of {who} cannot be re-run without the journal's {name} block"]
+            if check.get(key) is None and name == "DECISIONS":
+                items.append(f"{RECHECK}the check of {who} was sent no DECISIONS block (`decisions_sha256` is null): "
+                             "every review prompt carries it, `none` while the journal has no `decision:` line")
+            elif check.get(key) != hashlib.sha256(body.encode("utf-8")).hexdigest():
                 items.append(f"{RECHECK}the check of {who} was sent another {name} than the journal gives (`{key}` "
-                             f"is not the sha256 of build_prompt.py {name.lower()}-block --journal)")
-            pinned[f"--{name.lower()}"] = self.write(f"{name.lower()}.txt", body + "\n")
+                             f"is not the sha256 of build_prompt.py {name.lower()}-block of the journal before its "
+                             "`call:` line)")
+            if name != "DECISIONS":
+                pinned[f"--{name.lower()}"] = self.write(f"{name.lower()}.txt", body + "\n")
+        if "--journal" in (check.get("argv") or []):
+            # A5: check_review.py check --journal reads the journal before the seat's `call:` line; the replay gets
+            # the journal up to that line, so lines written after it (approvals, resumes, the handover) change nothing
+            pinned["--journal"] = self.write("journal-prefix.md", "".join(self.lines[:at + 1]))
         run = str(check.get("run_dir") or "")
         prompt, why = recorded_prompt(run, check.get("prompt_sha256")) if run else (None, "its check names no run_dir")
         if why:
             return items + [f"{RECHECK}the check of {who} cannot be re-run: {why}"]
         pinned.update({"--answer": os.path.join(self.args.ev, os.path.basename(str(check.get("answer_file") or ""))),
                        "--run-dir": run, "--diff": self.diff, "--receipt": self.args.receipt, "--prompt": prompt,
-                       "--repo": self.args.repo, "--ev": self.args.ev})
+                       "--repo": self.checkout, "--ev": self.args.ev})
         if check.get("plan_sha256") is not None:
             if check.get("plan_sha256") != self.plan_digest:
                 return items + [f"{RECHECK}the check of {who} was not made against the approved plan"]
@@ -1144,7 +1553,7 @@ class Recheck:
         if "--ev" not in argv:              # pinned flags the call may have left out: the re-run adds them
             argv += ["--ev", self.args.ev]
         if "--repo" not in argv:
-            argv += ["--repo", self.args.repo]
+            argv += ["--repo", self.checkout]
         code, fresh, err = call_json(self.cr, argv)
         if code == 2 or not fresh:
             return items + [f"{RECHECK}check_review.py check refuses the inputs of {who}'s seat: "
@@ -1165,8 +1574,15 @@ class Recheck:
         files = [str(seat.get("check_file") or "") for seat in merged.get("reviewers") or []]
         if not files or len(files) > 2 or any(not f or "/" in f for f in files):
             return [f"{RECHECK}review-merged.json names no one or two seat check files"]
+        journal_at = self.args.journal
+        if merged.get("journal_sha256"):      # merge read the journal as it stood then; it only grew since (part d)
+            prefix = journal_prefix(self.args.journal, str(merged["journal_sha256"]))
+            if prefix is None:
+                return [f"{RECHECK}review-merged.json's `journal_sha256` is no prefix of the journal: the journal "
+                        "merge read was not this one, or it was edited, not only grown"]
+            journal_at = self.write("journal-at-merge.md", prefix)
         pinned = {"--a": os.path.join(self.args.ev, files[0]), "--head": self.args.head,
-                  "--diff": self.args.fingerprint, "--receipt": self.args.receipt, "--journal": self.args.journal}
+                  "--diff": self.args.fingerprint, "--receipt": self.args.receipt, "--journal": journal_at}
         if len(files) == 2:
             pinned["--b"] = os.path.join(self.args.ev, files[1])
         prompts = merged.get("bound_prompts") if isinstance(merged.get("bound_prompts"), dict) else {}
@@ -1181,7 +1597,7 @@ class Recheck:
                 return [f"{RECHECK}the bound answer {name} cannot be re-checked: {why}"]
             role = found.group(1)
             pinned.update({f"--{role}": os.path.join(self.args.ev, str(name)), f"--{role}-run-dir": run.group(1),
-                           f"--{role}-prompt": prompt, "--numbered-diff": self.diff, "--repo": self.args.repo})
+                           f"--{role}-prompt": prompt, "--numbered-diff": self.diff, "--repo": self.checkout})
         argv, why = self.replay(merged, pinned, "review-merged.json")
         if why:
             return [f"{RECHECK}{why}"]
@@ -1248,6 +1664,7 @@ def merged_unsupported(merged, ev, receipt_sha, tier, standins=()):
         return items
     expected, seat = derived_pass([dict(c, stand_in=True) if agent_of(c.get("agent")) in standins else c
                                    for c in checks], merged, tier)
+    standin_sat = any(c["stand_in"] or agent_of(c.get("agent")) in standins for c in checks)
     if expected != result:
         return items + [f"review-merged.json says {result}; the seats' check files support "
                         f"{expected or 'no PASS'} ({', '.join(c['verdict'] for c in checks)})"]
@@ -1256,7 +1673,7 @@ def merged_unsupported(merged, ev, receipt_sha, tier, standins=()):
     asked = [str(item) for item in merged.get("needs_human") or []]
     wanted = [str(item) for c in checks for item in c["needs_human"]]
     if result == ONE_INDEPENDENT:
-        wanted.append("audit the callers" if len(checks) == 2 else "review the diff — only")
+        wanted.append("review the diff — only" if len(checks) == 1 or standin_sat else "audit the callers")
     for item in wanted:
         if not any(entry.startswith(item.split(" — ")[0]) for entry in asked):
             items.append(f"review-merged.json's `needs_human` leaves out what a check file asks a human: {item}")
@@ -1281,6 +1698,26 @@ def merge_risk(receipt):
         elif value != "none":
             out.append(f"merge risk {area}: {value}")
     return out
+
+
+def journal_prefix(path, digest):
+    """The bytes of the prefix of the journal whose sha256 is `digest` (ending at a line end, or before its last
+    newline), or None: what check_review.py merge read when it recorded `journal_sha256`."""
+    data, running, size = raw(path), hashlib.sha256(), 0
+    if running.hexdigest() == digest:
+        return b""
+    for line in data.splitlines(keepends=True):
+        body = line.rstrip(b"\r\n")
+        if len(body) != len(line):
+            before = running.copy()
+            before.update(body)
+            if before.hexdigest() == digest:
+                return data[:size + len(body)]
+        running.update(line)
+        size += len(line)
+        if running.hexdigest() == digest:
+            return data[:size]
+    return None
 
 
 def journal_grew_from(path, digest):
@@ -1377,7 +1814,7 @@ def deploy_unconfirmed(spec, receipt, repo):
         return "the spec line says `continuous_deploy=no` without `(<workflow file>|none)`"
     if not repo:
         return "no --repo to read the base's CI definitions"
-    sha = re.search(r"^base:\s*([0-9a-f]{7,40})\b", receipt, re.M)
+    sha = re.search(r"^base:\s*([0-9a-f]{7,64})\b", receipt, re.M)
     if not sha:
         return "the receipt has no `base: <sha>`"
     base, branch = sha.group(1), re.search(r"\bbase=(\S+)", spec)
@@ -1638,6 +2075,121 @@ def merge_verdict(args, journal, specs):
     return "APPROVE_MERGE", blockers, facts
 
 
+OPS_ROLLOUT = ("rollout stages", "abort when")       # B8: ROLLOUT or OBS active
+OPS_DATA = ("engine", "replica lag")                # B8: DATA active; `unknown` is merge risk `cannot tell`
+# A label value that says nothing: an item (and, on a DATA label, merge risk `cannot tell`)
+OPS_PLACEHOLDER = re.compile(r"^(?:none|n/?a|tbd|tbc|todo|fixme|tba|-+|—|–|\?+|\.+|<[^>]*>|\[[^\]]*\]|x+)\W*$", re.I)
+# A value that says the writer cannot tell: on a DATA label merge risk `cannot tell`, elsewhere an item
+OPS_UNSURE = re.compile(r"^(?:unknown|not known|unsure|not sure|don'?t know|cannot tell|can'?t tell|unclear)\b", re.I)
+
+
+def operations_section(body):
+    """The text under the PR body's `## Operations` heading, up to the next `#`/`##` heading; None without it."""
+    found = re.search(r"^##[ \t]+Operations[ \t]*$(.*?)(?=^#{1,2}[ \t]+\S|\Z)", body, re.M | re.S)
+    return found.group(1) if found else None
+
+
+SELFCHECK_FILE = re.compile(r"^plan-selfcheck-w(\d+)-r(\d+)\.json$")
+
+
+def selfcheck_for_human(ev):
+    """(the `for_human` entries of the newest $EV/plan-selfcheck-w<w>-r<r>.json, foreign_request, why it is unreadable).
+
+    check_plan.py selfcheck lists there each `not covered: "<s>" — for the human` sentence (D, r8): while any is
+    listed, a human merges. No selfcheck file: ([], False, None) (the plan stations require it, not this check)."""
+    found = []
+    for path in glob.glob(os.path.join(glob.escape(ev), "plan-selfcheck-w*-r*.json")):
+        name = SELFCHECK_FILE.match(os.path.basename(path))
+        if name:
+            found.append((int(name.group(1)), int(name.group(2)), path))
+    if not found:
+        return [], False, None
+    path = max(found)[2]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return [], False, f"{os.path.basename(path)} is not readable JSON ({exc.__class__.__name__})"
+    entries = data.get("for_human", []) if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return [], False, f"{os.path.basename(path)}: `for_human` is not a list"
+    return entries, data.get("foreign_request") is True, None
+
+
+def bot_name(login):
+    """A login compared with `trusted_authors:`: lower case, without gh's `app/` prefix and a `[bot]` suffix."""
+    name = str(login or "").strip().lower()
+    name = name[4:] if name.startswith("app/") else name
+    return name[:-5] if name.endswith("[bot]") else name
+
+
+def gh_run(run_dir, wanted, what):
+    """(the JSON printed by a run_logged.py run of `gh …`, None) or (None, why not): its `cmdline` is a gh command
+    that `wanted(args)` accepts, `exit` is 0 and `out.log` is JSON."""
+    if not run_dir or not os.path.isdir(run_dir):
+        return None, f"no run directory of `{what}`"
+    try:
+        args = read(os.path.join(run_dir, "cmdline"), "cmdline").splitlines()
+        code = read(os.path.join(run_dir, "exit"), "exit").strip()
+        out = json.loads(read(os.path.join(run_dir, "out.log"), "out.log"))
+    except (BadInput, ValueError) as exc:
+        return None, f"{os.path.basename(run_dir)}: {str(exc)[:80] or exc.__class__.__name__}"
+    if not args or os.path.basename(args[0]) != "gh" or not wanted(args):
+        return None, f"{os.path.basename(run_dir)}/cmdline is not `{what}`"
+    if code != "0":
+        return None, f"{os.path.basename(run_dir)} exited {code or '(none)'}"
+    return out, None
+
+
+def adopted_pr(journal_path, journal, ev, config, root):
+    """Items for an adopted PR (task `pr-<n>`, handover.md "Landing open PRs"): its code runs here only when its
+    author is the gh user, a bot listed in `.aas/config` `trusted_authors:`, or an `unblocked: run code of PR #<n> by
+    <author> — approved by <human>` line, or a `needs_human: run code of PR #<n> by <author> …` line closed in the
+    approval form, comes before the first `gate:` or `red_seen:` line. The author is read from the run_logged.py run
+    directory `pr-<n>.run/` (`cmdline` `gh pr view <n> … --json …,number,…,author…`, `exit` 0, `out.log` its JSON)
+    in $EV, else in the newest queue evidence directory $ROOT/.aas/tasks/land-*.evidence/; the gh user from the run
+    directory `gh-user.run/` (`gh api user`) beside it. A JSON file with no run behind it is never read (audit r8:
+    a hand-written gh-user.json skipped the approval)."""
+    adopted = re.fullmatch(r"pr-(\d+)\.md", os.path.basename(journal_path))
+    if not adopted:
+        return []
+    n = adopted.group(1)
+    dirs = [ev] + (sorted(glob.glob(os.path.join(root, ".aas", "tasks", "land-*.evidence")), reverse=True) if root else [])
+    where = next((d for d in dirs if os.path.isdir(os.path.join(d, f"pr-{n}.run"))), None)
+
+    def pr_view(args):
+        fields = args[args.index("--json") + 1].split(",") if "--json" in args[:-1] else []
+        return args[1:4] == ["pr", "view", n] and "author" in fields and "number" in fields
+
+    data, why = gh_run(os.path.join(where, f"pr-{n}.run") if where else None, pr_view,
+                       f"gh pr view {n} --json number,…,author")
+    author = data.get("author") if isinstance(data, dict) else None
+    login = author.get("login") if isinstance(author, dict) else None
+    if why or not isinstance(login, str) or not login.strip() or str(data.get("number")) != n:
+        return [f"adopted PR #{n}: no run of `gh pr view {n} --json number,…,author` (run_logged.py run directory "
+                f"pr-{n}.run/ in the evidence directory or the queue's) that shows its `author`"
+                + (f" ({why})" if why else "") + ": whose code ran here cannot be told"]
+    user, _ = gh_run(os.path.join(where, "gh-user.run"), lambda args: args[1:] == ["api", "user"], "gh api user")
+    user = user.get("login") if isinstance(user, dict) else None
+    if isinstance(user, str) and user.strip().lower() == login.strip().lower():
+        return []
+    trusted = {bot_name(t) for t in re.split(r"[,\s]+", config.get("trusted_authors", "")) if t.strip()}
+    if author.get("is_bot") is True and bot_name(login) in trusted:
+        return []
+    first_run = min([i for i, (prefix, _) in enumerate(journal) if prefix in ("gate", "red_seen")], default=len(journal))
+    form = re.compile(rf"^run code of PR #{n} by {re.escape(login)} — ", re.I)
+    approval = s1_predicate("is_approval")        # the whole line exactly an approval form (G, part d)
+    if any(prefix == "unblocked" and form.match(text) and approval(text) for prefix, text in journal[:first_run]):
+        return []
+    asked = re.compile(rf"^run code of PR #{n} by {re.escape(login)}(?:\s|$)", re.I)
+    if any(at < first_run and asked.match(line["text"]) and approval(closing)
+           for line in needs_human_lines(journal)[0] for at, closing in line["closings"]):
+        return []
+    return [f"adopted PR #{n} by {login}: its code ran here (gate, oracle, install) without `unblocked: run code of "
+            f"PR #{n} by {login} — approved by <human>` before the first `gate:` line (the author is not the gh user "
+            "nor a bot of `trusted_authors:`)"]
+
+
 def winner(votes):
     """The option 2 voters chose, else the most_conservative 2 voters named, else None (undecided)."""
     for index in (0, 1):
@@ -1681,6 +2233,7 @@ def build(args):
     elif not (args.ci_file and args.pr_file):
         raise BadInput("pass --ci-file and --pr-file (the saved forge output), or --no-forge REASON")
     production_always = always_areas()
+    resolved = args.repo or journal_checkout(args.journal)    # B3: --repo, else the checkout of the journal's .aas/
     config = config_of(args.journal, args.repo)
     args.excluded = allowed_agents(config)            # who may receive the source (B7: antigravity is opt-in)
     specs = [text for prefix, text in journal if prefix == "spec"]
@@ -1766,14 +2319,42 @@ def build(args):
     hard_below = "hard" in tiers and (merged["result"] != "Consensus PASS" or any_standin)
     human_ok, hard_ok = approved("human_only"), approved("hard_lock")
     waiting = WAITING.search(receipt) if result == "BLOCKED" else None
+    elsewhere = run_elsewhere(args.ev, nh, journal)
     counts_as_clear = False
     if result == "CLEAR":
         counts_as_clear = True
     elif not waiting:
         missing.append(f"gate is {result}, not CLEAR")
     else:
+        # WAIT_AREA: the item stays until every source of the receipt's `waiting:` line has its own closed approval
+        # (part d, audit M2); even then the receipt never counts as CLEAR, so the change is never auto-merged
         if "area evidence" in waiting.group(1):
-            missing.append("gate is BLOCKED: area evidence that cannot be produced here waits for a human")
+            sources, unreadable = waiting_sources(receipt, args.ev)
+            after_gate = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
+
+            def ran_elsewhere(pattern):
+                return any(re.match(pattern, line["text"], re.I) and line["closed_at"] is not None
+                           and line["at"] > after_gate for line in nh)
+            closing = {
+                "secrets": lambda t: (rf"run {re.escape(t)} (?:for SECRETS|on the branch)\b",
+                                      f"needs_human: run {t} for SECRETS"),
+                "sast": lambda t: (rf"run {re.escape(t)} (?:for SAST|on the branch)\b", f"needs_human: run {t} for SAST"),
+                "prod": lambda a: (r"run a dependency audit\b" if a == "DEP" else rf"run .+ for {re.escape(a)}\b",
+                                   f"needs_human: run <what> for {a}"),
+            }
+            still = []
+            for kind, name in sources:
+                if kind == "ui":
+                    if not (approved("ui_measure", re.escape(name)) or approved("ui_measures")):
+                        still.append(f"ui {name} (`needs_human: measure {name} on <screen> — …` or `UI measures for "
+                                     "<screen> — …`, closed after the newest `review:` line)")
+                elif not ran_elsewhere(closing[kind](name)[0]):
+                    still.append(f"{kind} {name} (`{closing[kind](name)[1]}`, closed after the newest `gate:` line)")
+            if unreadable or still:
+                missing.append("gate is BLOCKED: evidence that cannot be produced here waits for a human: "
+                               + ("; ".join(still) if still else unreadable)
+                               + (f" ({unreadable})" if unreadable and still else "")
+                               + " — each closed by its id in the approval form")
         if "lock" in waiting.group(1).split():
             if not tiers:
                 missing.append("gate is BLOCKED on a lock, but the receipt's `locked files:` line names no tier")
@@ -1789,8 +2370,8 @@ def build(args):
                 f"confirm {rule} false positive at\\s" + re.escape(where) + r"\b.*", line["text"], re.I):
             missing.append(f"the receipt's {rule} confirmation of {where} names {nid}, which is not a closed "
                            f"`needs_human: confirm {rule} false positive at {where}` line")
-    receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,40})", receipt)
-    trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,40})", receipt, re.M)
+    receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,64})", receipt)
+    trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,64})", receipt, re.M)
     args.pr_head = (trial or receipt_head).group(1) if (trial or receipt_head) else None   # the verdict's head echo
     if receipt_head and same_commit(receipt_head.group(1), args.head):
         pass
@@ -1812,9 +2393,7 @@ def build(args):
     if args.no_forge is not None:
         ci, why_not_shown = "none", f"no forge ({args.no_forge.strip()})"
         blockers.append(f"no pull request to merge: {args.no_forge.strip()}")
-        journal_dir = os.path.dirname(os.path.dirname(os.path.abspath(args.journal)))       # <root>/.aas/tasks/x.md
-        repo = args.repo or (os.path.dirname(journal_dir) if os.path.basename(journal_dir) == ".aas" else None)
-        checkout = repo
+        repo = checkout = resolved
         remotes = subprocess.run(["git", "-C", repo, "remote"], capture_output=True, text=True) if repo else None
         if remotes is None or remotes.returncode != 0:
             raise BadInput("--no-forge: pass --repo, the checkout, so the script can see whether it has a remote")
@@ -1855,7 +2434,7 @@ def build(args):
     missing += seat_runs(seat_checks, journal, args.excluded)
     missing += bound_runs(merged, journal, args.excluded)
     # S-M5: every seat's check, and the merged result, re-run in process from the pinned inputs
-    recheck = Recheck(args, journal, plan_facts, receipt_tier)
+    recheck = Recheck(args, journal, plan_facts, receipt_tier, resolved)
     try:
         missing += recheck.items
         if len(seat_checks) != len(merged.get("reviewers") or []):
@@ -1863,6 +2442,7 @@ def build(args):
         for check in seat_checks:
             missing += recheck.seat(check)
         missing += recheck.merge(merged, journal)
+        missing += list(dict.fromkeys(recheck.changed_after(seat_checks)))     # S1: the request changed after review
     finally:
         recheck.done()
     if merged["result"] == "PASS after adjudication" and len(seat_checks) == 2:
@@ -1889,6 +2469,8 @@ def build(args):
                "providers in .aas/config" if any("providers" in w for w in args.excluded.values())
                else "the author's provider")
         blockers.append(f"one independent provider ({why}): a human clicks merge")
+    # B7 (Claude C6): an adopted PR's code ran here only with its author trusted, or a human's approval first
+    missing += adopted_pr(args.journal, journal, args.ev, config, resolved)
     # plan.md external_consumers: each consumer of a published contract needs its own confirmation line
     consumers = plan_facts[0].get("external_consumers") if isinstance(plan_facts[0], dict) else None
     for entry in consumers if isinstance(consumers, list) else []:
@@ -1904,6 +2486,45 @@ def build(args):
                            + ": the full review is needed")
     if receipt_tier == "XS":
         blockers.append("tier XS")
+        # B11 (Claude C2): a tier XS reviewer that found the plan's test does not tell right from wrong sends the task
+        # back to station 1 as tier M: no XS review after it counts
+        # every `call: review` answer of the journal has its check file in $EV (audit r8: a PLAN-TEST answer whose
+        # check file was never written, or deleted, hid it); an answer with no text says nothing
+        for prefix, text in journal:
+            words = text.split() if prefix == "call" else []
+            answer = next((w for w in words[4:] if "=" not in w), None) if words[:1] == ["review"] else None
+            if not answer:
+                continue
+            stem = re.sub(r"\.out$", "", os.path.basename(answer))
+            run = re.search(r"(?:^|\s)run=(\S+)", text)
+            said = any(os.path.isfile(f) and raw(f).strip() for f in
+                       [os.path.join(args.ev, os.path.basename(answer)), answer]
+                       + ([os.path.join(run.group(1), "out.log")] if run else []))
+            if said and not os.path.isfile(os.path.join(args.ev, stem + ".check.json")):
+                missing.append(f"tier XS: the review answer {os.path.basename(answer)} has no check file "
+                               f"$EV/{stem}.check.json (check_review.py check): its PLAN-TEST cannot be read")
+        for path in sorted(glob.glob(os.path.join(args.ev, "*.check.json"))):
+            try:
+                seen = json.loads(read(path, "check file"))
+            except (BadInput, ValueError):
+                missing.append(f"tier XS: {os.path.basename(path)} is not readable JSON: its PLAN-TEST cannot be read")
+                continue
+            if isinstance(seen, dict) and str(seen.get("tier") or "") == "XS" and (
+                    "PLAN-TEST" in (seen.get("blocking_yes") or [])
+                    or any(isinstance(f, dict) and "PLAN-TEST" in (f.get("id"), f.get("category"))
+                           for f in seen.get("findings_verified") or [])):
+                missing.append(f"a tier XS reviewer found PLAN-TEST ({os.path.basename(path)}): the task goes back to "
+                               "station 1 as tier M (SKILL.md, tier table)")
+        # B9: tier XS pushes no evidence branch, so its PR body carries the receipt's sha256 and the decision lines
+        if args.no_forge is None:
+            body_path = os.path.join(args.ev, "pr-body.md")
+            body = read(body_path, "PR body") if os.path.isfile(body_path) else ""
+            if sha256(args.receipt) not in body:
+                missing.append("tier XS: $EV/pr-body.md does not carry `receipt_sha256: <sha256 of the receipt>` "
+                               "(no evidence branch on tier XS: the PR body is the record)")
+            for prefix, text in journal:
+                if prefix == "decision" and " ".join(text.split()) not in " ".join(body.split()):
+                    missing.append(f"tier XS: $EV/pr-body.md does not carry the decision line `decision: {text[:80]}`")
     if one_seat:
         blockers.append(f"one reviewer: {one_seat}")
         if merged["result"] != one_seat and merged["result"] not in PASSING:
@@ -1913,12 +2534,17 @@ def build(args):
     else:
         if merged["result"] == ONE_INDEPENDENT:
             blockers.append("one reviewer: " + ONE_INDEPENDENT)
-            if not (approved("one_reviewer") or approved("callers")):
+            if not (approved("one_reviewer") or approved("callers") and not any_standin):     # F3: a stand-in -> the diff
                 who = (seats[0].get("agent") if seats else None) or "one reviewer"
                 missing.append(f"only one independent reviewer ({who}) reviewed the diff: a human reviews it on the PR "
                                "and closes `needs_human: review the diff — only …` by its id")
         elif merged["result"] not in PASSING:
             missing.append(f"merged review result is {merged['result']}")
+        elif any_standin:                      # F3: a stand-in sat beside one independent reviewer
+            blockers.append("one reviewer: " + ONE_INDEPENDENT + " (a stand-in sat)")
+            if not approved("one_reviewer"):
+                missing.append("a stand-in sat, so only one independent reviewer reviewed the diff: a human reviews it "
+                               "on the PR and closes `needs_human: review the diff — only …` by its id (F3)")
         providers = {str(seat.get("provider") or "").lower() for seat in seats}
         if merged["result"] != ONE_INDEPENDENT and (len(seats) < 2 or len(providers) < 2 or "" in providers):
             missing.append("fewer than 2 review seats, or both seats from the same provider")
@@ -1956,8 +2582,8 @@ def build(args):
         if prefix == "review":
             parts = text.split()
             found = re.search(r"\bdiff=([0-9a-f]{64})", text)
-            if parts:
-                newest[parts[0].lower()] = found.group(1) if found else None
+            if parts:                          # `<agent>` or a stand-in's `<agent>(stand-in)` (E2E-7)
+                newest[re.sub(r"\(stand-in\)$", "", parts[0].lower())] = found.group(1) if found else None
     for seat in seats:
         name = str(seat.get("agent") or "").lower()
         if newest.get(name) != args.fingerprint:
@@ -2031,23 +2657,22 @@ def build(args):
     for area in sorted(set(PROMOTED.findall(reasons.group(1) if reasons else ""))):
         blockers.append(f"area {area}, promoted by the plan (production.md §4)")
     blockers += merge_risk(receipt)
+    for_human, _foreign, unreadable = selfcheck_for_human(args.ev)        # D (r8): a request sentence for the human
+    if unreadable:
+        blockers.append(f"for the human: {unreadable}: a human merges")
+    for entry in for_human:
+        sentence = str(entry.get("sentence") if isinstance(entry, dict) else entry)
+        blockers.append(f'for the human: "{sentence[:80]}": a human merges')
     if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
         blockers.append("PERF: indicative (production.md §5)")
     if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
         missing.append(f"area {' and '.join(sorted(set(areas) & set(WATCH_AREAS)))}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
-    gates_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "gate"]
-    for path in sorted(glob.glob(os.path.join(args.ev, "prod-*-unavailable.log"))):
-        area = os.path.basename(path)[5:-16]
+    for area, done_elsewhere in sorted(elsewhere.items()):
         if glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
             continue
-        # Run elsewhere (agy C9): a closed `needs_human: run <what> for <AREA>` (DEP: `run a dependency audit …`)
-        # written after the newest `gate:` line ends the item, as a closed UI measure line does; never auto-merged.
-        asked = re.compile(r"run a dependency audit\b" if area == "DEP" else rf"run .+ for {re.escape(area)}\b", re.I)
-        done_elsewhere = [line for line in nh if asked.match(line["text"]) and line["closed_at"] is not None
-                          and line["at"] > (gates_at[-1] if gates_at else -1)]
         blockers.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)"
-                        + (f"; a human ran it elsewhere ({done_elsewhere[-1]['id']})" if done_elsewhere else ""))
+                        + (f"; a human ran it elsewhere ({done_elsewhere['id']})" if done_elsewhere else ""))
         if not done_elsewhere:
             missing.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log), and "
                            f"no closed `needs_human: run <what> for {area}` line written after the newest `gate:` line")
@@ -2056,6 +2681,26 @@ def build(args):
         if not os.path.isfile(body) or not re.search(r"^\W*load test:\s*\S", read(body, "PR body"), re.M | re.I):
             missing.append("area PERF: section 5 of $EV/pr-body.md has no `load test: <what> — <where>` line naming "
                            "the production-like load test still to run")
+    # B8 (Claude C7): the labelled lines of the PR body's `## Operations` section; an `unknown` DATA value is a
+    # merge risk nobody can tell, so a human merges
+    labels = {}
+    for area, wanted in (("ROLLOUT", OPS_ROLLOUT), ("OBS", OPS_ROLLOUT), ("DATA", OPS_DATA)):
+        for label in wanted if area in areas else ():
+            labels.setdefault(label, []).append(area)
+    if labels:
+        body = os.path.join(args.ev, "pr-body.md")
+        ops = operations_section(read(body, "PR body")) if os.path.isfile(body) else None
+        for label, need in labels.items():
+            value = re.search(rf"^\W*{re.escape(label)}:[ \t]*(\S.*?)\s*$", ops or "", re.M | re.I)
+            said = value.group(1).strip() if value else ""
+            empty = not said or OPS_PLACEHOLDER.match(said)
+            unsure = bool(said) and OPS_UNSURE.match(said)
+            if empty or unsure and label not in OPS_DATA:
+                missing.append(f"area {' and '.join(need)}: the `## Operations` section of $EV/pr-body.md has no "
+                               f"`{label}:` line with a real value" + (f" (`{said[:40]}`)" if said else "")
+                               + " (handover.md, \"PR body\")")
+            if label in OPS_DATA and said and (empty or unsure):
+                blockers.append(f"merge risk DATA: cannot tell ({label}: {said[:80]}): a human merges")
     if "UI" in areas:
         measured = re.search(r"^ui measures:(.*)$", receipt, re.M)
         values = dict(re.findall(r"([a-z-]+)=(\S+)", measured.group(1))) if measured else {}
@@ -2121,16 +2766,16 @@ def build(args):
         fields = text.split("|")
         if re.search(r"reversible:\s*no\b", text, re.I):
             blockers.append(f"an irreversible decision: {fields[0].strip()}")
-        reads_big = [what for what, pattern in BIG_TEXT
-                     if pattern.search(" | ".join(f for f in fields if not NOT_QUESTION.match(f)))]
-        if not re.search(r"class:\s*big", text) and not reads_big:
+        reasons = big_reasons(text)
+        reads_big = [why for why in reasons if why != "class big"]
+        if not reasons:
             continue
         question = re.search(r"\bQ\d+\b", fields[0])
         if not question:
             missing.append("a big decision: line has no question id (Q<n>)")
             continue
         name = question.group(0)
-        who = f"big decision {name}" + ("" if re.search(r"class:\s*big", text) else
+        who = f"big decision {name}" + ("" if "class big" in reasons else
                                          f" (it reads as big: {', '.join(reads_big)})")
         decided.add(name)
         own = vote_selfs.get(name, [])
@@ -2255,7 +2900,76 @@ def build(args):
             "red_signal_amended": amended}
 
 
+def pii_scan(paths):
+    """`done_check.py pii-scan PATH…` (B9; handover.md, "Evidence bundle"): every text file of the paths (a directory
+    is walked) is read with _secrets.pii_hits; prints `<file>:<line> <kind>` per hit, never the value. Images are
+    not read (an image with personal data is never pushed: handover.md); UTF-16/32 with a BOM and gzip are decoded.
+    Exit 0 no hit, 1 a hit, 2 a path that is missing, a file that cannot be read as text (no hit found), or a
+    _secrets.py without pii_hits."""
+    try:
+        import _secrets
+        hits_of = _secrets.pii_hits
+    except (ImportError, AttributeError) as err:
+        print(f"error: _secrets.py has no pii_hits ({type(err).__name__}): nothing may be pushed", file=sys.stderr)
+        return 2
+    if not paths:
+        print("error: pii-scan takes the bundle directory and any other file to scan", file=sys.stderr)
+        return 2
+    files = []
+    for path in paths:
+        if os.path.isdir(path):
+            files += sorted(os.path.join(d, f) for d, _, names in os.walk(path) for f in names)
+        elif os.path.isfile(path):
+            files.append(path)
+        else:
+            print(f"error: {path} does not exist", file=sys.stderr)
+            return 2
+    found, unread = 0, []
+    for path in files:
+        text = pii_text(raw(path), path)
+        if text is None:
+            unread.append(path)
+            print(f"{path}: cannot be read as text (not a real image, not UTF-8/16/32, not gzip of text): "
+                  "it is not pushed until a human checks it", file=sys.stderr)
+            continue
+        for number, kind in hits_of(text):
+            print(f"{path}:{number} {kind}")
+            found += 1
+    print(f"{found} hit(s) in {len(files)} file(s)" + (f", {len(unread)} unreadable" if unread else ""), file=sys.stderr)
+    return 1 if found else 2 if unread else 0
+
+
+IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+               ".gif": (b"GIF87a", b"GIF89a"), ".webp": (b"RIFF",)}
+
+
+def pii_text(data, path, depth=0):
+    """The text pii-scan reads from a file: "" for a real image (its extension and its magic bytes agree), the
+    decoded text of UTF-8 or a UTF-16/32 file with its BOM, the text inside a gzip file; None when it cannot be read
+    (any other binary: the caller exits 2, audit r8)."""
+    ext = os.path.splitext(path.lower())[1]
+    if ext in IMAGE_MAGIC and data.startswith(IMAGE_MAGIC[ext]) and (ext != ".webp" or data[8:12] == b"WEBP"):
+        return ""
+    if data[:2] == b"\x1f\x8b" and depth == 0:
+        try:
+            return pii_text(gzip.decompress(data), path[:-3] if path.lower().endswith(".gz") else path, 1)
+        except (OSError, EOFError, ValueError):
+            return None
+    for bom, codec in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"), (b"\xff\xfe", "utf-16"),
+                       (b"\xfe\xff", "utf-16")):
+        if data.startswith(bom):
+            try:
+                return data.decode(codec)
+            except UnicodeDecodeError:
+                return None
+    if b"\0" in data:
+        return None
+    return data.decode("utf-8", "replace")
+
+
 def main(argv):
+    if argv[:1] == ["pii-scan"]:
+        return pii_scan(argv[1:])
     parser = argparse.ArgumentParser(prog="done_check.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     for flag in ("--journal", "--merged", "--receipt"):

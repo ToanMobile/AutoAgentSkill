@@ -103,7 +103,7 @@ This is the gate's proof (`gate.md` step 6) for a task with the `UI` area. Measu
 
 A required state that cannot be staged in this environment gets the journal line `needs_human: capture <state> of <screen> — <why>`, the same line in the `PROOF` block, and a row in the report's "Open gaps / not verified" section. A required state with neither an image nor that line keeps the gate `BLOCKED` (`gate.md` step 6); a reason in prose does not stand in for the line. No image at all is `BLOCKED: proof required`.
 
-**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. On Android every `adb` call names its device, `adb -s <serial>`: the one `gate.md` step 6 allows. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png`, `<state>` one of `with-data`, `loading`, `empty`, `error` (the base build's twin ends in `-before.png`; the gate finds the required states by these names; the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
+**How to capture.** Use an emulator, a simulator or a headless browser first; a physical device only when it is one you are permitted to use. On Android every `adb` call names its device, `adb -s <serial>`: the one `gate.md` step 6 allows. Save every image in the evidence directory as `$EV/proof/ui-<screen>-<state>-<viewport>.png`, `<state>` one of `with-data`, `loading`, `empty`, `error`. `<screen>` is the file-safe key of the screen's name as the plan's `UI` entry lists it in `screens`: every run of characters other than letters, digits, `_` and `.` (`[\w.]`) becomes one `-`, with none at either end (`Settings/Profile` → `Settings-Profile`, `Sign in (modal)` → `Sign-in-modal`); the gate compares keys without regard to case. The same key names the per-screen measure logs (`ui-measure-<item>-<screen>.log`, §5) (the base build's twin ends in `-before.png`; the gate finds the required states by these names; the proof directory of `gate.md` step 6) and record its sha256 (`python3 -c 'import hashlib, sys; [print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p) for p in sys.argv[1:]]' <files>`). The base build for the `-before` images runs in a temporary worktree of the base, never in your task worktree.
 
 **Text rendering.** Beside each image save the same screen as text, `$EV/proof/ui-<screen>-<state>-<viewport>.txt`, captured in the same run: web, the ARIA snapshot (row `labels` below) followed by the name and `getBoundingClientRect()` of every visible interactive element (the `v` list of the hit-target snippet); Android, the `uiautomator dump` of that state; iOS, `XCUIApplication().debugDescription` from an existing XCUITest. A platform with none (Unity) writes `text rendering: none — <platform>` in the file. It is sent to a reviewer whose preflight says `images=no` (`reviewers.md`), so the layout items are still reviewed independently, and `check_review.py` checks each reviewer's quoted visible text against it. An image with no rendering beside it counts as not viewed.
 
@@ -111,7 +111,7 @@ A required state that cannot be staged in this environment gets the journal line
 |---|---|
 | Web | The repo's own browser runner (Playwright, Cypress, Puppeteer): `page.setViewportSize(...)`, then `page.screenshot({path, fullPage: true})`; dark mode with `colorScheme: 'dark'` |
 | Android | `adb -s <serial> exec-out screencap -p > "$EV/proof/ui-<…>.png"`; dark mode `adb -s <serial> shell cmd uimode night yes`; text scale `adb -s <serial> shell settings put system font_scale 2.0` |
-| iOS simulator | `xcrun simctl io booted screenshot "$EV/proof/ui-<…>.png"`; dark mode `xcrun simctl ui booted appearance dark`; text scale `xcrun simctl ui booted content_size accessibility-extra-extra-extra-large` |
+| iOS simulator | `xcrun simctl io <udid> screenshot "$EV/proof/ui-<…>.png"`; dark mode `xcrun simctl ui <udid> appearance dark`; text scale `xcrun simctl ui <udid> content_size accessibility-extra-extra-extra-large`. `<udid>` is the simulator's UDID from `xcrun simctl list devices booted`, never `booted` (with several booted it picks any) and never a name; with an `.adb-allowlist` on the base it must be listed there (`gate.md` step 6, which blocks any other form) |
 | Unity | An existing PlayMode test or editor method that calls `ScreenCapture.CaptureScreenshot`, run in batch mode; one heavy run at a time |
 
 Put back every device setting you changed (night mode, font scale, appearance) before the station ends.
@@ -133,17 +133,18 @@ function report(failing) {                      // the end of every measure: wha
 }
 ```
 
-**What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`, Flutter tests…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it. The stacks of the table: web (a headless browser; an Electron or Tauri app through Playwright), Android (an emulator, `adb -s <serial>`), iOS (a simulator, an XCUITest run by `xcodebuild test`), Flutter (`flutter test`, widget or `integration_test`; images from `flutter test --update-goldens` are proof images, not measures) and native desktop (the repo's UI tests over the platform's accessibility tree; macOS: XCUITest as for iOS). On Android and iOS, `maestro --device <id> hierarchy` is another source of nodes (`bounds`, `text`, `accessibilityText`) for `clipping` and `labels`, checked like the `uiautomator dump` nodes. The first four rows are the required measures of §3.
+**What to measure.** Use the tools the repo already has (Playwright, Cypress, Maestro, XCUITest, Compose tests, `uiautomator dump`, Flutter tests…). Do not add a dependency only to measure, and do not fetch an unpinned tool at run time for it. The stacks of the table: web (a headless browser; an Electron or Tauri app through Playwright), Android (an emulator, `adb -s <serial>`), iOS (a simulator, an XCUITest run by `xcodebuild test`), Flutter (`flutter test`, widget or `integration_test`; images from `flutter test --update-goldens` are proof images, not measures) and native desktop (the repo's UI tests over the platform's accessibility tree; macOS: XCUITest as for iOS). On Android and iOS, `maestro --device <id> hierarchy` is another source of nodes (`bounds`, `text`, `accessibilityText`) for `clipping` and `labels`, checked like the `uiautomator dump` nodes. The first four rows and `keyboard` are the required measures of §3; `keyboard` and the static token check are specified below the table.
 
 | Item | Measuring command | Passes when |
 |---|---|---|
 | `clipping`: horizontal overflow, clipping, covering | Web: `page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)`, and `getBoundingClientRect()` of each interactive element against the viewport, the notch, the keyboard and sticky bars. Android: `adb -s <serial> shell uiautomator dump /sdcard/ui.xml && adb -s <serial> pull /sdcard/ui.xml "$EV/"`, each node's `bounds` against `wm size`, the system bars and the keyboard. iOS: `performAccessibilityAudit(for: .textClipped)` and `element.frame` against the window. Flutter: no overflow exception (`tester.takeException()`) at the narrowest `tester.view.physicalSize`. Desktop: element frames against the window at its smallest supported size | Overflow is 0; no node beyond the frame; no interactive element is clipped or covered |
 | `hit-targets`: size and spacing | Web: the snippet below this table, which measures **visible** elements only (links inside running text excepted, WCAG 2.5.8) and reports both the targets under the size threshold and the pairs closer than 8 px. Android: `bounds` of every `clickable="true"` node in the `uiautomator dump` that is displayed (non-empty bounds, inside the screen), converted with `dp = px × 160 / density` (`adb -s <serial> shell wm density`); the gap between two nodes is computed from the same bounds. iOS: `performAccessibilityAudit(for: .hitRegion)`, or `element.frame` of each hittable element. Flutter: `meetsGuideline(androidTapTargetGuideline)` and `iOSTapTargetGuideline`. Desktop: element frames from the accessibility tree | Both lists are empty; thresholds of §3 (size, and 8 px apart) |
-| `contrast` | Web: `@axe-core/playwright` when the repo already has it (`new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`); otherwise read `getComputedStyle(el).color` and the effective background colour and compute the ratio with the formula below this table. iOS: `performAccessibilityAudit(for: .contrast)`. Flutter: `meetsGuideline(textContrastGuideline)`. Android and desktop: the same formula on the token values the screen resolves to, read from the theme at run time (Android: or the Accessibility Test Framework's contrast check in an Espresso or Compose test) | Thresholds of §3 |
+| `contrast` | Web: axe-core's `color-contrast` rule first, in whatever form the repo already has (`@axe-core/playwright`: `new AxeBuilder({ page }).withRules(['color-contrast']).analyze()`; `axe-core` injected with `page.addScriptTag`; `cypress-axe`, `jest-axe`), since it reads the stacking and the backgrounds as the browser paints them; only without it, the snippet below this table, which composites opacity groups back to front. iOS: `performAccessibilityAudit(for: .contrast)`. Flutter: `meetsGuideline(textContrastGuideline)`. Android and desktop: the same formula on the token values the screen resolves to, read from the theme at run time (Android: or the Accessibility Test Framework's contrast check in an Espresso or Compose test) | Thresholds of §3 |
 | `labels`: semantic labels | Web: the accessibility tree as an ARIA snapshot (Playwright: `await page.locator('body').ariaSnapshot()`; the older `page.accessibility.snapshot()` is gone from current Playwright, so do not call it) or axe rules `label`, `button-name`, `image-alt`, `link-name`. Use the call the repo's installed version offers; do not upgrade the runner to measure. Android: nodes in the `uiautomator dump` that are `clickable="true"` with empty `text` and `content-desc`. iOS: `performAccessibilityAudit(for: .sufficientElementDescription)`, or the `label` of each element. Flutter: `meetsGuideline(labeledTapTargetGuideline)`. Desktop: the names in the accessibility tree | No interactive element without a name |
 | Layout shift (web) | `page.evaluate` a `PerformanceObserver` on `layout-shift` (`buffered: true`), sum `value` of entries without `hadRecentInput`, read 5 s after load | Below 0.1 |
-| Tokens | Computed colour, font and spacing against the design system's token values | No drift from the tokens |
-| Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb -s <serial> logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "<app>"'` | No new error |
+| `keyboard`: tab order, focus, reduced motion | Web: the keyboard snippet below. Android: an emulator with a hardware keyboard, `adb -s <serial> shell input keyevent KEYCODE_TAB` per step, each followed by a `uiautomator dump` and its node with `focused="true"`. iOS: an XCUITest on a simulator with a hardware keyboard, `typeKey(.tab, modifierFlags: [])` per step and the element whose `hasFocus` is true. Flutter: `tester.sendKeyEvent(LogicalKeyboardKey.tab)` per step and `FocusManager.instance.primaryFocus`. Desktop: Tab through the accessibility tree's focused element. Reduced motion, where the setting can be switched here: web `page.emulateMedia({ reducedMotion: 'reduce' })`; Flutter `MediaQueryData(disableAnimations: true)`, then `pumpAndSettle` settles at once; Android the three animation scales at 0 (`adb -s <serial> shell settings put global animator_duration_scale 0`, `transition_animation_scale`, `window_animation_scale`, put back after) with a test that asserts the screen starts no animation | Every visible interactive element is reached by Tab, focus never sticks, each focused element looks different from itself unfocused (a visible focus indicator), no positive `tabindex`; under reduced motion nothing moves (an opacity fade may stay) |
+| Tokens | Computed colour, font and spacing against the design system's token values. Statically, in a repo with a design-token file (`tokens.json`, `theme.ts`, `colors.xml`, `Color+….swift`, `tailwind.config.*`), `static_check.py` rule `UI-001` lists every hex colour and `px`/`dp` literal a changed UI file adds | No drift from the tokens. Each `UI-001 warn <path>:<line>` line is a warn, never a blocker (it costs the mechanical score 2 like any static-check warn): the report's "UI measurements" table lists it, and `UI-TOKENS` judges it. A deliberate literal carries `aaf:allow(UI-001) <reason>` on its line |
+| Runtime errors | Web: `page.on('console')`, `page.on('pageerror')`, `page.on('requestfailed')` collected during the run. Android: `adb -s <serial> logcat -d -t <start time> *:E` filtered to the app's package. iOS: `xcrun simctl spawn <udid> log show --last 5m --predicate 'process == "<app>"'` | No new error |
 
 **The web hit-target and spacing snippet.** It skips elements that are not rendered (zero size, `display: none`, `visibility: hidden`), so a hidden input is not reported as a small target. It also skips a link inside running text — an `<a>` laid out `inline` whose parent has text of its own beside it — which WCAG 2.5.8 exempts from both size and spacing (the inline exception), and prints how many it skipped. It compares every pair of the remaining targets that do not contain each other:
 
@@ -171,29 +172,31 @@ report([...result.small.map(s => ['small', ...s]), ...result.close.map(c => ['cl
 
 Every target the snippet keeps is measured, and both lists must be empty: there is no pair to excuse in the report. A link in running text is not a target here; a link styled as a button or set apart (`display: block`, `inline-block`, `flex`, alone in its parent) is, and must meet both thresholds.
 
-**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it; on the web its alpha is first multiplied by the CSS `opacity` of its element and of every ancestor, so faded text is measured as it shows. Behind the last background layer is the page's canvas: the background of the root element or the body when one is opaque, else the `Canvas` colour of the page's `color-scheme` (dark for a dark page), never an assumed white. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio. On the web without axe, this snippet does it for every visible element with its own text (large text: at least 24 px, or 18.66 px and bold; an element whose opacity comes to 0 is not visible and is skipped):
+**The contrast formula.** For each of the two colours, take the 8-bit channels `R`, `G`, `B` and linearise each one: `c = channel / 255`; if `c ≤ 0.04045` then `c / 12.92`, else `((c + 0.055) / 1.055) ^ 2.4`. Then `L = 0.2126 R + 0.7152 G + 0.0722 B` on the linearised values, and the ratio is `(L1 + 0.05) / (L2 + 0.05)` with `L1` the lighter colour. A ratio computed on raw channel values is wrong and is not evidence. A colour with alpha is first blended over the colour behind it. On the web, CSS `opacity` makes a group: the element and everything inside it are painted, then mixed with what is behind the group at that opacity. So the two colours are composited back to front, from the canvas to the element, each ancestor's background painted over what is behind it and each ancestor's group mixed in at its own opacity, the text being the last layer inside the innermost group; multiplying opacities onto every layer instead counts a nested group twice. Behind the outermost layer is the page's canvas: the background of the root element or the body when one is opaque, else the `Canvas` colour of the page's `color-scheme` (dark for a dark page), never an assumed white. The measurement log holds, per pair: both colours, the six linearised values, `L1`, `L2` and the ratio. On the web without axe, this snippet does it for every visible element with its own text (large text: at least 24 px, or 18.66 px and bold; an element inside a group of opacity 0 is not visible and is skipped). It sees only the backgrounds of the element and its ancestors: one painted by another element behind it (a positioned sibling, an overlay) is not seen, another reason to prefer axe:
 
 ```js
 const pairs = await page.$$eval('body *', els => {
   const lin = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   const rgba = s => { const v = (s.match(/[\d.]+/g) || []).map(Number); return [v[0], v[1], v[2], v[3] ?? 1]; };
   const over = (f, b) => [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3]));     // blend a colour over the one behind
-  const op = e => { let o = 1; for (let x = e; x; x = x.parentElement) o *= +getComputedStyle(x).opacity; return o; };
+  const mix = (b, g, o) => [0, 1, 2].map(i => b[i] + o * (g[i] - b[i]));            // an opacity group over its backdrop
   const canvas = () => {            // the root's or body's opaque background, else Canvas in the page's color-scheme
     for (const x of [document.documentElement, document.body]) { const c = rgba(getComputedStyle(x).backgroundColor);
       if (c[3] === 1) return c.slice(0, 3); }
     const p = document.createElement('div'); p.style.cssText = 'position:absolute;width:0;height:0;background:Canvas';
     document.documentElement.append(p); const c = rgba(getComputedStyle(p).backgroundColor); p.remove();
     return c.slice(0, 3); };
-  const back = e => { const layers = [];
-    for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); c[3] *= op(x);
-      if (c[3] > 0) layers.push(c); if (c[3] === 1) break; }
-    layers.reverse();                                   // outermost first: an opaque one hides the canvas
-    return layers.reduce((b, c) => over(c, b), layers[0]?.[3] === 1 ? layers[0].slice(0, 3) : canvas()); };
+  const chain = e => { const c = []; for (let x = e; x; x = x.parentElement) c.unshift(x); return c; };  // outermost first
+  const paint = (c, k, b, fc) => {  // back to front: x's background over b, then what is inside x, then x's group at its opacity
+    if (k === c.length) return fc ? over(fc, b) : b;
+    const s = getComputedStyle(c[k]);
+    return mix(b, paint(c, k + 1, over(rgba(s.backgroundColor), b), fc), +s.opacity); };
+  const shown = e => chain(e).every(x => +getComputedStyle(x).opacity > 0);
   const L = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
   return els.filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
-                         && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden' && op(e) > 0)
-    .map(e => { const s = getComputedStyle(e), b = back(e), fc = rgba(s.color); fc[3] *= op(e); const f = over(fc, b);
+                         && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden' && shown(e))
+    .map(e => { const s = getComputedStyle(e), c = chain(e), base = canvas();
+      const f = paint(c, 0, base, rgba(s.color)), b = paint(c, 0, base, null);
       const [L1, L2] = [L(f), L(b)].sort((x, y) => y - x), px = parseFloat(s.fontSize);
       return { text: e.textContent.trim().slice(0, 40), fg: f, bg: b, lin: [...f, ...b].map(lin), L1, L2,
                ratio: (L1 + 0.05) / (L2 + 0.05), min: px >= 24 || (px >= 18.66 && +s.fontWeight >= 700) ? 3 : 4.5 }; });
@@ -203,6 +206,48 @@ report(pairs.filter(p => p.ratio < p.min));
 ```
 
 **A limit, said plainly: contrast is never measured from pixels.** Every route above reads colours: computed styles, an audit of the accessibility tree, or the theme's tokens (Android and desktop). Text drawn over an image or a gradient, a colour a canvas, a WebView or a custom-drawn view paints, and anti-aliasing are not measured. For those the proof image is the only evidence: the reviewers judge them under `UI-VISUAL`, and the report's "Open gaps / not verified" section names each such text as `contrast: not measured (drawn over <image|gradient|canvas>)`.
+
+**The web keyboard snippet.** It tags every visible, enabled, focusable element, presses Tab once more than there are of them, and prints the focused element at each step (`tab <n>: …`, or `(none)` when focus left the page). At each step it compares the focused element's outline, box shadow, background and border with the same element unfocused. Then it reloads the page with reduced motion and lists every running animation that moves something:
+
+```js
+const targets = await page.$$eval('a[href],button,input,select,textarea,summary,[tabindex],[contenteditable]', els => els
+  .filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && !e.disabled && e.tabIndex >= 0; })
+  .map((e, i) => { e.dataset.kbd = i; return e.outerHTML.slice(0, 60); }));
+await page.evaluate(() => document.activeElement && document.activeElement.blur());
+const steps = [];
+for (let i = 0; i <= targets.length; i++) {
+  await page.keyboard.press('Tab');
+  steps.push(await page.evaluate(() => { const e = document.activeElement;
+    if (!e || e === document.body) return null;
+    const look = () => { const s = getComputedStyle(e);
+      return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.boxShadow, s.backgroundColor, s.borderColor].join('|'); };
+    const on = look(); e.blur(); const off = look(); e.focus({ preventScroll: true });
+    return { kbd: e.dataset.kbd ?? null, el: e.outerHTML.slice(0, 60), tabindex: e.tabIndex, ring: on !== off }; }));
+}
+steps.forEach((s, i) => console.log(`tab ${i + 1}: ${s ? s.el : '(none)'}`));
+const failing = [];
+const reached = new Set(steps.filter(Boolean).map(s => String(s.kbd)));
+targets.forEach((t, i) => { if (!reached.has(String(i))) failing.push(['not reached by Tab', t]); });
+const judged = new Set();                       // focus wraps round: each element is judged once
+steps.forEach((s, i) => {
+  if (s && i && steps[i - 1] && steps[i - 1].el === s.el && targets.length > 1) failing.push(['focus stuck', s.el]);
+  if (!s || judged.has(s.el)) return;
+  judged.add(s.el);
+  if (!s.ring) failing.push(['no visible focus', s.el]);
+  if (s.tabindex > 0) failing.push(['tabindex above 0', s.el]); });
+await page.emulateMedia({ reducedMotion: 'reduce' });
+await page.reload();
+await page.waitForTimeout(1000);
+const moving = await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running'
+    && (a.effect?.getKeyframes?.() || []).some(k => ['transform', 'translate', 'rotate', 'scale', 'left', 'top', 'right',
+                                                     'bottom', 'margin'].some(p => p in k)))
+  .map(a => (a.animationName || a.transitionProperty || 'animation') + ' on ' + (a.effect?.target?.outerHTML || '').slice(0, 50)));
+moving.forEach(m => failing.push(['moves under reduced motion', m]));
+report(failing);
+```
+
+A screen with no interactive element passes the tab part with nothing to reach. On a platform where neither Tab nor the reduced-motion setting can be driven here, that part is not passed in silence: save the attempt as `$EV/ui-measure-keyboard-unavailable.log` and write `needs_human: measure keyboard on <screen> — <what could not be driven>` (`gate.md` step 6).
 
 **Android, from the `uiautomator dump`.** The dump itself prints no verdict; this script reads it for `hit-targets` or `labels` (a node counts as labelled when it or a node inside it has `text` or `content-desc`, as TalkBack reads it):
 
@@ -237,8 +282,8 @@ EOF
 
 **Labels on the numbers — strict.**
 
-- A measurement is `[ran]` only when its command ran during this gate through the run command of `gate.md` step 10, with its output in `$EV/ui-measure-<item>[-<screen>].log`. For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets` or `clipping` (`ui-measure-contrast-cart.log`). `gate_receipt.py` checks each log (run_logged's `exit=0` and `env=clean` lines, written after the gate started, and the last `ui-measure:` line, which must say `pass`) and writes `ui measures: <item>=ok|…` on the receipt; `done_check.py` reads that line. The report's "Source" column names the log.
-- **Nothing here can take a measure** (no browser, emulator, simulator or display on this machine, or the repo has no runner for its stack): save the failed attempt, command and output, as `$EV/ui-measure-unavailable.log` and write `needs_human: UI measures for <screen> — <reason>` (one item only: `needs_human: measure <item> on <screen> — <reason>`). The gate shows `<item>=unavailable`, the review runs, the report stays `NOT DONE` and the task is never auto-merged until a human closes that line by its id (`done_check.py`). A standard of §3 outside the four is written `not measured`, with the reason.
+- A measurement is `[ran]` only when its command ran during this gate through the run command of `gate.md` step 10, with its output in `$EV/ui-measure-<item>[-<screen>].log`. For the required measures of §3 `<item>` is exactly `contrast`, `labels`, `hit-targets`, `clipping` or `keyboard` (`ui-measure-contrast-cart.log`). When the plan's `UI` entry lists two or more `screens`, each listed screen needs its own log of every item, `ui-measure-<item>-<screen>.log` with `<screen>` the screen's file-safe key (any run of characters other than `[\w.]` becomes `-`, as for the images above); with one screen listed, `ui-measure-<item>.log` serves it (`gate.md` step 6). The keyboard measure is no exception: `$EV/ui-measure-keyboard[-<screen>].log`, the tab order and reduced-motion output of the snippet above, ending `ui-measure: pass 0` or `ui-measure: fail <n>`. An unavailable log stands for every screen of its item: `$EV/ui-measure-<item>-unavailable.log` for one item, `$EV/ui-measure-unavailable.log` for all five; a log of a measure that did run is still read beside it. `gate_receipt.py` checks each log (run_logged's `exit=0` and `env=clean` lines, written after the gate started, and the last `ui-measure:` line, which must say `pass`) and writes `ui measures: <item>=ok|…` on the receipt; `done_check.py` reads that line. The report's "Source" column names the log.
+- **Nothing here can take a measure** (no browser, emulator, simulator or display on this machine, or the repo has no runner for its stack): save the failed attempt, command and output, as `$EV/ui-measure-unavailable.log` and write `needs_human: UI measures for <screen> — <reason>` (one item only: save it as `$EV/ui-measure-<item>-unavailable.log` and write `needs_human: measure <item> on <screen> — <reason>`). The gate shows `<item>=unavailable`, the review runs, the report stays `NOT DONE` and the task is never auto-merged until a human closes that line by its id (`done_check.py`). A standard of §3 outside the five is written `not measured`, with the reason.
 - A value you read off an image or estimated from the code is `[agent-reported]`, never `[ran]`, and never counts as the evidence this section asks for.
 
 Put the results in the report's "UI measurements" table: device or viewport, failing element, measured value, source, the image's sha256.

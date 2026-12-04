@@ -3,8 +3,8 @@
 
 Usage:
   check_review.py check --answer FILE --run-dir DIR --diff NUMBERED_DIFF --receipt FILE --spec FILE --request FILE
-                        --mechanical N --prompt FILE [--request-ref FILE]... [--plan FILE] [--signatures FILE]
-                        [--derived-signatures FILE] [--callers FILE]
+                        --mechanical N --prompt FILE --plan FILE [--request-ref FILE]... [--signatures FILE]
+                        --journal FILE [--derived-signatures FILE] [--callers FILE]
                         [--prior N --prior-findings FILE --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
                         [--images-answer FILE --images-run-dir DIR --images-prompt FILE] [--visual-mismatch REASON]
                         [--ev DIR] [--repo DIR [--base SHA] [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
@@ -42,8 +42,8 @@ defines.
     command line shows (`--reasoning-effort`/`--effort`; `default` without
     one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
     The output also carries `receipt_sha256`, which merge compares.
-  - Bound inputs. --plan is required unless the receipt says `tier: S`;
-    the changed public signatures are the `changed_signatures`
+  - Bound inputs. --plan is required on every tier, S and XS included (the
+    PLAN block is sent on every tier); the changed public signatures are the `changed_signatures`
     list of its one fenced ```json block (none, or no such field, is exit 2),
     and --signatures, when given, must hold the same list, one per line.
     With --repo, --diff must be byte for byte `git diff <receipt base>
@@ -73,15 +73,30 @@ defines.
     PLAN_LISTS must be what `plan-lists` prints for those inputs (below). The output records
     `plan_sha256`, `diff_sha256`, `diff_verified`, `prompt_sha256` and
     `signatures_required`; merge refuses seats whose plan or diff differ, a
-    seat checked without --repo, one without --plan above tier S, and one
+    seat checked without --repo, one without --plan, and one
     whose `prompt_sha256` is null or not recorded by its run.
+  - DECISIONS. `decisions_sha256` is the sha256 of the prompt's DECISIONS
+    block body (null when it has none), which done_check.py compares with
+    build_prompt.decisions_block of the journal before the seat's `call:`
+    line. --journal is required, and the script checks it itself: the block
+    must be exactly build_prompt.decisions_block(<journal lines>, until=<the
+    index of the NEWEST `call:` line naming this answer file or --run-dir, as
+    build_prompt.call_index finds it>, or the whole journal when there is
+    none yet), and --request and --spec must be build_prompt.request_block
+    and spec_block of the same lines, else exit 2.
+  - Citations: every line named exists (from 1, a range forward and inside
+    the file with --repo); `base:` only for a file the diff modifies or
+    deletes, checked on the base (--base, else the receipt's base). Each
+    changed production file is looked for literally in the evidence, so a
+    path with brackets, spaces or non-ASCII letters (C-quoted by git) can be
+    cited as written. A score is a whole number.
   - Which IDs must be answered: the fixed items (REVERSIBLE included); one
     `AC-n` per `AC-n:` of the SPEC file, one per line or the one-line
     `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
     unless the receipt says `tier: S`); `ORACLE-RED` when the receipt
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
-    kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` when --plan
-    is given; `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
+    kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` (--plan
+    is always given); `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
     line or `path:1`; a `no`: a hunk line); `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
     receipt's `risk areas:` line (`PROD-<AREA>[-<suffix>]`, and
     PROD-SECRET-EXPOSED on every task); every `UI-*` item when
@@ -106,7 +121,11 @@ defines.
     PROD-PRIV only: the area's entry in the plan's JSON `risk_areas`).
   - A `no` needs a citation on: the P0 fixed items and `AC-n` (a hunk line);
     `SPEC-DRIFT` (`AC-1: "<sentence>"; AC-2: …`, one verbatim sentence per
-    AC); `PROD-*` (a hunk line, or `evidence:`; when a `prod-<AREA>-<n>.log`
+    AC; on tier XS and S also `context: "<sentence>"` for each `not
+    covered: "<s>" — context (…)` entry of the SPEC file that is marked
+    `conditional` or holds `when` or `if` (check_plan.parse_spec and
+    WHEN_IF), quoted word for word: without it the `no` is not accepted);
+    `PROD-*` (a hunk line, or `evidence:`; when a `prod-<AREA>-<n>.log`
     of the item's area is on the receipt, `evidence:` of that file is
     required); `UI-*` (a hunk line or `image:`).
   - REVERSIBLE `yes` (it must name `Q<n>`) is not a rework finding: it is
@@ -125,17 +144,34 @@ defines.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
     A receipt of tier S skips them (`no_scores`). Tier XS scores exactly G3
-    and G4, by the same rules; a score under 70 fails the reviewer (REJECT,
-    `reject_kind` SCORE: with one reviewer nothing can adjudicate it), and
-    `llm_avg` and `effective` stay null.
+    and G4, by the same rules; a standard under 90, or a mean of the two
+    under 95, fails the reviewer (REJECT, `reject_kind` SCORE: with one
+    reviewer nothing can adjudicate it), and `llm_avg` and `effective` stay
+    null.
   - `issues`: objects, each with its own id (not a checklist or standard id),
     a severity P0|P1|P2, a description; a P0/P1 located inside a hunk. An
     issue and a checklist `yes` of the same category at the same start line
     are one finding (heaviest severity, the issue's description kept).
+    A P2 whose description (or an `AC-n` category) names an AC id, a path
+    of the plan's `files_to_change`, `red_signal` or the text of a planned
+    red_signal, or a user-visible behaviour (check_plan.p2_promotes, with
+    USER_VISIBLE_WORDS: the plan convergence's own rule) is a P1
+    (`promoted_from: P2`, `promoted_by`), checked and adjudicated as one. So
+    is a documentation PLAN-OMISSION (P2) whose evidence names any of these
+    other than the omitted documentation file itself.
+  - Every changed production file is looked at: a passing answer must cite,
+    somewhere in its evidence (answers, scores, issues, prior), one line of
+    each production file the diff changes (gate_receipt.is_production with
+    the plan's `production_paths`; a file with no added or removed line
+    aside), or of the 20 with the most changed lines when more than 20
+    changed: a hunk line, or a real line of the file at --head (`path:line`
+    or `head:path:line`) or on the base (`base:path:line`). Each file it
+    does not cite is the missing item `<agent> did not look at <file>`: the
+    answer is not a PASS (INCONCLUSIVE, then NO_RESULT). The output lists
+    `files_to_look_at` and `not_looked_at`.
   - `caller_searches`: a passing answer must list one entry (signature,
-    command, count) for every changed public signature of the plan (or,
-    with no plan on tier S/XS, every line of --signatures; a line that is
-    the word `none` is the empty list), and for every signature of
+    command, count) for every changed public signature of the plan (a line
+    of --signatures that is the word `none` is the empty list), and for every signature of
     --derived-signatures ($EV/signatures-derived.txt, one per line, text
     after ` — ` or a tab ignored) whose name the plan does not list. A
     receipt whose `signatures: <n> derived` line has n > 0 needs that file,
@@ -190,7 +226,10 @@ seat whose provider (from its run) is that of an author (the newest `spec:`
 line's `author=`, every `session: start <agent>`, each with or without a
 time stamp, and preflight.json's `author`: done_check.py's own rule) is a
 stand-in, and one not checked with --stand-in is exit 2; an author that
-cannot be told is exit 2. The output records `author_providers`,
+cannot be told is exit 2. Each seat's newest `call:` line must be in the
+journal, with no line after it that changes what it reviewed (a newer
+`spec:` or `narrowed:` line, or one build_prompt.request_changing accepts),
+else exit 2: review again. The output records `author_providers`,
 `journal_sha256`, `one_independent_given`, and, as `check` does, `argv` (the
 call's arguments as given) and `inputs_sha256` (the sha256 of each argument
 that names a file), so done_check.py can run the same call again. --receipt is the receipt every seat
@@ -237,6 +276,10 @@ merged score (the XS seat's G3 and G4 are in its `reviewers` entry).
 stand-in is allowed. A PASS becomes `PASS (one independent reviewer)`: it is
 never auto-merged and never approves a hard-tier lock; when the report may
 be DONE is the rule of handover.md (a human closes its `needs_human` entry).
+Two PASS seats with a stand-in seated are `PASS (one independent reviewer)`
+too, never `Consensus PASS` (reviewers.md, The stand-in): `needs_human` gets
+`review the diff — only <independent agent> reviewed it (stand-in seated)`,
+and the score is the independent seat's.
 A passing result lists in `needs_human` the human work it still needs:
 `review the diff — only <agent> reviewed it (<reason>)` with
 --one-independent; `audit the callers of the changed public signatures — …`
@@ -284,6 +327,7 @@ a BLOCK with `reasons`; 2 bad input.
 import argparse
 import hashlib
 import html
+import inspect
 import json
 import os
 import re
@@ -307,7 +351,9 @@ STANDARDS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
 # Tier XS: one reviewer, who also answers two plan items and scores G3 and G4 (review.md §5, §6)
 XS_ITEMS = {"PLAN-TEST": "P1", "PLAN-COMPLETENESS": "P1"}
 XS_STANDARDS = ["G3", "G4"]
-XS_FLOOR = 70                                              # under it the standard fails: nobody can adjudicate it
+XS_FLOOR = 90                                              # each XS standard at least 90 (review.md §9) ...
+XS_MEAN = 95                                               # ... and their mean at least 95: nobody adjudicates it
+LOOK_CAP = 20                                              # review.md §7: over 20 production files, the 20 largest
 OMISSION = {"PLAN-OMISSION", "STUB", *XS_ITEMS}            # plus every AC-n
 NOT_REBUTTABLE = {"ORACLE-RED", "BEHAVIOUR-CHANGE", "SPEC-DRIFT", "PROD-UNDECLARED"}
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
@@ -457,7 +503,8 @@ def parse_diff(text):
             old_path = header_path(line)
         elif old_no is None and line.startswith("+++ "):
             new_path = header_path(line)
-            record = {"old": set(), "new": set(), "modified": bool(old_path and new_path)}
+            record = {"old": set(), "new": set(), "modified": bool(old_path and new_path),
+                      "deleted": bool(old_path and not new_path)}
             for path in (old_path, new_path):
                 if path:
                     files[path] = record
@@ -486,10 +533,32 @@ def parse_diff(text):
 
 
 def header_path(line):
-    value = line[4:].split("\t")[0].strip().strip('"')
+    value = line[4:].split("\t")[0].strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = c_unquote(value[1:-1])
     if value == "/dev/null":
         return None
     return value[2:] if value[:2] in ("a/", "b/") else value
+
+
+def c_unquote(text):
+    """git's C-quoted path (core.quotePath): `\\ooo` octal bytes, `\\t`, `\\n`, `\\"`, `\\\\` -> the real UTF-8 path."""
+    out, i, escapes = bytearray(), 0, {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            octal = re.match(r"[0-7]{3}", text[i + 1:i + 4])
+            if octal:
+                out.append(int(octal.group(0), 8) & 0xFF)
+                i += 4
+                continue
+            if text[i + 1] in escapes:
+                out.append(escapes[text[i + 1]])
+                i += 2
+                continue
+        out += ch.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
 
 
 class Context:
@@ -508,6 +577,7 @@ class Context:
             raise BadInput(f"--ev {self.ev} is not a directory")
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
+        self.promotion, self.conditional = Promotion(self.plan), []     # round 8: P2 promotion, XS/S context sentences
         self.proof_dir = args.proof_dir
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
@@ -555,21 +625,42 @@ class Context:
         match = CITE.match(token)
         if not match:
             return "bad", "not a path:line citation"
-        is_base, path, start, end = match.group(1), match.group(2)[2:] if match.group(2).startswith("./") else match.group(2), int(match.group(3)), int(match.group(4) or match.group(3))
+        path = match.group(2)[2:] if match.group(2).startswith("./") else match.group(2)
+        return self.path_line(match.group(1), path, int(match.group(3)), int(match.group(4) or match.group(3)))
+
+    def path_line(self, is_base, path, start, end):
+        """A `[base:]path:start[-end]` citation -> (kind, detail): base, hunk, file1 or bad. Every line it names must
+        exist: 1 <= start <= end, and with --repo end is within the file (on the base for base:, at the head or the
+        base for a hunk line, which may be on either side)."""
         record = self.files.get(path)
+        if not 1 <= start <= end:
+            return "bad", f"{path}:{start}-{end} names no line (lines count from 1, a range runs forward)"
         if is_base:
-            if not record or not record["modified"]:
-                return "bad", f"base:{path} is not a file this diff modifies"
-            if self.repo and self.base:
-                done = subprocess.run(["git", "-C", self.repo, "show", f"{self.base}:{path}"], capture_output=True)
-                if done.returncode != 0 or start > done.stdout.count(b"\n") + 1:
-                    return "bad", f"base:{path}:{start} does not exist on the base"
+            if not record or not (record["modified"] or record.get("deleted")):
+                return "bad", f"base:{path} is not a file this diff modifies or deletes"
+            if not (self.repo and self.base):
+                return "bad", f"base:{path}:{start} cannot be checked: base: citations need --repo and the base"
+            if end > (self.length(self.base, path) or 0):
+                return "bad", f"base:{path}:{start} does not exist on the base"
             return "base", f"{path}:{start}"
         if record and any(n in record["old"] or n in record["new"] for n in range(start, min(end, start + 5000) + 1)):
+            if self.repo and end > max(self.length(self.rev, path) or 0, self.length(self.base, path) or 0
+                                       if self.base else 0):
+                return "bad", f"{path}:{start}-{end} runs past the end of the file"
             return "hunk", f"{path}:{start}"
-        if start == 1 and (record or (self.plan and path in self.plan) or self.in_repo(path)):
+        if start == end == 1 and (record or (self.plan and path in self.plan) or self.in_repo(path)):
             return "file1", f"{path}:1"
         return "bad", f"{path}:{start} is outside the diff"
+
+    def length(self, rev, path):
+        """The number of lines of `path` at `rev` in --repo (None when it is not there); cached."""
+        cache = self.__dict__.setdefault("_lengths", {})
+        if (rev, path) not in cache:
+            done = subprocess.run(["git", "-C", self.repo, "show", f"{rev}:{path}"], capture_output=True)
+            data = done.stdout
+            cache[(rev, path)] = (data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+                                  if done.returncode == 0 else None)
+        return cache[(rev, path)]
 
     def plan_areas(self):
         """The plan's `risk_areas` field read from its JSON block: {AREA: text}, or None when there is none."""
@@ -603,10 +694,11 @@ class Context:
         if not match or match.group(1) or not self.repo:
             return False
         path = match.group(2)[2:] if match.group(2).startswith("./") else match.group(2)
-        start, end = int(match.group(3)), int(match.group(4) or match.group(3))
-        done = subprocess.run(["git", "-C", self.repo, "show", f"{self.rev}:{path}"], capture_output=True)
-        lines = done.stdout.count(b"\n") + (1 if done.stdout and not done.stdout.endswith(b"\n") else 0)
-        return done.returncode == 0 and 1 <= start <= end <= lines
+        return self.real_lines(path, int(match.group(3)), int(match.group(4) or match.group(3)))
+
+    def real_lines(self, path, start, end):
+        """Are start..end real lines of `path` at self.rev in --repo?"""
+        return bool(self.repo) and 1 <= start <= end <= (self.length(self.rev, path) or 0)
 
     def tokens(self, evidence):
         return [t for t in re.split(r"[;\n]|,(?=\s*(?:base:|image:|evidence:|\S+:\d))", str(evidence or "")) if t.strip()]
@@ -633,16 +725,43 @@ class Context:
 
     def traces(self, evidence):
         """SPEC-DRIFT `no`: `AC-1: "<sentence>"; AC-2: "<sentence>"` -> the AC numbers whose sentence is verbatim in the request."""
-        good = set()
-        for part in re.split(r"(?=\bAC-\d+\s*:)", str(evidence or "")):
-            match = re.match(r"^AC-(\d+)\s*:(.*)$", part.strip(), re.S)
-            if match and self.quoted(match.group(2).strip().rstrip(";,").strip()):
-                good.add(int(match.group(1)))
-        return good
+        return {int(label[3:]) for label, text in drift_parts(evidence) if label.startswith("AC-") and self.quoted(text)}
+
+    def context_quoted(self, evidence):
+        """SPEC-DRIFT `no` on tier XS or S: the sentences given as `context: "<sentence>"` (whitespace normalised),
+        each as written and without one enclosing pair of quotes. The caller compares them exactly with the SPEC's
+        conditional sentences, so a sentence that begins or ends with a quote, or a short one, can be quoted."""
+        found = set()
+        for label, text in drift_parts(evidence):
+            if label == "context":
+                found |= {normal(text), unquote_one(normal(text))}
+        return found
+
+
+def drift_parts(evidence):
+    """The parts of a SPEC-DRIFT `no` evidence: [(label, text)], label `AC-<n>` or `context`. An `AC-<n>:` opens a
+    part anywhere (as before); a `context:` only at the start or after a `;`, so a quoted sentence that holds the word
+    is not cut. Each text runs to the next part, without the separators around it."""
+    text = str(evidence or "")
+    marks = sorted([(m.start(), m.end(), f"AC-{int(m.group(1))}") for m in re.finditer(r"\bAC-(\d+)\s*:", text)]
+                   + [(m.start(1), m.end(), "context") for m in re.finditer(r"(?:^|;)\s*(context)\s*:", text, re.I)])
+    parts = []
+    for k, (start, end, label) in enumerate(marks):
+        stop = marks[k + 1][0] if k + 1 < len(marks) else len(text)
+        parts.append((label, text[end:stop].strip().rstrip(";,").strip()))
+    return parts
 
 
 def normal(text):
     return re.sub(r"\s+", " ", text).strip()
+
+
+def unquote_one(text):
+    """`text` without one enclosing pair of quotes ("…", “…”, '…', ‘…’), when it has one."""
+    for left, right in (('"', '"'), ("“", "”"), ("'", "'"), ("‘", "’")):
+        if len(text) >= 2 and text[0] == left and text[-1] == right:
+            return text[1:-1].strip()
+    return text
 
 
 def quoted_texts(text):
@@ -814,10 +933,16 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 why = "a `yes` needs evidence of the kind this item requires (" + bad_reasons(cites) + ")"
             if not ok:
                 problems.append(f"{name}: {why}")
-            severity = ids[name]
+            severity, promoted = ids[name], None
             if name == "PLAN-OMISSION" and ok and all(d.split(":")[0].lower().endswith(DOC_EXT) for k, d in cites if k in ("hunk", "file1")):
-                severity = "P2"
+                # a documentation omission is a P2, unless it names an AC, the red_signal, a user-visible behaviour
+                # or another planned file (review.md §5, §7): then it is a P1 like any other promoted P2
+                docs = {d.rsplit(":", 1)[0] for k, d in cites if k in ("hunk", "file1")}
+                promoted = ctx.promotion.reason(evidence, skip=docs)
+                severity = "P1" if promoted else "P2"
             item = {**finding(name, severity, where if ok else "not located", ok), "evidence": str(evidence)[:600]}
+            if promoted:
+                item.update(promoted_from="P2", promoted_by=promoted)
             if name == "STORE-EXT-PAY" and args.ext_pay_requested:
                 facts["human"].append(f"confirm the external payment link is permitted — STORE-EXT-PAY at {item['location']}")
             else:
@@ -827,6 +952,12 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             if missing:
                 problems.append("SPEC-DRIFT: a `no` must quote, for every AC, the sentence of the request it traces to, "
                                 f"word for word: `AC-1: \"<sentence>\"; AC-2: \"<sentence>\"` (missing or not verbatim: {', '.join(missing)})")
+            unquoted = [s for s in ctx.conditional if s not in ctx.context_quoted(evidence)]
+            if unquoted:                      # tier XS and S: no challenger read these sentences (review.md §7)
+                problems.append("SPEC-DRIFT: on tier XS and S a `no` must also quote, word for word, each conditional "
+                                "context sentence of the SPEC block's `not covered:` list and call it context: "
+                                "`…; context: \"<sentence>\"` (missing: "
+                                + "; ".join(json.dumps(s, ensure_ascii=False) for s in unquoted) + ")")
         elif name.startswith("AC-"):
             if "hunk" not in kinds:
                 problems.append(f"{name}: a `no` must cite the diff line that implements it or the line of its test in the diff ({bad_reasons(cites)})")
@@ -870,6 +1001,12 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
         if severity not in ORDER:
             problems.append(f"{name}: severity must be P0, P1 or P2")
             severity = "P1"
+        promoted = None
+        if severity == "P2":                  # review.md §7: a P2 that names what the task promised is a P1
+            # the description, the proposed fix and the category, as check_plan.p2_promotes reads them
+            promoted = ctx.promotion.reason(str(entry.get("description", "")),
+                                            proposed_fix=entry.get("proposed_fix"), category=category)
+            severity = "P1" if promoted else severity
         if category == "STORE-EXT-PAY" and args.ext_pay_requested and severity != "P0":
             facts["human"].append(f"confirm the external payment link is permitted — STORE-EXT-PAY at {start_of(location)}")
             continue
@@ -885,7 +1022,8 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 misplaced += 1
                 problems.append(f"{name}: location {location or '(empty)'} is not inside a hunk of the diff ({bad_reasons(cites)})")
         facts["findings"].append({**finding(name, severity, location if ok else "not located", ok), "category": category,
-                                  "description": str(entry.get("description", ""))[:600]})
+                                  "description": str(entry.get("description", ""))[:600],
+                                  **({"promoted_from": "P2", "promoted_by": promoted} if promoted else {})})
     if blocking and misplaced == blocking:
         problems.append("every blocking finding cites the wrong place")
 
@@ -934,6 +1072,9 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             score = entry.get("score") if entry else None
             if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
                 problems.append(f"{name}: no score between 0 and 100")
+                continue
+            if isinstance(score, float) and not score.is_integer():
+                problems.append(f"{name}: a score is a whole number from 0 to 100, not {score!r}")
                 continue
             score = int(score)
             facts["scores"][name] = score
@@ -1053,10 +1194,11 @@ def signature_lines(path, what):
 def required_signatures(args, ctx):
     """The changed public signatures every passing seat must search for: the plan's `changed_signatures` (--signatures
     must hold the same list), plus each of --derived-signatures whose name the plan does not list. Fail closed: a plan
-    is required above tier S, and a receipt that names derived signatures needs their file. Else exit 2."""
-    if ctx.tier != "S" and not args.plan:
-        raise BadInput(f"--plan is required on a tier {ctx.tier or '(none)'} receipt: the converged plan, whose "
-                       "changed_signatures the reviewers search for (only a tier S receipt may have none)")
+    is required on every tier, and a receipt that names derived signatures needs their file. Else exit 2."""
+    if not args.plan:
+        raise BadInput(f"--plan is required on every tier (this receipt: tier {ctx.tier or '(none)'}): the plan file "
+                       "sent as the PLAN block, whose changed_signatures the reviewers search for (review.md §3, §8: "
+                       "S and XS included)")
     planned = None
     if args.plan:
         blocks = PLAN_BLOCK.findall(ctx.plan)
@@ -1217,6 +1359,9 @@ def run_check(args):
         raise BadInput(f"--head {args.head} is not the receipt's head ({head or 'none'}) nor its `trial merge of:` commit")
     if args.repo:
         verify_numbered_diff(args.repo, ctx.receipt, args.diff, "--diff")
+        # a citation is checked against the reviewed range itself: the receipt's base and head (or trial merge)
+        ctx.base = ctx.base or base
+        ctx.rev = args.head or head or ctx.rev
     tier = ctx.tier
     # the tier table of SKILL.md: no scores on tier S; G3 and G4 on tier XS; G1-G7 above
     args.standards = [] if tier == "S" else XS_STANDARDS if tier == "XS" else STANDARDS
@@ -1236,7 +1381,24 @@ def run_check(args):
     run, run_code = run_record(args.run_dir, data, "--answer")
     prompt_sha = verify_prompt(args.run_dir, args.prompt)
     agent = call_of(run)[0]
-    review_prompt(args, agent)
+    sent = review_prompt(args, agent)
+    # A5: the DECISIONS block sent, bound to the journal's decision: lines before this call (review.md §8); the
+    # REQUEST and SPEC sent, bound to the same prefix of the same journal (a journal of another task does not fit)
+    decisions = sent.get("DECISIONS")
+    expected = journal_expected(args)
+    if decisions != expected["DECISIONS"]:
+        raise BadInput(f"--prompt {args.prompt}: its DECISIONS block is "
+                       f"{'missing' if decisions is None else 'not'}"
+                       f"{'' if decisions is None else ' what build_prompt.decisions_block gives'} for the journal's "
+                       "`decision:` lines before this call: build the block from the journal, build the prompt "
+                       "again and call again")
+    for name, flag in (("REQUEST", "--request"), ("SPEC", "--spec")):
+        if body_sha(name, getattr(args, name.lower())) != hashlib.sha256(expected[name].encode("utf-8")).hexdigest():
+            raise BadInput(f"{flag} {getattr(args, name.lower())} is not the {name} block build_prompt.py gives for "
+                           f"--journal {args.journal} before this seat's `call:` line ({name.lower()}_block): pass "
+                           "this task's journal, or build the prompt again from it and call again")
+    if ctx.tier in ("XS", "S"):
+        ctx.conditional = conditional_context(read(args.spec, "spec"))
     provider = AGENT_CLI[agent][1]
     for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
         if given is not None and given.strip().lower() != derived:
@@ -1277,6 +1439,9 @@ def run_check(args):
            "request_sha256": body_sha("REQUEST", args.request),
            "spec_sha256": body_sha("SPEC", args.spec),
            "request_ref_sha256": [body_sha("REQUEST_REF", ref) for ref in args.request_ref],
+           # A5: the DECISIONS block body as sent (null: none was), compared by done_check.py with decisions_block
+           "decisions_sha256": hashlib.sha256(decisions.encode("utf-8")).hexdigest() if decisions is not None else None,
+           "files_to_look_at": [], "not_looked_at": [],
            "prior_findings_sha256": body_sha("PRIOR_FINDINGS", args.prior_findings) if args.prior_findings else None,
            # the call itself, so done_check.py can run it again as it was made (B, part d): argv as given, every file
            # it names by sha256, and the flags it cannot infer
@@ -1316,11 +1481,14 @@ def run_check(args):
         out["effective"] = min(args.mechanical, out["llm_avg"])
         out["score_pass"] = out["effective"] >= 95 and min(facts["scores"].values()) >= 90
         score_fail = not out["score_pass"]
-    elif args.standards == XS_STANDARDS and len(facts["scores"]) == len(XS_STANDARDS):
-        out["scores"] = facts["scores"]          # tier XS: no average; a standard under 70 fails (review.md §9)
-        out["score_pass"] = min(facts["scores"].values()) >= XS_FLOOR
+    xs_low_mean = False
+    if args.standards == XS_STANDARDS and len(facts["scores"]) == len(XS_STANDARDS):
+        # tier XS (review.md §9): each of G3 and G4 at least 90 and their mean (exact, not rounded) at least 95
+        out["scores"] = facts["scores"]
+        xs_low_mean = sum(facts["scores"].values()) < XS_MEAN * len(XS_STANDARDS)
+        out["score_pass"] = min(facts["scores"].values()) >= XS_FLOOR and not xs_low_mean
         score_fail = not out["score_pass"]
-    low_avg = out["llm_avg"] is not None and out["llm_avg"] < 95
+    low_avg = (out["llm_avg"] is not None and out["llm_avg"] < 95) or xs_low_mean
     floor = XS_FLOOR if args.standards == XS_STANDARDS else 90
     score_findings = [f for f in facts["findings"] if f["severity"] == "score" and (f["score"] < floor or low_avg)]
     out["findings_verified"] = findings + facts["upheld"] + (score_findings if score_fail else [])
@@ -1328,8 +1496,15 @@ def run_check(args):
     substantive = bool(out["blocking_yes"] or out["P0"] or out["P1"] or out["upheld"] or score_fail)
     signature_problems = []
     out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems, wanted)
+    # A3: a passing answer cites one line of every changed production file (review.md §7)
+    required = files_to_look_at(read(args.diff, "numbered diff"), ctx.plan)
+    seen = looked_at(ctx, blocks[0], required)
+    out["files_to_look_at"] = [path for path, _ in required]
+    out["not_looked_at"] = [path for path, names in required if not names & seen]
     if not substantive:
         problems += signature_problems
+        problems += [f"{agent} did not look at {path}: cite one of its lines in your evidence (a line inside its hunk "
+                     "as `path:line`, or a real line of the file as `head:path:line`)" for path in out["not_looked_at"]]
     if first is not None:
         for key in ("irreversible", "needs_human"):          # a second answer never takes these back
             out[key] += [item for item in first[key] if item not in out[key]]
@@ -1422,7 +1597,7 @@ def survivors(rejecting, passing, adjudication, rebuttal, locked, ctx):
 
 SEAT_KEYS = {"verdict", "findings_verified", "caller_coverage", "tier", "no_scores", "effort", "receipt_sha256",
              "run_cmdline", "agent", "provider", "P0", "P1", "P2", "blocking_yes", "upheld", "needs_human", "irreversible",
-             "plan_sha256", "diff_sha256"}
+             "plan_sha256", "diff_sha256", "files_to_look_at", "not_looked_at", "decisions_sha256"}
 
 
 def load_seat(path):
@@ -1552,8 +1727,9 @@ def run_merge(args):
         raise BadInput("a seat was checked without --repo: check it again with --repo, so its diff is the receipt's "
                        "base..head")
     tier_of = re.search(r"\btier:\s*([A-Z]+)", receipt)
-    if (tier_of.group(1) if tier_of else None) != "S" and any(seat["plan_sha256"] is None for seat in seats):
-        raise BadInput("a seat was checked without --plan on a receipt above tier S: check it again with --plan")
+    if any(seat["plan_sha256"] is None for seat in seats):
+        raise BadInput("a seat was checked without --plan (required on every tier, S included): check it again with "
+                       "--plan")
     if (tier_of.group(1) if tier_of else None) == "XS" and any(
             not set(XS_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
         raise BadInput(f"the tier XS seat was not asked {', '.join(XS_ITEMS)}: check it again with this check_review.py")
@@ -1561,12 +1737,20 @@ def run_merge(args):
     if why:
         raise BadInput(f"--journal {args.journal}: {why}: a seat cannot be compared with the author")
     for seat, path in zip(seats, [args.a, args.b]):
+        stale = stale_seat(args.journal, seat)
+        if stale:
+            raise BadInput(f"{path}: {stale}")
+    for seat, path in zip(seats, [args.a, args.b]):
         # a seat of an author's provider is a stand-in, whatever its check says (reviewers.md, The stand-in)
         if seat["provider"] in providers and not seat.get("stand_in"):
             raise BadInput(f"{path}: {seat['agent']} ({seat['provider']}) is the provider of an author of this task "
                            f"({', '.join(sorted(providers))}): that seat is a stand-in; check it again with --stand-in "
                            "(reviewers.md, The stand-in), or seat another provider")
     for seat, path in zip(seats, [args.a, args.b]):
+        # review.md §7: a PASS seat looked at every changed production file (check never passes one that did not)
+        if seat["verdict"] == "PASS" and seat["not_looked_at"]:
+            raise BadInput(f"{path} is a PASS that did not look at {', '.join(map(str, seat['not_looked_at']))}: "
+                           "check it again with this check_review.py")
         # the prompt the seat answered (review.md §8): recorded by its own run, never null
         if not re.fullmatch(r"[0-9a-f]{64}", str(seat.get("prompt_sha256") or "")):
             raise BadInput(f"{path} was checked without --prompt (`prompt_sha256` is null): check it again with --prompt, "
@@ -1622,7 +1806,7 @@ def run_merge(args):
                 # a run that did not exit 0 gave no answer: every finding it would have removed survives
                 answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {}) if code == 0 else {})
     stand_in = any(seat.get("stand_in") for seat in seats)
-    result, note, rework, score_of, adjudicate = None, "", [], None, []
+    result, note, rework, score_of, adjudicate, stand_in_pass = None, "", [], None, [], None
     by = {seat.get("agent") or f"seat {i + 1}": seat for i, seat in enumerate(seats)}
 
     def rejected(seat):
@@ -1669,6 +1853,14 @@ def run_merge(args):
             result, note = "No result yet", "a reviewer gave no result: handle it by reviewers.md"
     elif a["provider"] == b["provider"]:                  # derived from each run (load_seat), never from a flag
         result, note = "No result yet", "the two seats are not from two different providers"
+    elif all(seat["verdict"] == "PASS" for seat in seats) and stand_in:
+        # one seat is independent (reviewers.md, The stand-in): never Consensus PASS, never auto-merged
+        independent = [seat for seat in seats if not seat.get("stand_in")]
+        if not independent:
+            result, note = "No result yet", "both seats are stand-ins: no independent reviewer"
+        else:
+            result, score_of, stand_in_pass = "PASS (one independent reviewer)", independent[0], independent[0]
+            note = "a stand-in is seated: a human reviews the diff on the PR; never auto-merge"
     elif all(seat["verdict"] == "PASS" for seat in seats):
         result = "Consensus PASS"
         score_of = min(seats, key=lambda seat: seat["llm_avg"] if seat["llm_avg"] is not None else 0)
@@ -1733,6 +1925,11 @@ def run_merge(args):
             needs.append("audit the callers of the changed public signatures — no reviewer searched for them itself")
         if args.one_independent:
             needs.insert(0, f"review the diff — only {', '.join(by)} reviewed it ({one_independent})")
+        elif stand_in_pass is not None and result == "PASS (one independent reviewer)":
+            if one_independent is None:
+                one_independent = "stand-in seated"
+            needs.insert(0, f"review the diff — only {stand_in_pass.get('agent') or 'the independent seat'} "
+                            "reviewed it (stand-in seated)")
         needs += [item for seat in seats for item in seat["needs_human"] if item not in needs]
     viewers = [name for name, seat in by.items() if seat.get("ui_visual") == "viewed" and not seat.get("stand_in")]
     ui = "not applicable" if all(seat.get("ui_visual") == "n/a" for seat in seats) else (", ".join(viewers) or "none")
@@ -1903,21 +2100,210 @@ def call_inputs(args):
     """`argv`: the arguments the call was given, as given (the subcommand first); `inputs_sha256`: {each argument
     that names a file, as given: its sha256}. What done_check.py needs to run the same call again."""
     argv = list(getattr(args, "argv", None) or [])
+    # the journal grows after the call (it is append-only): it is bound by what it gives (`decisions_sha256`, the
+    # authors), never by its sha256, so a replay reads it as it is then (the `call:` line ends the prefix it reads)
+    journals = {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--journal"} | \
+               {a.split("=", 1)[1] for a in argv if a.startswith("--journal=")}
     return {"argv": argv, "inputs_sha256": {a: hashlib.sha256(read_bytes(a, "input file")).hexdigest()
-                                            for a in dict.fromkeys(argv) if os.path.isfile(a)}}
+                                            for a in dict.fromkeys(argv) if os.path.isfile(a) and a not in journals}}
 
 
 def builder():
     """build_prompt.py beside this script: the one rule for blocks, redaction and rules, never a copy of it."""
+    return sibling("build_prompt")
+
+
+def sibling(name):
+    """A script beside this one (build_prompt, check_plan, gate_receipt), imported without writing bytecode: the one
+    home of its rule, never a copy. One that does not load is exit 2 (fail closed)."""
     sys.dont_write_bytecode = True
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     try:
-        import build_prompt
-    except ImportError as err:
-        raise BadInput(f"cannot load build_prompt.py beside this script: {err}")
-    return build_prompt
+        return __import__(name)
+    except Exception as err:                    # noqa: BLE001  (a sibling that does not load decides nothing)
+        raise BadInput(f"cannot load {name}.py beside this script ({type(err).__name__}: {err})")
+
+
+# ---------------------------------------------------------------- round 8: context, P2, coverage, DECISIONS
+
+def conditional_context(spec_text):
+    """Tier XS and S (review.md §7, SPEC-DRIFT): the `not covered: "<s>" — context (…)` sentences of the SPEC block
+    that the reviewer must quote as context: those whose label says `conditional`, and, fail closed, every other
+    context sentence holding `when` or `if` (check_plan.WHEN_IF). Read with check_plan.parse_spec: one reading."""
+    if "not covered" not in spec_text:
+        return []
+    plan_rules = sibling("check_plan")
+    when_if = getattr(plan_rules, "WHEN_IF", None)
+    if not hasattr(plan_rules, "parse_spec") or when_if is None:
+        raise BadInput("check_plan.py has no parse_spec or WHEN_IF: the context sentences of the SPEC block cannot be "
+                       "read")
+    found = []
+    for entry in plan_rules.parse_spec(spec_text).get("not_covered", []):
+        sentence, why = entry.get("sentence"), str(entry.get("why") or "")
+        if sentence and re.match(r"(?i)^context\b", why) and ("conditional" in why.lower() or when_if.search(sentence)):
+            found.append(normal(sentence))
+    own = getattr(plan_rules, "conditional_context", None)          # check_plan's own list, when it has one
+    found += [normal(s) for s in (own(spec_text) if own else []) if isinstance(s, str) and s.strip()]
+    return list(dict.fromkeys(found))
+
+
+class Promotion:
+    """review.md §7, `issues`: an open P2 is a blocking P1 when its description names an AC id, a file of the plan's
+    `files_to_change`, the red_signal (the word, or a planned red_signal's text) or a user-visible behaviour word
+    (check_plan.USER_VISIBLE_WORDS). The rule is check_plan.p2_promotes, the one the plan's convergence applies (one
+    rule, never a copy); it is loaded only when there is a P2 to grade, and its absence is exit 2."""
+
+    def __init__(self, plan_text):
+        blocks = PLAN_BLOCK.findall(plan_text or "")
+        try:
+            contract = json.loads(blocks[0]) if len(blocks) == 1 else {}
+        except ValueError:
+            contract = {}
+        contract = contract if isinstance(contract, dict) else {}
+        self.files = [e["path"].strip() for e in contract.get("files_to_change") or []
+                      if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].strip()]
+        self.signals = [t["red_signal"] for t in contract.get("red_green_tests") or []
+                        if isinstance(t, dict) and isinstance(t.get("red_signal"), str) and t["red_signal"].strip()]
+
+    def reason(self, text, skip=(), proposed_fix=None, category=None):
+        """Why a P2 with this description (and proposed fix and category) is a P1 (None: it stays P2). `skip`: paths
+        not counted (a documentation PLAN-OMISSION's own file). The whole rule, normalisation included (AC ids
+        however written, `./` and backslash paths, base names, a red_signal in any case and spacing, user-visible
+        verbs), is check_plan.p2_promotes: one rule, never a copy. A p2_promotes without proposed_fix and category
+        is exit 2."""
+        rule = getattr(sibling("check_plan"), "p2_promotes", None)
+        params = inspect.signature(rule).parameters if rule is not None else {}
+        if rule is None or "proposed_fix" not in params or "category" not in params:
+            raise BadInput("check_plan.py has no p2_promotes(description, files, red_signals, proposed_fix, category) "
+                           "(the P2 promotion rule): a P2 finding cannot be graded")
+        return rule(str(text or ""), [p for p in self.files if p not in skip], self.signals,
+                    proposed_fix=str(proposed_fix) if proposed_fix else None, category=str(category) if category else None)
+
+
+def file_changes(text):
+    """[(path, {every path naming the file}, added plus removed lines)] of each file of a (numbered) diff; a deleted
+    file under its old path."""
+    out, current, old_path, in_hunk = [], None, None, False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            current, old_path, in_hunk = None, None, False
+        elif not in_hunk and line.startswith("--- "):
+            old_path = header_path(line)
+        elif not in_hunk and line.startswith("+++ "):
+            new_path = header_path(line)
+            current = [new_path or old_path, {p for p in (old_path, new_path) if p}, 0]
+            out.append(current)
+        elif line.startswith("@@"):
+            in_hunk = current is not None
+        elif in_hunk and current is not None:
+            numbered = re.match(r"^ *(?:\d+|-)\|(\d+|-)", line)
+            if numbered:                         # numbered_diff.py: `<old:>6>|<new:<6> <the diff line>`
+                at = line.index("|") + 1 + max(6, len(numbered.group(1))) + 1
+                mark = line[at:at + 1]
+            else:
+                mark = line[:1]
+            if mark in ("+", "-"):
+                current[2] += 1
+    return [(path, names, count) for path, names, count in out if path]
+
+
+def files_to_look_at(diff_text, plan_text):
+    """review.md §7: the changed production files a passing answer must cite (gate_receipt.is_production with the
+    plan's `production_paths`; a file with no added or removed line cannot be cited and is left out); over 20, the 20
+    with the most changed lines (ties by path). [(path, {its names})]."""
+    blocks = PLAN_BLOCK.findall(plan_text or "")
+    try:
+        contract = json.loads(blocks[0]) if len(blocks) == 1 else {}
+    except ValueError:
+        contract = {}
+    declared = [p for p in (contract.get("production_paths") or [] if isinstance(contract, dict) else [])
+                if isinstance(p, str)]
+    gate = sibling("gate_receipt")
+    if not hasattr(gate, "is_production"):
+        raise BadInput("gate_receipt.py has no is_production: the changed production files cannot be told")
+    prod = [(path, names, count) for path, names, count in file_changes(diff_text)
+            if count and gate.is_production(path, declared)]
+    if len(prod) > LOOK_CAP:
+        prod = sorted(prod, key=lambda item: (-item[2], item[0]))[:LOOK_CAP]
+    return [(path, names) for path, names, _ in sorted(prod, key=lambda item: item[0])]
+
+
+def looked_at(ctx, block, required):
+    """The required paths (files_to_look_at) whose lines the answer cites, verified: a hunk line or a real line at
+    --head (`path:line`, `head:path:line`) or a `base:path:line` of a file the diff modifies or deletes (on the base).
+    Each required name is searched for literally (re.escape), so a path with brackets, parentheses, `$`, spaces,
+    commas, `=` or non-ASCII letters can be cited as it is written."""
+    texts = []
+    for key, fields in (("answers", ("evidence",)), ("scores", ("evidence", "deduction_reason")),
+                        ("issues", ("location", "description")), ("prior", ("evidence",))):
+        for entry in block.get(key) if isinstance(block.get(key), list) else []:
+            if isinstance(entry, dict):
+                texts += [str(entry.get(field) or "") for field in fields]
+    joined = "\n".join(texts)
+    seen = set()
+    for path, names in required:
+        for name in sorted(names):
+            cite = re.compile(r"(?<![\w./@+~$-])(base:|head:)?(?:\./)?" + re.escape(name) + r":(\d+)(?:-(\d+))?(?![\d-])")
+            for found in cite.finditer(joined):
+                prefix, start = found.group(1), int(found.group(2))
+                end = int(found.group(3) or start)
+                if prefix == "head:" or (prefix is None and ctx.repo):
+                    if ctx.real_lines(name, start, end):
+                        seen.add(name)
+                        break
+                if prefix != "head:" and ctx.path_line(prefix, name, start, end)[0] in ("hunk", "base"):
+                    seen.add(name)
+                    break
+    return seen
+
+
+def journal_expected(args):
+    """--journal (required): the REQUEST, SPEC and DECISIONS blocks this seat had to be sent, built by build_prompt.py
+    from the journal's lines before this seat's newest `call:` line (build_prompt.call_index; all of them before it
+    is written): request_block and spec_block (the text done_check.py compares `request_sha256` and `spec_sha256`
+    with) and the DECISIONS body (decisions_block, as prompt_block puts it). {name: text}. Exit 2 when build_prompt
+    has no such helper or the journal gives no such block."""
+    bp = builder()
+    helpers = {name: getattr(bp, name, None) for name in ("call_index", "request_block", "spec_block", "decisions_block")}
+    missing = [name for name, helper in helpers.items() if helper is None]
+    if missing:
+        raise BadInput(f"build_prompt.py has no {', '.join(missing)}: the blocks sent cannot be bound to the journal "
+                       "(review.md §8)")
+    lines = read(args.journal, "journal").splitlines()
+    until = helpers["call_index"](lines, run=args.run_dir, answer=args.answer)   # the seat's NEWEST call: line
+    out = {}
+    for name, helper in (("REQUEST", "request_block"), ("SPEC", "spec_block"), ("DECISIONS", "decisions_block")):
+        try:
+            out[name] = helpers[helper](lines, until=until)
+        except (ValueError, TypeError) as err:
+            raise BadInput(f"build_prompt.{helper} refuses the journal {args.journal} before this seat's call: {err}")
+    out["DECISIONS"] = source_text_body(bp, "DECISIONS", out["DECISIONS"])
+    return out
+
+
+def stale_seat(journal, seat):
+    """E2E-2 (review.md §8, merge): why this seat no longer reviews the task's request, or None. Its newest `call:`
+    line (build_prompt.call_index by its run directory or answer file) must be in the journal, and no line after it
+    may change the request (build_prompt.request_changing: a `request:`, a `steer:` other than `steer: land=merge|pr`,
+    an `unblocked:` that is no approval or resume) or be a newer `spec:` or `narrowed:` line."""
+    bp = builder()
+    index, changing, entry = (getattr(bp, name, None) for name in ("call_index", "request_changing", "entry_of"))
+    if index is None or changing is None or entry is None:
+        raise BadInput("build_prompt.py has no call_index, request_changing or entry_of: a seat cannot be bound to the "
+                       "journal (review.md §8)")
+    lines = read(journal, "journal").splitlines()
+    at = index(lines, run=seat.get("run_dir"), answer=seat.get("answer_file"))
+    if at is None:
+        return (f"no `call:` line of the journal names its run directory or answer file "
+                f"({seat.get('answer_file')}): write the seat's `call:` line before the merge")
+    for k in range(at + 1, len(lines)):
+        prefix, _ = entry(lines[k])
+        if prefix in ("spec", "narrowed") or changing(lines[k]):
+            return (f"journal line {k + 1} (`{prefix}:`) changes the request after this seat's `call:` line "
+                    f"(line {at + 1}): review again (station 5) with prompts built from the journal as it is now")
+    return None
 
 
 def rebuilt_prompt(prompt, run_dir, flag, station, agent):
@@ -2106,6 +2492,7 @@ def review_prompt(args, agent):
     if not args.prior and "PRIOR_FINDINGS" in blocks:
         raise BadInput(f"--prompt {args.prompt} holds a PRIOR_FINDINGS block: pass --prior N, --prior-findings and one "
                        "--prior-severity per finding")
+    return blocks
 
 
 def findings_prompt(bound, flag, ids, evidence=None):
@@ -2240,8 +2627,12 @@ def main(argv):
     check.add_argument("--ext-pay-requested", metavar="SENTENCE",
                        help="the request's sentence asking for an external payment link: a STORE-EXT-PAY `yes` goes to a human")
     check.add_argument("--plan", metavar="FILE",
-                       help="the converged plan contract (required unless the receipt's tier is S or XS); its "
+                       help="the plan file sent as the PLAN block (required on every tier, S and XS included); its "
                             "changed_signatures are the signatures to search for")
+    check.add_argument("--journal", required=True, metavar="FILE",
+                       help="the task journal (required): the prompt's REQUEST, SPEC and DECISIONS blocks must be "
+                            "build_prompt.request_block, spec_block and decisions_block of its lines before this "
+                            "call's `call:` line")
     check.add_argument("--signatures", metavar="FILE",
                        help="$EV/signatures.txt: must hold the plan's changed_signatures, one per line")
     check.add_argument("--derived-signatures", metavar="FILE",

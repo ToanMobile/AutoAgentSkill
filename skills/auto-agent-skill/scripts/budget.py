@@ -22,6 +22,14 @@ Counts from the `request:` line, or from the newest `unblocked:` line that
 carries the user's words (any `unblocked:` line except the resume forms
 `unblocked: quota|infra|t3 — resumed by …`).
 
+Wall clock (unblock.md, Budget): from the root journal's first timed line,
+or from that newest `unblocked:` line with the user's words when it is the
+origin, to now, waits and the time between sessions included. Over 24 hours
+the budget is spent whatever its steps and minutes: it prints
+`needs_human: task open over <n> h wall-clock` and exits 1. `.aas/config`
+`task_wall_hours: <n>` (a whole number) can only lower the 24; a larger,
+zero or unreadable value leaves 24.
+
 Unblock steps: every `unblock[T2]`, `unblock[T3]` and `unblock[T4]` line,
 written `unblock[T<n>] <class> …`. A line of class `infra` or `quota` is not
 counted; every other line counts 1, a line whose class cannot be read
@@ -54,7 +62,7 @@ when that receipt.json lists the run's `started` and `exit` files among its
 `sources`, with their current sha256. A wait ends at the first journal line
 written inside it. A run with no exit file, a gone directory or an
 unreadable `started` takes nothing away. A wait is capped at its own limit (cmd-<n>:
-`gate_total_minutes` of `.aas/config`, default 30; every other: 3600 s) plus
+`gate_total_minutes` of `.aas/config`, default 60; every other: 3600 s) plus
 60 s; the part above that stays active time. A run outside every session
 interval is printed.
 
@@ -78,12 +86,14 @@ Partial minutes are rounded up.
 --log FILE     a failure that is not a gate (conflict, CLI error): prints
                `digest:` of the last 20 normalised lines of FILE.
 
-Prints each counted step, each session, both active times, and last the line
-  budget: steps <a>/10, active <m>/<limit> min
+Prints each counted step, each session, both active times, the wall clock,
+and last the line
+  budget: steps <a>/10, active <m>/<limit> min, wall <h>/<n> h
 which is the text a `budget_exceeded:` line copies.
 
-Exit codes: 0 one more step fits (a < 10 and m < limit); 1 the budget is
-spent: write `budget_exceeded:` and go to T5; 3 the budget fits but
+Exit codes: 0 one more step fits (a < 10, m < limit and the wall clock not
+past its hours); 1 the budget is spent: write `budget_exceeded:` (and the
+`needs_human:` line it printed for the wall clock) and go to T5; 3 the budget fits but
 --gate-dir shows the same failure 3 times in a row (unblock.md, T1 row 15);
 2 usage error, a journal not named `<slug>.md` or that cannot be read, no
 `request:` line, a root journal that is a subtask's, a subtask journal that
@@ -134,7 +144,8 @@ WAIT_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|or
                       r"(?:-r\d+)?$")
 WAIT_CAP = 3600          # oracle, mutation and every other gate run (gate.md); cmd-<n>: gate_total_minutes
 WAIT_SLACK = 60
-GATE_MINUTES = 30        # SKILL.md, configuration: the default of gate_total_minutes
+GATE_MINUTES = 60        # SKILL.md, configuration: the default of gate_total_minutes
+WALL_HOURS = 24          # unblock.md, Budget: the wall-clock ceiling; task_wall_hours can only lower it
 
 
 class BadInput(Exception):
@@ -369,7 +380,7 @@ def clip(spans, origin):
 
 
 def gate_minutes(journal):
-    """gate_total_minutes of `$ROOT/.aas/config` (the journal is `$ROOT/.aas/tasks/<slug>.md`), else 30."""
+    """gate_total_minutes of `$ROOT/.aas/config` (the journal is `$ROOT/.aas/tasks/<slug>.md`), else 60."""
     config = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(journal))), "config")
     try:
         with open(config, encoding="utf-8", errors="replace") as handle:
@@ -380,6 +391,28 @@ def gate_minutes(journal):
     except OSError:
         pass
     return GATE_MINUTES
+
+
+def wall_hours(journal):
+    """task_wall_hours of `$ROOT/.aas/config`: it only lowers WALL_HOURS. A larger, zero or unreadable value, or no
+    config, leaves WALL_HOURS (a guard is never loosened by a typo)."""
+    if not journal:
+        return WALL_HOURS
+    config = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(journal))), "config")
+    found = []
+    try:
+        with open(config, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                m = re.match(r"^\s*task_wall_hours\s*:\s*(\S.*?)\s*$", line)
+                if m:
+                    found.append(m.group(1))
+    except OSError:
+        pass
+    hours = WALL_HOURS
+    for value in found:          # every line counts: the lowest valid value wins
+        if re.fullmatch(r"\d+", value) and 0 < int(value) < hours:
+            hours = int(value)
+    return hours
 
 
 def sha256_of(path):
@@ -403,7 +436,7 @@ def receipt_sources(gate, entries):
         return None, "receipt.json does not match receipt.txt"
     short = os.path.basename(gate)[len("gate-"):].lower()
     heads = [m.group(1).lower() for _, text in entries if text.startswith("gate:")
-             for m in [re.search(r"\bhead=([0-9a-fA-F]{7,40})\b", text)] if m]
+             for m in [re.search(r"\bhead=([0-9a-fA-F]{7,64})\b", text)] if m]
     if len(short) < 7 or not any(h.startswith(short) or short.startswith(h) for h in heads):
         return None, "no journal `gate:` line names this head"
     return sources, None
@@ -577,8 +610,16 @@ def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
     out.append(f"active: journal {m_journal} min, runs {m_runs} min → {minutes} min counted")
     n = max(1, subtasks)
     limit = int(MINUTES * (1 + min(n - 1, 3) / 2))
-    out.append(f"budget: steps {steps}/{STEPS_LIMIT}, active {minutes}/{limit} min")
-    return out, steps < STEPS_LIMIT and minutes < limit, origin
+    # the wall clock: from the journal's first line, or from the user's newest unblocked: line when that is the origin
+    hours = wall_hours(path)
+    wall_from = origin if origin_text.startswith("unblocked:") else min(stamp for stamp, _ in entries[:first + 1])
+    wall = max(0.0, (now - wall_from).total_seconds()) / 3600
+    over = wall > hours
+    out.append(f"wall clock: {wall:.1f} h since {fmt(wall_from)}, limit {hours} h")
+    if over:
+        out.append(f"needs_human: task open over {hours} h wall-clock")
+    out.append(f"budget: steps {steps}/{STEPS_LIMIT}, active {minutes}/{limit} min, wall {math.floor(wall)}/{hours} h")
+    return out, steps < STEPS_LIMIT and minutes < limit and not over, origin
 
 
 def read_journal(path):

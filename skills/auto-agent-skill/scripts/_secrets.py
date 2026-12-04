@@ -23,6 +23,12 @@ them) is refused unless the caller also allows it. The clean environment
 always holds MAESTRO_CLI_NO_ANALYTICS=1, whatever the caller set or passed,
 so a Maestro run sends no analytics.
 
+pii_hits(text) -> [(line number, kind)] is the scan an evidence bundle passes
+before it is pushed where others can read it (handover.md, Evidence bundle):
+`email`, `phone` (E.164 and common national forms), `credential` (the list
+above) and `sec-002`; placeholders (example.com, no-reply senders, 555 and
+sequential numbers) are not hits, and the matched text is never returned.
+
 private_home() builds the private HOME of `run_logged.py --clean-env`: links
 to the toolchain and cache paths of HOME_LINKS, a filtered copy of
 .gradle/gradle.properties, a minimal .gitconfig, and none of HOME_CREDENTIALS.
@@ -150,6 +156,66 @@ def is_placeholder(value):
     words = [w for w in re.split(r"[-_.:/ ]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", v)) if w]
     found = [FIXTURE_TOKEN.fullmatch(w) for w in words]
     return bool(words) and all(found) and any(f.group(1) for f in found)
+
+
+# ---- personal data: the scan before evidence leaves the machine (handover.md, Evidence bundle; B9) --------------
+# An e-mail address, or a phone number in E.164 (`+84 90 123 4567`, `+14155552671`) or a common national form
+# (`(415) 555-2671`, `415-555-2671`, `0912 345 678`, `020 7946 0958`, `0912345678`). Not hits: a placeholder
+# address (example.com/.net/.org, a `.example`, `.test`, `.invalid`, `.localhost` domain, `localhost`), a no-reply
+# sender (`noreply@…`, `no-reply@…`, `…@users.noreply.github.com`), an SSH remote user (`git@host`), an image
+# density suffix (`icon@2x.png`); a fictional number (a `555` exchange or area code, `0123456789`, `1234567…`, one
+# digit repeated). Dates (`2026-12-04`), versions, hashes and IPs have no phone shape and are not read as one.
+EMAIL = re.compile(r"(?<![\w.%+-])([A-Za-z0-9._%+-]{1,64})@((?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24})(?![\w-])")
+EMAIL_DOMAIN_OK = re.compile(r"(?i)(?:^|\.)(?:example\.(?:com|net|org)|[^.]+\.(?:example|test|invalid|localhost)"
+                             r"|localhost|users\.noreply\.github\.com)$")
+EMAIL_USER_OK = re.compile(r"(?i)^(?:no-?reply|do-?not-?reply|git)$")
+PHONE = re.compile(
+    r"(?<![\w.+/#-])(?:"
+    r"\+[1-9](?:[ .-]?\(?\d\)?){6,14}"                       # E.164, written with or without separators
+    r"|\([2-9]\d{2}\)[ .-]?\d{3}[ .-]\d{4}"                 # North American: (415) 555-2671, (415)555-2671
+    r"|[2-9]\d{2}[ .-]\d{3}[ .-]\d{4}"                       # 415-555-2671
+    r"|00[1-9](?:[ .-]?\d){7,14}"                           # international with 00: 0084 90 123 4567
+    r"|0\d{1,4}[ .-]\d{3,4}[ .-]\d{3,4}"                     # national with a trunk 0: 0912 345 678, 020 7946 0958
+    r"|0\d{3,4}[ .-]\d{6,7}"                                # national, two groups: 07911 123456
+    r"|0[1-9]\d{8,9}"                                        # national, no separators: 0912345678
+    r")(?![\w.:/-]?\d)(?![\w@])")
+# Ten digits with no separator (4158675309) only right after a phone word: a bare 10-digit number is too often an id.
+PHONE_WORD = re.compile(r"(?i)\b(?:tel|telephone|phone|mobile|cell|call|fax|sms|whatsapp)\b[\s\"'=:#.-]{0,4}"
+                        r"\+?1?[ .-]?([2-9]\d{2}[2-9]\d{6})(?![\w.:/-]?\d)")
+
+
+def fictional_phone(match):
+    """True for a number that is a placeholder: a 555 group (exchange or area code), sequential or repeated digits."""
+    text = match if isinstance(match, str) else match.group(0)
+    digits = re.sub(r"\D", "", text)
+    groups = re.findall(r"\d+", text)
+    national = digits[1:] if text.lstrip().startswith("+1") else digits
+    return bool("555" in groups or national[3:6] == "555" or national[:3] == "555" or len(set(digits)) == 1
+            or (digits.lstrip("0") and "12345678901234567890".startswith(digits.lstrip("0"))))
+
+
+def pii_hits(text):
+    """[(line number, kind)] of the personal data and secrets in `text`, in line order, at most one entry per kind
+    and line: `email`, `phone`, `credential` (CREDENTIALS, the gate's SEC-001) or `sec-002` (sec_002, a secret-like
+    name given a value). The matched text is never returned, so a caller cannot print it by mistake."""
+    hits = []
+    for number, line in enumerate(str(text).splitlines(), 1):
+        kinds = []
+        for found in EMAIL.finditer(line):
+            user, domain = found.group(1), found.group(2)
+            if EMAIL_DOMAIN_OK.search(domain) or EMAIL_USER_OK.match(user) or re.match(r"\d+(?:\.\d+)?x\.", domain):
+                continue
+            kinds.append("email")
+            break
+        if any(not fictional_phone(found) for found in PHONE.finditer(line)) or \
+                any(not fictional_phone(found.group(1)) for found in PHONE_WORD.finditer(line)):
+            kinds.append("phone")
+        if has_credential(line):
+            kinds.append("credential")
+        if sec_002("", line):
+            kinds.append("sec-002")
+        hits += [(number, kind) for kind in kinds]
+    return hits
 
 
 # ---- the clean environment ---------------------------------------------------------------------

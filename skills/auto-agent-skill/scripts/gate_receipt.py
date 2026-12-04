@@ -17,6 +17,9 @@ is the gate directory `$EV/gate-<short head>`; --ev defaults to its parent. A
 plan whose json block does not parse is exit 2 naming its line and column.
 It writes `<G>/receipt.txt`, `<G>/receipt.json` and `<G>/oracle.txt`, and
 prints the receipt. "This gate" below means written after <G>/static.txt.
+Every source that waits for a human (a scanner or SAST tool, a UI measure, an
+area's evidence) is listed on the machine line `waiting: <secrets|sast|ui|prod>
+<name> · …` and in receipt.json `waiting`.
 
 Computed, never declared:
   base, head, clean tree, and HEAD unchanged since <G> was named; `check_plan.py
@@ -32,13 +35,18 @@ Computed, never declared:
   added production line shows (production.md §1; AREA_CONTENT: SQL, routes,
   payment SDKs, SwiftUI/Compose/Flutter views, outbound HTTP/gRPC client calls
   for RELY, metric and tracing calls (not log calls) for OBS; auth code on added or removed lines
-  for SEC; a removed response or serializer field for API; a SQL query for
+  for SEC; a removed response or serializer field for API, and (r8) a removed or renamed field of
+  an exported type, struct, class or interface in any production file; (r8) hand-rolled retry,
+  backoff, timeout, deadline or circuit literals for RELY, metric-style increments and a new error
+  branch in a request handler file for OBS; a SQL query for
   PERF or DATA, either answering it: a SELECT, a WHERE, JOIN, GROUP BY or
   ORDER BY line in a string, or any changed line within 3 lines of a SQL
   keyword line in the head or base file); one the plan does not declare active is
   `BLOCKED: plan: undeclared risk area`;
   the merge risk per area SEC, DATA, API, ROLLOUT: `found <path:line> (<what>)`,
-  `none` or `cannot tell` (gate.md step 2; ROLLOUT reads the plan's flag on
+  `none` or `cannot tell`, and (r8) RELY and OBS `cannot tell` for an ambiguous word while the area
+  is not declared; a removed exported field is API `found` with the plan's `published: yes`, `none`
+  with `published: no — <why>`, else `cannot tell` (gate.md step 2; ROLLOUT reads the plan's flag on
   added non-comment production lines and needs a literal default off to be
   `none`: a line that negates or compares the flag, or a value neither on nor
   off, is `cannot tell`),
@@ -61,7 +69,9 @@ Computed, never declared:
   a read-only token, local actions checked too, an artifact commit of test
   or golden data only);
   a cmd-* command's duration and --total against gate_total_minutes of
-  .aas/config (default 30); an oracle, mutation or CI-watch wait's against
+  .aas/config (default 60; a run killed at it, exit 124, is the direct exit
+  `needs_human: set gate_total_minutes: <n> in .aas/config — <cmd> needs
+  about <m> minutes`, also in receipt.json `needs_human`); an oracle, mutation or CI-watch wait's against
   3600 s, and an oracle or mutation run killed there (exit 124) is `timeout`;
   in scoped mode, every test file of the dependants output run by the scoped
   test command;
@@ -72,7 +82,10 @@ Computed, never declared:
   the exact command of gate.md step 3 over BASE..HEAD;
   each command run directory <G>/cmd-<n>[-r<k>] (run_logged.py start): its
   command line, which must begin with the command of a --source line (or the
-  standard invocation of the script or target that line defines), exit code,
+  standard invocation of the script or target that line defines) of a
+  machine-readable source (r8, machine_source: a prose file counts only when
+  such a line of the base gives the same command; `standard` needs its
+  stack's manifest on the base; `.aas/config:<n>` is a `gate_cmd:` line), exit code,
   duration, environment and the count of tests the runner's own summary
   reports (no count: UNVERIFIED; exit 0 with a log that reports a failed
   test: BLOCKED); the newest run of a command decides, at
@@ -91,12 +104,15 @@ Computed, never declared:
   every PNG in $EV/proof: size, dimensions, sha256, not one colour, of this
   gate; the devices of `adb -s <serial>` and `maestro --device|--udid <id>[,…]`
   in proof.txt, in every run directory's command line and in ORACLE.json
-  against the base's .adb-allowlist and .adb-denylist (a maestro call that
+  against the base's .adb-allowlist and .adb-denylist, and (r8) every
+  `xcrun simctl <sub> <device>` naming a UDID, never `booted` (a maestro call that
   drives a device without --device, or with --analyze/--api-key/--api-url or
   `maestro cloud|login|logout|list-cloud-devices`, blocks); a maestro test
   command's count from its `--format junit --output` report inside its run
-  directory, else its `<k>/<n> Flows Passed|Failed` summary; with UI active, the four measure logs of ui.md §3
-  ($EV/ui-measure-<item>[-<screen>].log, or $EV/ui-measure-unavailable.log);
+  directory, else its `<k>/<n> Flows Passed|Failed` summary; with UI active, the five measure logs of ui.md §3
+  (contrast, labels, hit-targets, clipping, keyboard: $EV/ui-measure-<item>[-<screen>].log, one per screen
+  the plan's UI `screens` lists, or $EV/ui-measure[-<item>]-unavailable.log), and the required state images of
+  every screen `screens` lists;
   ORACLE.json against `check_plan.py oracle-spec` (a refusal is `oracle spec
   refused — <its message>`); the oracle run directory
   <G>/oracle[-r<k>], which must be this skill's `oracle.py <base> --spec
@@ -123,7 +139,9 @@ Computed, never declared:
   json sha256` line and agreeing), in which the AC kills at least one mutant, else <G>/mutation-AC-<n> (`oracle.py mutate
   --base <base> --spec <G>/ORACLE.json --ac AC-<n> --patch
   $EV/mutation-AC-<n>.diff`, exit 0 with `mutation: AC-<n> killed by <test>`);
-  for kind refactor or config and for an adopted PR, a kill in every changed
+  a changed production file that returns a value (or a Rust tail expression) needs a return mutant in
+  mutation-auto.json or a killing AC patch that changes a return value (r8);
+  for kind refactor or config, for an adopted PR and (r8) tier XS of kind behaviour, a kill in every changed
   production file that has a mechanical mutant (oracle.py's auto_candidates),
   from <G>/mutation-auto's `mutation file: <path> killed=<k> survived=<s>
   inconclusive=<i>` lines (refactor, config: `--tests $G/guard-tests.json`,
@@ -186,6 +204,7 @@ import fnmatch
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -325,6 +344,106 @@ FIELD_LINE = re.compile(r"^\s*(?:(?:pub|public|private|protected|internal|readon
                         r"open)\s+)*[A-Za-z_]\w*\??\s*:\s*[\w\[\]<>.|?\"' ]+?(?:\s*=.*?)?[,;]?\s*$|"
                         r"^\s*(?:(?:public|private|protected|final|readonly)\s+)*[A-Z][\w.<>\[\]?,]*\s+[a-z_]\w*\s*;\s*$|"
                         r"^\s*[A-Z]\w*\s+[\w.\[\]*]+\s*(?:`.*`)?\s*$")
+# C4 (r8): a removed or renamed field or property of an exported type, struct, class or interface, in any production
+# file. FIELD_DECL: a field line and its name, per language; EXPORTED_TYPE: the declaration that owns it is exported.
+LANG_OF = {".ts": "ts", ".tsx": "ts", ".mts": "ts", ".cts": "ts", ".js": "ts", ".jsx": "ts", ".mjs": "ts", ".cjs": "ts",
+           ".go": "go", ".rs": "rs", ".kt": "kt", ".kts": "kt", ".java": "java", ".swift": "swift", ".py": "py",
+           ".pyi": "py"}
+FIELD_DECL = {
+    "ts": re.compile(r"^\s*(?:(?:public|readonly|declare|static|abstract|override)\s+)*([A-Za-z_$][\w$]*)\s*[?!]?\s*:"
+                     r"\s*[^:\s]|^\s*(?:(?:public|readonly|declare|static|override)\s+)*([A-Za-z_$][\w$]*)\s*(?:=(?!=)|;)"),
+    "go": re.compile(r"^\s*([A-Z]\w*)(?:\s*,\s*[A-Z]\w*)*\s+(?:func\b.*|(?:\*|\[|map\[|chan\b|[\w.])[^(]*)$"),
+    "rs": re.compile(r"^\s*pub\s+(\w+)\s*:"),
+    "kt": re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:override|open|final|lateinit|const|abstract|public)\s+)*"
+                     r"(?:val|var)\s+(\w+)\s*:"),
+    "java": re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:public|protected)\s+(?:(?:static|final|transient|volatile)\s+)*"
+                       r"[\w<>\[\],.? ]+?\s+(\w+)\s*(?:=[^;]*)?;"),
+    "swift": re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:public|open)\s+(?:(?:static|class|final|lazy|weak|unowned|"
+                        r"(?:private|internal|fileprivate)\(set\))\s+)*(?:var|let)\s+(\w+)"),
+    "py": re.compile(r"^\s+([A-Za-z]\w*)\s*:\s*[^=\s]"),
+}
+FIELD_HIDDEN = re.compile(r"\b(?:private|internal|protected|fileprivate)\b(?!\(set\))")
+SWIFT_REQUIREMENT = re.compile(r"^\s*(?:static\s+)?(?:var|let)\s+(\w+)\s*:")
+EXPORTED_TYPE = {
+    "ts": re.compile(r"\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|type)\s+"
+                     r"([A-Za-z_$][\w$]*)"),
+    "go": re.compile(r"^\s*(?:type\s+)?([A-Z]\w*)\s+(?:struct|interface)\s*\{"),
+    "rs": re.compile(r"^\s*pub\s+(?:struct|union)\s+(\w+)"),
+    "kt": re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|data|open|sealed|abstract|final|inner|value|annotation|"
+                     r"enum)\s+)*(?:class|interface|object)\s+(\w+)"),
+    "java": re.compile(r"\bpublic\s+(?:(?:static|final|abstract|sealed|non-sealed)\s+)*(?:class|interface|record|enum)\s+"
+                       r"(\w+)"),
+    "swift": re.compile(r"\b(?:public|open)\s+(?:final\s+)?(?:class|struct|protocol|enum|actor|extension)\s+(\w+)"),
+}
+# r8 part d: a one-line Kotlin primary constructor or Java record header, its parameters in group 2
+INLINE_PARAMS = {
+    "kt": re.compile(r"\bclass\s+(\w+)\s*(?:<[^>()]*>)?\s*(?:(?:public|internal|private|protected)?\s*constructor\s*)?"
+                     r"\((.*\b(?:val|var)\b.*)\)"),
+    "java": re.compile(r"\brecord\s+(\w+)\s*(?:<[^>()]*>)?\s*\(([^)]*)\)"),
+}
+PY_STRING_FIELD = re.compile(r"^\s+([A-Za-z]\w*)\s*:\s*[rRbBuU]?([\"'])[\w.\[\], |]+\2\s*(?:=.*)?$")
+
+
+def py_models(lines):
+    """The classes of a Python file that are dataclasses or models (PY_MODEL bases), or subclass one of them in the
+    same file (r8 part d: `class User(Base)` where `class Base(BaseModel)`)."""
+    classes = []
+    for k, text in enumerate(lines):
+        m = re.match(r"^class\s+([A-Za-z_]\w*)\s*(?:\((.*)\))?\s*:", text)
+        if m:
+            decorated = any(PY_DATACLASS.match(lines[j]) for j in range(max(0, k - 4), k))
+            classes.append((m.group(1), m.group(2) or "", decorated))
+    models = {name for name, bases, dec in classes if dec or PY_MODEL.search(bases)}
+    for _ in range(4):
+        grown = models | {name for name, bases, _ in classes
+                          if set(re.findall(r"\b([A-Za-z_]\w*)\b", bases)) & models}
+        if grown == models:
+            break
+        models = grown
+    return models
+
+
+def inline_names(lang, params):
+    """The names a Kotlin constructor (`val`/`var` ones) or Java record header declares."""
+    if lang == "kt":
+        return [m.group(1) for m in re.finditer(r"\b(?:val|var)\s+(\w+)\s*:", params)
+                if not FIELD_HIDDEN.search(params[max(0, m.start() - 20):m.start()])]
+    return [m.group(1) for m in re.finditer(r"(\w+)\s*(?:,|$)", params.strip()) if m.group(1) not in ("final",)]
+
+
+PY_MODEL = re.compile(r"\b(?:TypedDict|BaseModel|BaseSettings|NamedTuple|Schema)\b")
+PY_DATACLASS = re.compile(r"^\s*@(?:\w+\.)*(?:dataclass|define|frozen|attrs|s)\b")
+# C5 (r8): RELY and OBS from hand-rolled code, on changed production code lines with comments and strings blanked.
+# RELY_LITERAL: a retry, backoff, timeout, deadline or circuit setting given a literal, or a well-known retry or timeout
+# helper; RELY_WORD: one of those words alone (cannot tell). OBS_METRIC: a metric-style increment or instrument;
+# OBS_WORD: an increment of a name holding counter or metric (cannot tell); OBS_ERROR: a new error branch, read only in
+# a request handler file (a HANDLER_WORDS word in its path, or a route declaration in it).
+RELY_LITERAL = re.compile(r"(?i)\b\w*(?:retr(?:y|ies)|backoff|timeout|deadline|circuit)\w*\s*(?:[:=]|=>)\s*\(?\s*-?\d|"
+                          r"\b\w*(?:retr(?:y|ies)|backoff|timeout|deadline)\w*\s*\(\s*-?\d|"
+                          r"@retry\b|@backoff\.|\btenacity\b|\bRetry\(|\bcircuit_?breaker\b|"
+                          r"\bwithTimeout\w*\(|\bcontext\.With(?:Timeout|Deadline)\(|\basyncio\.wait_for\(|"
+                          r"\bAbortSignal\.timeout\(|\.timeout\(\s*\d|\bresilience4j\b|\bPolly\b|"
+                          r"\bsleep\([^)]*\*\*\s*\w*attempt|\b2\s*\*\*\s*\w*(?:attempt|retr)|"
+                          # r8 part d: a backoff sleep growing with a loop variable, an attempts limit, Go timers
+                          r"\bsleep\w*\([^)]*(?:\*\*|<<)\s*[A-Za-z_(]|\bsleep\w*\(\s*[\d.]+\s*\*\s*[A-Za-z_]\w*\s*\)|"
+                          r"\b\w*attempts?\w*\s*(?:[:=]|=>)\s*\(?\s*\d|\btime\.(?:After|NewTimer|AfterFunc)\(")
+# r8 part d: a reliability setting in a configuration file (YAML, JSON, TOML, properties…), read on the raw line
+RELY_CONFIG = re.compile(r"(?i)[\w.\-]*(?:retr(?:y|ies)|backoff|timeout|deadline|circuit|attempts)[\w.\-]*[\"']?\s*"
+                         r"[:=]\s*[\"']?\d")
+CONFIG_EXT = {".yml", ".yaml", ".json", ".toml", ".properties", ".ini", ".conf", ".cfg", ".hcl", ".env"}
+WORD_IGNORE = {"settimeout", "cleartimeout"}      # a UI timer, not a reliability setting
+RELY_WORD = re.compile(r"(?i)\b\w*(?:retr(?:y|ies)|backoff|timeout|deadline|circuit)\w*\b")
+OBS_METRIC = re.compile(r"\.inc\(\s*\d*\s*\)|\b\w*(?:[Hh]istogram|[Gg]auge)\w*\s*(?:\.\s*\w+\s*)?\(|"
+                        r"\b(?:new\s+)?(?:Counter|Histogram|Gauge|Summary|UpDownCounter)\s*\(\s*[\"'\w{]|"
+                        r"\b\w*(?:[Cc]ounter|[Mm]etric)\w*\s*\.\s*(?:inc|add|increment|incr|record|observe|labels)\w*\(")
+OBS_WORD = re.compile(r"(?i)\b\w*(?:counter|metric)\w*\s*(?:\+=|\+\+|=\s*\w*(?:counter|metric)\w*\s*\+)|"
+                      r"\+\+\s*\w*(?:counter|metric)")
+OBS_ERROR = re.compile(r"^\s*(?:except\b|rescue\b|}?\s*catch\b|if\s+err\s*!=\s*nil|"
+                       r"raise\s+\w*(?:Error|Exception)|throw\s+(?:new\s+)?\w*(?:Error|Exception))|\.catch\(|"
+                       r"\bres\.status\(\s*5\d\d|\babort\(\s*5\d\d|\bHttpStatus\.INTERNAL_SERVER_ERROR\b|"
+                       r"\bhttp\.StatusInternalServerError\b|\bstatus\.HTTP_5\d\d|\bstatus(?:_code)?\s*=\s*5\d\d\b")
+HANDLER_WORDS = {"handler", "handlers", "controller", "controllers", "routes", "router", "routers", "endpoint",
+                 "endpoints", "resolver", "resolvers", "views", "api", "apis"}
 # C1: the default a line gives the plan's ROLLOUT flag, read after the flag's name: a value after `=` (not `==`), `:`,
 # `,`, `(`, `=>`, `??`, `||` or `default`, or a plist/XML value (`?:` is FLAG_NEGATED). FLAG_OPENS: the line only opens the entry
 # (`<key>…</key>`, `flag:`, `"flag": {`), so its value is on the next added lines of the hunk.
@@ -421,15 +540,119 @@ STATE_WORDS = {"loading": re.compile(r"(?i)\bloading\b|\bisLoading\b|\bskeleton\
                                    r"\bnothing here\b"),
                "error": re.compile(r"(?i)\berror\s*state\b|ErrorState|ErrorView|\bonError\b|\bshowError\b|"
                                    r"\berrorMessage\b|\bretry\b")}
-UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping")      # ui.md §3, the required measures
+UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md §3, the required measures (C9:
+# keyboard, the tab order and the focused element at each step, with reduced motion, r8)
 ROOT_SCOPES = {".", "*", "**"}
 WAIT_CAP = 3600                 # C4: seconds; the --total of an oracle, mutation or CI-watch wait (cmd-*: gate_total_minutes)
+GATE_MINUTES = 60               # C1 (r8): the default of gate_total_minutes, the kill cap of one cmd-* run
+# C3 (r8): a line that returns a value (`return <expr>`; a bare `return` returns none), on code with strings blanked
+RETURN_VALUE = re.compile(r"(?<![\w.$@])return(?:[ \t]+(?=[^\s;}])|\()")      # `return x`, `return(x)`
+# r8 part d: expression bodies that return a value without the keyword, by file type
+EXPR_BODY = [
+    ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".cs", ".dart", ".php"),
+     re.compile(r"=>\s*(?![\s{]|$)")),                                          # an arrow with an expression body
+    ((".kt", ".kts"), re.compile(r"\bfun\s+(?:<[^>]*>\s*)?[\w.]+\s*\([^)]*\)\s*(?::\s*[^=]+?)?=\s*\S")),
+    ((".scala",), re.compile(r"\bdef\s+\w+[^=]*=\s*\S")),
+    ((".py", ".pyi"), re.compile(r"\blambda\b[^:]*:\s*\S")),
+]
+ARROW_AFTER_PARAMS = re.compile(r"\)\s*(?::[^=]*)?=>\s*(?![\s{]|$)")   # no file type known: an arrow after a param list
+RUBY_NOT_TAIL = re.compile(r"^(?:def|class|module|if|elsif|else|unless|while|until|for|case|when|begin|rescue|ensure|"
+                           r"end|return|raise|require|include|extend|attr_\w+|private|protected|public|puts|print|p|"
+                           r"yield|break|next)\b|^[#}{)\]]|^\w+\s*(?:[-+*/|&]?=)(?!=)|\bdo\s*(?:\|[^|]*\|)?$")
+RETURN_WORD = re.compile(r"(?<![\w.$@])return\b")
+STRING_START = re.compile(r"""^(?:[rRbBuUfF]{0,2}|@|\$|@\$|\$@)["'`]""")
+
+
+def diff_hunks(text, path):
+    """[(removed lines, added lines)] of each hunk of a unified diff `text` in file `path` (b/ side), read by the
+    hunk header's counts so a removed `-- comment` line is not taken for a file header."""
+    out, current, i, lines = [], None, 0, text.splitlines()
+    while i < len(lines):
+        raw = lines[i]
+        m = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", raw)
+        if raw.startswith("+++ "):
+            name = raw[4:].strip().strip('"')
+            current = name[2:] if name.startswith("b/") else name
+        elif m:
+            old, new = int(m.group(1) if m.group(1) is not None else 1), int(m.group(2) if m.group(2) is not None else 1)
+            removed, added = [], []
+            i += 1
+            while i < len(lines) and (old > 0 or new > 0):
+                body = lines[i]
+                if body.startswith("\\"):
+                    i += 1
+                    continue
+                if body.startswith("-"):
+                    removed.append(body[1:])
+                    old -= 1
+                elif body.startswith("+"):
+                    added.append(body[1:])
+                    new -= 1
+                else:
+                    old, new = old - 1, new - 1
+                i += 1
+            if current == path:
+                out.append((removed, added))
+            continue
+        i += 1
+    return out
+
+
+def code_key(code, raw):
+    """A line compared without whitespace or comments: its code (static_check's code_only, same offsets) with the
+    string literals it blanked put back."""
+    if len(code) != len(raw):
+        return re.sub(r"\s+", "", raw)
+    out, i = [], 0
+    while i < len(raw):
+        if code[i] == " " and raw[i] not in " \t":
+            j = i
+            while j < len(raw) and code[j] == " ":
+                j += 1
+            seg = raw[i:j]
+            if STRING_START.match(seg.lstrip()):
+                out.append(seg.strip())
+            i = j
+            continue
+        out.append(code[i])
+        i += 1
+    return re.sub(r"\s+", "", "".join(out))
+
+
+def returns_value(code, raw, path=""):
+    """C3 (r8): True when a line returns a value. `code` is `raw` with comments and strings blanked (static_check's
+    code_only keeps every offset), so `return 'home'` is a return whose value was blanked: the raw text after the
+    keyword then starts a string literal. With `path` (r8 part d) also an expression body: a JS/TS/C#/Dart/PHP
+    arrow `=> expr`, Kotlin `fun f() = expr`, Scala `def f = expr`, a Python `lambda …: expr`."""
+    if RETURN_VALUE.search(code):
+        return True
+    ext = os.path.splitext(path)[1].lower()
+    if any((ext in exts or not ext) and pattern.search(code) for exts, pattern in EXPR_BODY[1:]):
+        return True
+    if (ext in EXPR_BODY[0][0] and EXPR_BODY[0][1].search(code)) or (not ext and ARROW_AFTER_PARAMS.search(code)):
+        return True
+    for m in RETURN_WORD.finditer(code):
+        if code[m.end():].strip() or len(raw) != len(code):
+            continue
+        rest = raw[m.end():].lstrip()
+        if STRING_START.match(rest):
+            return True
+    return False
+RUST_NOT_TAIL = re.compile(r"^(?:let|fn|pub|use|mod|struct|enum|impl|trait|type|const|static|if|else|match|for|while|"
+                           r"loop|where|unsafe|async|extern|crate|return|break|continue|#|//|\.\.)\b|^[#}{)\]]")
+CODE_EXT = {".py", ".pyi", ".rb", ".ex", ".exs", ".lua", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+            ".php", ".java", ".kt", ".kts", ".cs", ".dart", ".groovy", ".scala", ".go", ".rs", ".c", ".h", ".cc",
+            ".cpp", ".cxx", ".hpp", ".hh", ".m", ".mm", ".swift"}
 VERBOSE_FLAGS = {"--verbose", "-v", "-vv", "--info", "--debug", "--console=plain", "--nocapture", "--progress"}
 STANDARD_RUNNERS = [["cargo", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn", "test"], ["pytest"],
                     ["python", "-m", "pytest"], ["python3", "-m", "pytest"], ["go", "test"], ["./gradlew", "test"],
                     ["gradle", "test"], ["mvn", "test"], ["./mvnw", "test"], ["xcodebuild", "test"], ["swift", "test"],
                     ["flutter", "test"], ["dart", "test"], ["dotnet", "test"], ["bundle", "exec", "rspec"], ["rspec"],
-                    ["vendor/bin/phpunit"], ["mix", "test"]]
+                    ["vendor/bin/phpunit"], ["mix", "test"],
+                    # r8 cross pass: check_plan's `cmd_source: default` runners (CMD_DEFAULT)
+                    ["python", "-m", "unittest"], ["python3", "-m", "unittest"], ["py.test"], ["cargo", "nextest"],
+                    ["node", "--test"], ["bun", "test"], ["deno", "test"], ["sbt", "test"], ["ctest"],
+                    ["bazel", "test"], ["bazelisk", "test"], ["maestro", "test"], ["phpunit"]]
 SELF_DEPENDANTS = re.compile(r"--findRelatedTests|\bvitest\s+related\b|\bnx\s+affected\b|--filter=?\S*\.\.\.\[|"
                              r"--filter\s+\S*\.\.\.\[")
 # What a runner prints about the tests it ran: (pattern, how the matches give a count).
@@ -472,6 +695,62 @@ JOURNAL = re.compile(r"^(?:\S+\s+)?(spec|request|decision|guard_pinned|red_signa
                      r"plan_approved|red_seen|gate|rebased):\s*(.*)$")
 PERF_NUMBERS = (re.compile(r"\bp50=\S"), re.compile(r"\bp95=\S"), re.compile(r"\bp99=\S"))
 BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S")      # unblocked: N<k>[, N<k>…] — <words>
+
+
+# C6 (r8): the machine-readable command sources (gate.md step 7). A command a prose file names (CLAUDE.md, AGENTS.md,
+# a README) counts only when one of these, read at the base, gives it too.
+MACHINE_NAMES = {"package.json", "makefile", "gnumakefile", "justfile", ".justfile", "taskfile.yml", "taskfile.yaml",
+                 "taskfile.dist.yml", "taskfile.dist.yaml", "build.gradle", "build.gradle.kts", "pyproject.toml",
+                 "tox.ini", "noxfile.py", "cargo.toml", ".gitlab-ci.yml", "azure-pipelines.yml",
+                 "bitbucket-pipelines.yml",
+                 # r8 cross pass: the rest of check_plan's CMD_SOURCE_FILES (D10), so a plan's `cmd_source` it accepts
+                 # is a source here too; a `--source <file>:<line>` of them still needs that line to give the command
+                 "deno.json", "deno.jsonc", "settings.gradle", "settings.gradle.kts", "pom.xml", "build.sbt",
+                 "setup.cfg", "pytest.ini", "go.mod", "package.swift", "gemfile", "rakefile", "composer.json",
+                 "mix.exs", "pubspec.yaml", "cmakelists.txt", "meson.build", "build.bazel", "module.bazel"}
+EXACT_NAMES = {"BUILD", "WORKSPACE", "WORKSPACE.bazel"}     # Bazel: these names exactly (a `docs/build` is prose)
+# `--source standard`: the stack default a runner stands for needs that stack's manifest on the base
+STANDARD_MANIFEST = [(("cargo",), ["Cargo.toml"]), (("go",), ["go.mod"]), (("swift",), ["Package.swift"]),
+                     (("xcodebuild",), ["Package.swift", "*.xcodeproj", "project.pbxproj", "*.xcworkspace"]),
+                     (("npm",), ["package.json"]), (("pnpm",), ["package.json"]), (("yarn",), ["package.json"]),
+                     (("pytest",), ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "setup.py", "conftest.py"]),
+                     (("python", "-m"), ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "setup.py",
+                                         "conftest.py"]),
+                     (("gradlew",), ["build.gradle", "build.gradle.kts"]), (("gradle",), ["build.gradle", "build.gradle.kts"]),
+                     (("mvn",), ["pom.xml"]), (("mvnw",), ["pom.xml"]), (("flutter",), ["pubspec.yaml"]),
+                     (("dart",), ["pubspec.yaml"]), (("dotnet",), ["*.csproj", "*.fsproj", "*.sln"]),
+                     (("bundle",), ["Gemfile"]), (("rspec",), ["Gemfile"]), (("phpunit",), ["composer.json"]),
+                     (("mix",), ["mix.exs"]),
+                     (("py.test",), ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "setup.py", "conftest.py"]),
+                     (("node",), ["package.json"]), (("bun",), ["package.json", "bunfig.toml"]),
+                     (("deno",), ["deno.json", "deno.jsonc"]), (("sbt",), ["build.sbt"]), (("ctest",), ["CMakeLists.txt"]),
+                     (("bazel",), ["BUILD", "BUILD.bazel", "MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]),
+                     (("bazelisk",), ["BUILD", "BUILD.bazel", "MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]),
+                     (("maestro",), ["*.yaml", "*.yml"]), (("phpunit",), ["composer.json"])]
+# python's own options before `-m` (`python3 -B -m unittest`): skipped when matching a standard runner
+PY_OPTS = re.compile(r"^-[BdEhiIOPqsSuvVx]+$")
+
+
+def standard_argv(argv):
+    """argv with a python interpreter's own options before `-m` dropped, so `python3 -B -m unittest` is the standard
+    `python3 -m unittest` (check_plan's CMD_DEFAULT allows those options too)."""
+    if argv and re.fullmatch(r"python[\d.]*", os.path.basename(argv[0])):
+        i = 1
+        while i < len(argv) and PY_OPTS.match(argv[i]):
+            i += 1
+        return [argv[0]] + argv[i:]
+    return argv
+
+
+def machine_source(path):
+    """C6 (r8): True for a machine-readable command source: package.json scripts, a Makefile, justfile or Taskfile
+    target, a gradle task, a CI workflow, pyproject, tox, noxfile, Cargo.toml, .autofactory/config.toml, or a
+    `gate_cmd:` line of .aas/config."""
+    path = os.path.normpath(path).replace(os.sep, "/")
+    name = os.path.basename(path).lower()
+    return name in MACHINE_NAMES or os.path.basename(path) in EXACT_NAMES or \
+        name.endswith((".mk", ".csproj", ".fsproj", ".sln")) or path in (".autofactory/config.toml", ".aas/config") or \
+        bool(re.fullmatch(r"(?:.*/)?\.github/workflows/[^/]+\.ya?ml|(?:.*/)?\.circleci/config\.ya?ml", path))
 
 
 def runner_prefix(argv):
@@ -662,6 +941,79 @@ def same_program(ran, named):
     def norm(tok):
         return re.sub(r"^(python|pip)[\d.]*$", r"\1", os.path.basename(tok))
     return norm(ran) == norm(named)
+
+
+CI_FILE = re.compile(r"(?:^|/)(?:\.github/workflows/[^/]+\.ya?ml|\.gitlab-ci\.yml|\.circleci/config\.ya?ml|"
+                     r"azure-pipelines\.yml|bitbucket-pipelines\.yml)$")
+CI_KEY = re.compile(r"^(\s*)(?:-\s+)?(run|script|before_script|after_script|command|commands|cmd)\s*:\s*(.*?)\s*$")
+JSON_SCRIPTS = {"package.json": "scripts", "composer.json": "scripts", "deno.json": "tasks", "deno.jsonc": "tasks"}
+
+
+def strip_comment(text, marks=("#",)):
+    """`text` without a trailing comment that starts outside quotes (a mark at the start or after a space)."""
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote and text[i - 1] != "\\":
+                quote = None
+        elif ch in "\"'`":
+            quote = ch
+        elif any(text.startswith(m, i) for m in marks) and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+    return text
+
+
+def definition_lines(path, lines):
+    """{line number: text} of the lines of a machine-readable source that define a command (r8 part d, C6): never a
+    comment; in package.json/composer.json only the `scripts` object (deno.json `tasks`), so a `description`
+    string backs nothing; in a CI file only `run:`/`script:`/`command:` values and the block or list under them;
+    elsewhere every line with its comment removed."""
+    name = os.path.basename(path).lower()
+    norm = os.path.normpath(path).replace(os.sep, "/")
+    out = {}
+    if name in JSON_SCRIPTS:
+        depth, inside = 0, None
+        for n, line in enumerate(lines, 1):
+            if inside is None and re.match(r'^\s*"' + JSON_SCRIPTS[name] + r'"\s*:\s*\{', line):
+                inside = depth + 1
+                if "}" in line.split("{", 1)[1]:
+                    out[n] = line.split("{", 1)[1]
+                    inside = None
+                depth += line.count("{") - line.count("}")
+                continue
+            if inside is not None and depth == inside and re.match(r'^\s*"', line):
+                out[n] = line
+            depth += line.count("{") - line.count("}")
+            if inside is not None and depth < inside:
+                inside = None
+        return out
+    if CI_FILE.search(norm):
+        block = None                    # indent of the key whose block (`|`, `>`, a list) we are in
+        for n, line in enumerate(lines, 1):
+            bare = strip_comment(line)
+            if not bare.strip():
+                continue
+            indent = len(line) - len(line.lstrip())
+            if block is not None and indent > block:
+                out[n] = re.sub(r"^\s*-\s+", "", bare)
+                continue
+            block = None
+            m = CI_KEY.match(bare)
+            if m:
+                if m.group(3) and m.group(3) not in ("|", ">", "|-", ">-", "|+", ">+"):
+                    out[n] = m.group(3)
+                else:
+                    block = len(m.group(1))
+        return out
+    marks = ("#", "//") if name.startswith("build.gradle") or name.startswith("settings.gradle") else \
+        ("//",) if name.endswith((".csproj", ".fsproj", ".sln", "pom.xml")) else ("#",)
+    for n, line in enumerate(lines, 1):
+        if re.match(r"^\s*(?:#|//|;|<!--|/\*|\*)", line):
+            continue
+        bare = strip_comment(line, marks)
+        if bare.strip():
+            out[n] = bare
+    return out
 
 
 def command_candidates(path, line):
@@ -873,6 +1225,50 @@ def adb_calls(text):
     return serials, problems
 
 
+# C8 (r8): `xcrun simctl` subcommands whose first argument is a device; it must be a UDID, never `booted`
+SIMCTL_DEVICE_SUBS = {"io", "ui", "spawn", "install", "uninstall", "launch", "terminate", "boot", "shutdown", "erase",
+                      "openurl", "addmedia", "privacy", "push", "status_bar", "keychain", "get_app_container", "getenv",
+                      "location", "pbcopy", "pbpaste", "pbsync", "delete", "rename", "clone", "upgrade", "appinfo",
+                      "listapps", "logverbose", "icloud_sync", "diagnose", "darwinup", "install_app_data", "monitor",
+                      "bootstatus", "addphoto", "addvideo"}
+# r8 part d: options of the device subcommands that take a value before the device (`launch --stdout <path> <UDID>`)
+SIMCTL_VALUE_OPTS = {"--stdout", "--stderr", "-a", "--arch", "--set", "-t", "--type", "--mask", "--codec",
+                     "--display", "--terminate-after", "-p"}
+INTERP_CODE = re.compile(r"(?:^|[\s/])(?:python[\d.]*|node|ruby|perl|osascript)\s+(?:-\S+\s+)*-[ce]\s+(.*)", re.S)
+UDID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+
+
+def simctl_calls(text):
+    """(udids, problems) of every `xcrun simctl <sub> <device>` call (and a bare `simctl`): the device must be a
+    simulator UDID; `booted`, a name or none at all is a problem."""
+    udids, problems = [], []
+    calls = [args[args.index("simctl") + 1:] for _, args in program_calls(text, {"xcrun"}) if "simctl" in args]
+    calls += [args for _, args in program_calls(text, {"simctl"})]
+    for m in INTERP_CODE.finditer(text):       # r8 part d: simctl inside `python3 -c '…'`, `node -e '…'`
+        tokens = re.findall(r"[A-Za-z0-9_.\-/]+", m.group(1))
+        calls += [tokens[i + 1:i + 8] for i, tok in enumerate(tokens) if tok == "simctl" or tok.endswith("/simctl")]
+    for args in calls:
+        rest, i = [], 0
+        while i < len(args):                    # options, and the value of one that takes a value, are skipped
+            a = args[i]
+            if a.startswith("-"):
+                i += 2 if a in SIMCTL_VALUE_OPTS else 1
+                continue
+            rest.append(a)
+            i += 1
+        sub = rest[0] if rest else None
+        if sub not in SIMCTL_DEVICE_SUBS:
+            continue
+        device = rest[1] if len(rest) > 1 else None
+        if device and UDID.fullmatch(device):
+            udids.append(device)
+        else:
+            problems.append(f"xcrun simctl {sub} {device or ''}".rstrip() + " does not name the simulator by its UDID "
+                            "(`booted` or a name can pick another simulator; `xcrun simctl list devices booted` "
+                            "gives the UDID)")
+    return udids, problems
+
+
 def tool_args(args, value_opts, flags):
     """(positionals, {option: [values]}) of a tool's arguments, or None when an option is not one of
     `value_opts`/`flags` exactly (no abbreviation) or a value is missing."""
@@ -968,6 +1364,15 @@ class Gate:
         if (cls, text, step) not in self.reasons:
             self.reasons.append((cls, text, step))
 
+    def wait(self, kind, name, text, step):
+        """M2 (r8 part d): a reason that waits for a human, and its source on the machine line `waiting: <kind>
+        <name> · …` of receipt.txt and receipt.json `waiting` (kind secrets|sast|ui|prod), which done_check.py
+        closes one by one from the human's closed needs_human lines."""
+        self.reason("WAIT_AREA", text, step)
+        self.__dict__.setdefault("waiting", [])
+        if f"{kind} {name}" not in self.waiting:
+            self.waiting.append(f"{kind} {name}")
+
     def source(self, path):
         if os.path.isfile(path):
             rel = os.path.relpath(path, self.ev)
@@ -1022,8 +1427,8 @@ class Gate:
                 self.amended[parts[0].strip()] = (parts[-1].strip() if len(parts) >= 3 else "", i < first_gate)
         self.red_seen, self.adopted, seen_at = {}, None, {}
         for i, (p, t) in enumerate(wave):
-            m = re.match(r"^(.+?)\s+([0-9a-fA-F]{7,40})\s+exit\s+(-?\d+)\s*$", t) if p == "red_seen" else None
-            adopted = re.match(r"^adopted\s+([0-9a-fA-F]{7,40})\s*$", t) if p == "red_seen" else None
+            m = re.match(r"^(.+?)\s+([0-9a-fA-F]{7,64})\s+exit\s+(-?\d+)\s*$", t) if p == "red_seen" else None
+            adopted = re.match(r"^adopted\s+([0-9a-fA-F]{7,64})\s*$", t) if p == "red_seen" else None
             if adopted:
                 self.adopted = adopted.group(1)
             elif m:
@@ -1034,7 +1439,7 @@ class Gate:
         for name, (sha, _) in self.red_seen.items():
             chain = [sha]
             for p, t in wave[seen_at[name] + 1:]:
-                m = re.match(r"^([0-9a-fA-F]{7,40})\s*(?:->|→)\s*([0-9a-fA-F]{7,40})\b", t) if p == "rebased" else None
+                m = re.match(r"^([0-9a-fA-F]{7,64})\s*(?:->|→)\s*([0-9a-fA-F]{7,64})\b", t) if p == "rebased" else None
                 if m and (m.group(1).startswith(chain[-1]) or chain[-1].startswith(m.group(1))):
                     chain.append(m.group(2))
             self.rebased[name] = chain
@@ -1181,7 +1586,7 @@ class Gate:
             self.reason("BLOCKED", f"hidden files: {len(hidden)} file(s) marked skip-worktree or assume-unchanged", 1)
         dirty = git("status", "--porcelain").splitlines()
         short = os.path.basename(self.g)
-        named = re.match(r"^gate-([0-9a-f]{4,40})$", short)
+        named = re.match(r"^gate-([0-9a-f]{4,64})$", short)
         moved = not named or not self.head.startswith(named.group(1))
         if dirty or moved:
             self.reason("UNVERIFIED", "tree changed during gate", 9)
@@ -1304,8 +1709,196 @@ class Gate:
                 if SERIAL_FIELD.search(text) or (SERIAL_FILE.search(old) and FIELD_LINE.search(text)):
                     found["API"] = f"{old}:{line} (removed field)"
                     self.content_match["API"] = text.strip()[:60]
+                    self.serial_removal = found["API"]
                     break
+        if "API" not in found:          # C4 (r8): a removed or renamed field of an exported type
+            removed = self.field_removals()
+            if removed:
+                where, name, owner = removed[0]
+                found["API"] = f"{where} (removed field {name} of exported {owner})"
+                self.content_match["API"] = name
+        self.unsure = {}
+        for area, strong, word, what in (("RELY", RELY_LITERAL, RELY_WORD, "retry, backoff, timeout, deadline or "
+                                          "circuit literal"),
+                                         ("OBS", OBS_METRIC, OBS_WORD, "metric-style increment")):
+            hit = None if area in found else self.hand_rolled(strong, word, area == "RELY")
+            if hit and hit[0] == "found":
+                found[area] = f"{hit[1]} (content: {what})"
+                self.content_match[area] = hit[2]
+            elif hit:
+                self.unsure[area] = f"{hit[1]} (`{hit[2]}`: {what}?)"
+        if "OBS" not in found:
+            for path, _, side, line, text, _ in self.diff_lines():
+                if side == "+" and path and is_production(path, self.production_paths) and not is_doc(path) and \
+                        os.path.splitext(path)[1].lower() in CODE_EXT and self.handler_file(path):
+                    code = self.code_of(path, text)
+                    if OBS_ERROR.search(code):
+                        found["OBS"] = f"{path}:{line} (content: new error branch in a request handler)"
+                        self.content_match["OBS"] = code.strip()[:40]
+                        self.unsure.pop("OBS", None)
+                        break
         return found
+
+    def code_of(self, path, text):
+        """`text` with its comments and strings blanked (static_check.code_only); `text` when that does not import."""
+        sc = static_check_module()
+        return sc.code_only(path, text) if sc else text
+
+    def hand_rolled(self, strong, word, removed_too):
+        """C5 (r8): ("found", where, match) for the first changed production code line (added; for RELY removed too)
+        that `strong` matches, else ("unsure", where, word) for the first that only `word` matches, else None."""
+        unsure = None
+        for path, old, side, line, text, _ in sorted(self.diff_lines(), key=lambda d: d[2] != "+"):
+            where = path if side == "+" else old
+            ext = os.path.splitext(where or "")[1].lower()
+            if (side == "-" and not removed_too) or not where or not is_production(where, self.production_paths) or \
+                    is_doc(where) or (ext not in CODE_EXT and not (removed_too and ext in CONFIG_EXT)):
+                continue
+            at = f"{where}:{line}" + ("" if side == "+" else " (removed)")
+            if ext in CONFIG_EXT:           # RELY only: a retry or timeout setting given a number in a config file
+                m = None if re.match(r"^\s*(?:#|//|;)", text) else RELY_CONFIG.search(text)
+                if m:
+                    return "found", at, m.group(0).strip()[:40]
+                continue
+            code = self.code_of(where, text)
+            m = strong.search(code)
+            if m:
+                return "found", at, m.group(0).strip()[:40]
+            m = next((w for w in word.finditer(code) if w.group(0).lower() not in WORD_IGNORE), None)
+            if m and not unsure:
+                unsure = ("unsure", at, m.group(0).strip()[:40])
+        return unsure
+
+    def handler_file(self, path):
+        """A request handler file: a HANDLER_WORDS word in its path, or a route declaration (AREA_CONTENT API) in it."""
+        if words(path) & HANDLER_WORDS:
+            return True
+        cache = self.__dict__.setdefault("_routes", {})
+        if path not in cache:
+            text = git("show", f"{self.head}:{path}", check=False)
+            cache[path] = any(p.search(l) for l in text.splitlines() for p in AREA_CONTENT["API"])
+        return cache[path]
+
+    def field_removals(self):
+        """C4 (r8): [('<old path>:<base line>', field, owner)] for each removed production line that declares a field
+        or property of an exported type (EXPORTED_TYPE, or a TS type exported by `export { X }`; Python: a
+        dataclass, TypedDict, pydantic or NamedTuple class, or a subclass of one in the same file, whose name has no
+        leading `_`) and that no added line declares again in the same exported type of the same file (M9, r8 part
+        d: the same name added to an object literal or to another type does not hide it). Also (r8 part d) a
+        parameter dropped from a one-line Kotlin primary constructor (`val`/`var`) or Java record header."""
+        if getattr(self, "_field_removals", None) is not None:
+            return self._field_removals
+        out, added = [], {}
+        for path, _, side, hline, text, _ in self.diff_lines():
+            lang = LANG_OF.get(os.path.splitext(path or "")[1].lower())
+            if side == "+" and lang:
+                found = self.field_of(lang, self.code_of(path, text), text)
+                if found:
+                    owner = self.exported_owner(path, hline, lang, protocol_only=found[1], rev=self.head)
+                    if owner:
+                        added.setdefault(path, set()).add((owner, found[0]))
+        for path, old, side, line, text, _ in self.diff_lines():
+            lang = LANG_OF.get(os.path.splitext(old or "")[1].lower())
+            if side != "-" or not lang or not is_production(old, self.production_paths) or lf_comment(text):
+                continue
+            code = self.code_of(old, text)
+            header = INLINE_PARAMS.get(lang) and INLINE_PARAMS[lang].search(code)
+            if header and EXPORTED_TYPE[lang].search(code) and not (lang == "kt" and FIELD_HIDDEN.search(
+                    code[:header.start(2)])):
+                kept = self.inline_params(path, lang, header.group(1))
+                for name in inline_names(lang, header.group(2)):
+                    if kept is not None and name not in kept:
+                        out.append((f"{old}:{line}", name, header.group(1)))
+                continue
+            found = self.field_of(lang, code, text)
+            if not found or FIELD_HIDDEN.search(code):
+                continue
+            owner = self.exported_owner(old, line, lang, protocol_only=found[1])
+            if owner and (owner, found[0]) not in added.get(path, set()):
+                out.append((f"{old}:{line}", found[0], owner))
+        self._field_removals = out
+        return out
+
+    @staticmethod
+    def field_of(lang, code, raw):
+        """(field name, is a Swift protocol requirement) when a line declares a field, else None. Python: also a
+        field whose annotation is a string (`parent: "User"`), which code_only blanks."""
+        m = FIELD_DECL[lang].match(code)
+        if m:
+            return next(g for g in m.groups() if g), False
+        if lang == "swift":
+            m = SWIFT_REQUIREMENT.match(code)
+            return (m.group(1), True) if m else None
+        if lang == "py" and len(code) == len(raw):
+            m = PY_STRING_FIELD.match(raw)
+            if m and not code[m.end(1):].strip(" :="):
+                return m.group(1), False
+        return None
+
+    def inline_params(self, path, lang, owner):
+        """The parameter names of type `owner`'s one-line header in `path` at the head, or None when the head has
+        no such header (the type moved or became multi-line: the line rules above decide then)."""
+        text = git("show", f"{self.head}:{path}", check=False)
+        for line in text.splitlines():
+            m = INLINE_PARAMS[lang].search(self.code_of(path, line))
+            if m and m.group(1) == owner:
+                return set(inline_names(lang, m.group(2)))
+        return None
+
+    def exported_owner(self, path, line, lang, protocol_only=False, rev=None):
+        """The name of the exported type that owns line `line` of `path` at `rev` (default the base; the nearest
+        unclosed `{` or `(` above it, read with its declaration up to 3 lines back; Python: the class one indent
+        up), or None."""
+        rev = rev or self.base
+        cache = self.__dict__.setdefault("_rev_files", {})
+        if (rev, path) not in cache:
+            cache[(rev, path)] = git("show", f"{rev}:{path}", check=False).splitlines()
+        lines = cache[(rev, path)]
+        if not 1 <= line <= len(lines):
+            return None
+        if lang == "py":
+            indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+            for k in range(line - 2, -1, -1):
+                text = lines[k]
+                if not text.strip() or text.lstrip().startswith("#") or len(text) - len(text.lstrip()) >= indent:
+                    continue
+                m = re.match(r"^class\s+([A-Za-z]\w*)\s*(?:\((.*)\))?\s*:", text)
+                if not m or m.group(1).startswith("_"):
+                    return None
+                decorated = any(PY_DATACLASS.match(lines[j]) for j in range(max(0, k - 4), k))
+                return m.group(1) if decorated or PY_MODEL.search(m.group(2) or "") or \
+                    (set(re.findall(r"\b([A-Za-z_]\w*)\b", m.group(2) or "")) & py_models(lines)) else None
+            return None
+        depth = 0
+        for k in range(line - 2, -1, -1):
+            for ch in reversed(self.code_of(path, lines[k])):
+                if ch in "})":
+                    depth += 1
+                elif ch in "{(" and depth:
+                    depth -= 1
+                elif ch in "{(":
+                    decl = lines[k]
+                    for j in range(k, max(-1, k - 4), -1):
+                        joined = " ".join(self.code_of(path, lines[i]).strip() for i in range(j, k + 1))
+                        if sum(joined.count(c) for c in "{(") - sum(joined.count(c) for c in "})") != 1:
+                            break               # another bracket opens between: not the owner's declaration
+                        if re.search(r"\b(?:class|interface|type|struct|union|object|record|protocol|actor|"
+                                     r"extension)\b", lines[j]):
+                            decl = joined
+                            break
+                    if lang == "swift" and protocol_only and not re.search(r"\b(?:public|open)\s+protocol\b", decl):
+                        return None
+                    if lang == "kt" and re.search(r"\b(?:private|internal|protected)\b", decl):
+                        return None
+                    m = EXPORTED_TYPE[lang].search(decl)
+                    if not m and lang == "ts":        # `interface User {…}` exported by `export { User }` (r8 part d)
+                        plain = re.search(r"\b(?:class|interface|type)\s+([A-Za-z_$][\w$]*)", decl)
+                        if plain and re.search(r"\bexport\s*(?:type\s*)?\{[^}]*\b" + re.escape(plain.group(1)) +
+                                               r"\b|\bexport\s+default\s+" + re.escape(plain.group(1)) + r"\b",
+                                               "\n".join(lines)):
+                            return plain.group(1)
+                    return m.group(1) if m else None
+        return None
 
     def either_areas(self):
         """{(area, area): ('<path>:<line>', what)}: C5 content triggers that either of two declared areas answers. A
@@ -1439,6 +2032,8 @@ class Gate:
         risk["DATA"] = ("found", data) if data else ("none", "")
         self._api_unsure = None
         api = self.api_break()
+        if not api:
+            api = self.field_risk()
         risk["API"] = ("found", api) if api else ("cannot tell", self._api_unsure) if self._api_unsure else ("none", "")
         # ROLLOUT
         if "ROLLOUT" not in self.active:
@@ -1447,13 +2042,62 @@ class Gate:
             flag = self.plan_flag()
             risk["ROLLOUT"] = ("cannot tell", "the plan's ROLLOUT entry names no flag") if not flag else \
                 self.rollout_default(flag)
+        # C5 (r8): a RELY or OBS word that no pattern settles is `cannot tell` while the plan does not declare the area
+        for area in ("RELY", "OBS"):
+            where = getattr(self, "unsure", {}).get(area)
+            risk[area] = ("cannot tell", where) if where and area not in self.active else ("none", "")
         risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in risk.items()}     # one line, `;` between areas
         self.risk = risk
         shown = []
-        for area in ("SEC", "DATA", "API", "ROLLOUT"):
+        for area in ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS"):
             result, evidence = risk[area]
-            shown.append(f"{area} {result}" + (f" {evidence}" if result == "found" else ""))
+            shown.append(f"{area} {result}" + (f" {evidence}" if result == "found" or area in ("RELY", "OBS") and
+                                               evidence else ""))
         self.risk_line = "merge risk: " + "; ".join(shown)
+
+    def field_risk(self):
+        """C4 (r8): merge risk API for a removed field of an exported type (field_removals) or of a response type or
+        serializer (content_areas): `found` when the plan's API entry says `published: yes` or a manifest says the
+        package is published (whatever the plan says); none when the plan's API entry says `published: no — <why>`
+        in its `published` key; else `cannot tell` (sets _api_unsure).
+        Returns the `found` evidence or None."""
+        removed = [(w, f"removed field {n} of exported {o}") for w, n, o in self.field_removals()]
+        serial = getattr(self, "serial_removal", None)
+        if serial:
+            removed.append((serial.split(" (")[0], "removed field of a response type or serializer"))
+        if not removed:
+            return None
+        published = self.plan_published()
+        where, what = removed[0]
+        if self.public_package(where.rsplit(":", 1)[0]):   # a manifest that publishes beats the plan's `no`
+            return f"{where} ({what}, published package)"
+        if published == "yes":
+            return f"{where} ({what}, published: yes in the plan)"
+        if published == "no":
+            return None
+        self._api_unsure = self._api_unsure or f"{where} {what}; the plan's API entry does not say `published: no — " \
+                                               "<why>`"
+        return None
+
+    def plan_published(self):
+        """C4 (r8): `yes` or `no` from the plan's API entry `"published": "yes|no — <why>"` (or `published: …` in its
+        text); `no` counts only with a reason after the dash. None when it says neither."""
+        raw = self.plan.get("risk_areas", [])
+        items = list(raw.items()) if isinstance(raw, dict) else \
+            [((i.get("area") or i.get("name") or i.get("id") or "") if isinstance(i, dict) else str(i).partition(":")[0],
+              i if isinstance(i, dict) else str(i).partition(":")[2]) for i in (raw if isinstance(raw, list) else [])]
+        for name, value in items:
+            if re.sub(r"[^A-Z]", "", str(name).strip().upper().split()[0] if str(name).strip() else "") != "API":
+                continue
+            if isinstance(value, dict):          # r8 part d: the `published` key only, never text in another key
+                text = str(value.get("published") or "")
+            else:
+                found = re.fullmatch(r"\s*published\s*[:=]\s*(.*?)\s*", str(value))
+                text = found.group(1) if found else ""
+            m = re.match(r"^\s*(yes|no)\b\s*(?:[—–-]+\s*(\S.*))?$", text, re.I)
+            if m and (m.group(1).lower() == "yes" or m.group(2)):
+                return m.group(1).lower()
+        return None
 
     def plan_flag(self):
         """The flag the plan's ROLLOUT entry names: `"flag": "<name>"` (or flag_name, feature_flag), or `flag=<name>`
@@ -1841,6 +2485,16 @@ class Gate:
                 idle = True
                 continue
             out = read(os.path.join(path, "out.log")) if os.path.isfile(os.path.join(path, "out.log")) else ""
+            if code == 124:                     # M10 (r8 part d): a kill at the wait cap is not a test failure
+                limit = self.total_limit()
+                total = self.run_file(path, "total")
+                total = int(total) if total and re.fullmatch(r"\d+", total) else None
+                if total is not None and total < limit * 60:
+                    continue                    # killed at its own shorter --total: the -r<k> rerun the receipt asks
+                self.reason("BLOCKED", f"{label}: {run} timed out at gate_total_minutes ({limit} min), then {name} "
+                                       "passed on retry — a kill at the cap is not a flaky test"
+                            + self.raise_cap(earlier, limit, self.run_facts(path)[1], out), 7)
+                return None
             failed = failed_tests(out) if role == "test" and code not in (124, 125) and code < 128 else []
             # a glob matches the full test id or its last component (`a.B.test_x`, `f.py::B::test_x`, `B#test_x`)
             bad = [t for t in failed if not any(fnmatch.fnmatchcase(t, g) or
@@ -1946,7 +2600,7 @@ class Gate:
             elif tool in configured and not installed and os.path.isfile(unavailable) and self.fresh(unavailable):
                 self.source(unavailable)
                 parts.append(f"{tool} unavailable here (awaiting a human)")
-                self.reason("WAIT_AREA", f"secret scan: {tool} unavailable here", 3)
+                self.wait("secrets", tool, f"secret scan: {tool} unavailable here", 3)
             elif tool in configured:
                 parts.append(f"{tool} configured, not run")
                 self.reason("BLOCKED", f"secret scan: {tool} configured but not run", 3)
@@ -2108,7 +2762,7 @@ class Gate:
             elif configured and not installed and os.path.isfile(unavailable) and self.fresh(unavailable):
                 self.source(unavailable)
                 parts.append(f"{tool} unavailable here (awaiting a human)")
-                self.reason("WAIT_AREA", f"sast: {tool} unavailable here", 3)
+                self.wait("sast", tool, f"sast: {tool} unavailable here", 3)
             elif configured:
                 parts.append(f"{tool} configured, not run")
                 self.reason("BLOCKED", f"sast: {tool} configured but not run", 3)
@@ -2407,13 +3061,33 @@ class Gate:
                                       "is gone: an earlier run is never deleted (gate.md step 7)", 7)
 
     def total_limit(self):
-        """gate_total_minutes of .aas/config (default 30): the longest a gate command may run."""
+        """gate_total_minutes of .aas/config (default GATE_MINUTES): the longest a gate command may run."""
         values = self.config_list("gate_total_minutes")
         if not values:
-            return 30
+            return GATE_MINUTES
         if len(values) != 1 or not re.fullmatch(r"[1-9]\d{0,3}", values[0]):
             raise BadInput(f".aas/config: gate_total_minutes must be a whole number of minutes, not {', '.join(values)}")
         return int(values[0])
+
+    def raise_cap(self, cmd, limit, elapsed, out):
+        """C1: the direct exit of a cmd-* run that needs more than gate_total_minutes, appended to its reason and kept
+        in receipt.json `needs_human`. The estimate comes from the runner's last progress percentage when it prints
+        one (pytest `[ 45%]`, Gradle `45% EXECUTING`); otherwise it is only "more than" the cap."""
+        minutes = (elapsed or limit * 60) / 60
+        pct = [int(a or b) for a, b in re.findall(r"\[\s*(\d{1,3})%\]|(?<!\S)(\d{1,3})% EXECUTING",
+                                                  ANSI.sub("", out or ""))]
+        need = round(minutes * 100 / pct[-1]) if pct and 0 < pct[-1] < 100 else None   # about: a second of clock drift is not a minute
+        if need is not None and need <= limit:
+            need = None
+        want = min(9999, max(limit + 10, int(math.ceil((need * 1.25 if need else limit * 2) / 10.0)) * 10))
+        shown = " ".join((cmd or "the command").split())
+        shown = shown if len(shown) <= 120 else shown[:117] + "…"
+        line = f"needs_human: set gate_total_minutes: {want} in .aas/config — {shown} needs " + \
+            (f"about {need} minutes" if need else f"more than {limit} minutes")
+        self.needs_human = getattr(self, "needs_human", [])
+        if line not in self.needs_human:
+            self.needs_human.append(line)
+        return f" — direct exit (unblock.md), not a ladder case: {line}"
 
     def commands(self):
         roles = {}
@@ -2490,23 +3164,45 @@ class Gate:
                     tests_ran.append((name, cmd))
                     self.green_logs.append(out)
             own = {recorded[name]: sources[recorded[name]]} if name in recorded else sources
-            if not cmd or not self.from_source(cmd, own, roles[name]):
+            key = self.matching_source(cmd, own, roles[name]) if cmd else None
+            shown_source = None
+            if not key:
                 self.reason("UNVERIFIED", f"{label}: not the command of a --source line read at the base "
-                                          f"({', '.join(own) or 'no --source given'})", 7)
+                                          f"({', '.join(own) or 'no --source given'}): give the line of the plan's "
+                                          "`cmd_source` that holds it as --source <file>:<line>, or --source standard "
+                                          "for a stack's own runner; a script of the repo counts only through a "
+                                          "machine-readable line that runs it or a `gate_cmd:` line of .aas/config "
+                                          "(gate.md step 7)", 7)
+            else:
+                shown_source, problem = self.source_problem(key, cmd, roles[name])
+                if problem:
+                    self.reason("UNVERIFIED", f"{label}: {problem}", 7)
             total = self.run_file(run, "total")
-            if total and re.fullmatch(r"\d+", total) and int(total) > limit * 60:
+            total = int(total) if total and re.fullmatch(r"\d+", total) else None
+            over = elapsed is not None and code not in (124, 125) and elapsed > limit * 60 + 60
+            if total is not None and total > limit * 60:
                 self.reason("UNVERIFIED", f"{label}: waited with --total {total}, more than gate_total_minutes "
-                                          f"({limit} min)", 7)
-            elif elapsed is not None and code not in (124, 125) and elapsed > limit * 60 + 60:
+                                          f"({limit} min)" + (self.raise_cap(cmd, limit, elapsed, out) if over else ""), 7)
+            elif over:
                 self.reason("UNVERIFIED", f"{label}: ran {elapsed // 60} min, longer than gate_total_minutes "
-                                          f"({limit} min) allows", 7)
-            self.outcome(label, code, 7, elapsed)
+                                          f"({limit} min) allows" + self.raise_cap(cmd, limit, elapsed, out), 7)
+            if code == 124 and total is not None and total < limit * 60:
+                self.reason("BLOCKED", f"{label} timed out at its --total {total}, under gate_total_minutes "
+                                       f"({limit} min): start it again (-r<k>) and wait with --total {limit * 60}", 7)
+            elif code == 124:
+                # C1: the cap is a kill; a command that needs longer is a direct exit, never a ladder case
+                minutes = max(1, round(elapsed / 60)) if elapsed is not None else limit
+                self.reason("BLOCKED", f"{label} timed out after {minutes} min" + self.raise_cap(cmd, limit, elapsed,
+                                                                                               out), 7)
+            else:
+                self.outcome(label, code, 7, elapsed)
             if cmd:
                 executables |= self.script_paths(cmd)
             text = cmd if cmd else "(command line not recorded)"
             shown = f"exit {code}" if code is not None else "no exit code"
             self.cmd_lines.append(f"  {roles[name]:<9} {os.path.basename(run)}: {text}   {shown}   "
-                                  f"{elapsed if elapsed is not None else '?'}s{extra}   {env}")
+                                  f"{elapsed if elapsed is not None else '?'}s{extra}   {env}"
+                                  + (f"   source {shown_source}" if shown_source else ""))
         gate_files = {os.path.normpath(g) for g in self.args.gate_file}
         for path in sorted(executables - gate_files):
             self.reason("UNVERIFIED", f"gate file not declared: {path} is run by a gate command but was not "
@@ -2790,8 +3486,25 @@ class Gate:
             out.append(path)
         return out
 
+    def aas_config_path(self):
+        common = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        return os.path.join(os.path.dirname(os.path.normpath(common)), ".aas", "config")
+
+    def gate_cmd_lines(self):
+        """{'.aas/config:<n>': [candidates]} of the `gate_cmd: <command>` lines of the main checkout's .aas/config."""
+        path = self.aas_config_path()
+        out = {}
+        if os.path.isfile(path):
+            for n, text in enumerate(read(path).splitlines(), 1):
+                m = re.match(r"^\s*gate_cmd\s*:\s*(\S.*?)\s*$", text)
+                if m:
+                    self.source(path)
+                    out[f".aas/config:{n}"] = command_candidates(".aas/config", "`" + m.group(1).replace("`", "") + "`")
+        return out
+
     def source_lines(self):
-        """{'<file>:<line>' | 'standard': [token lists a command may begin with]}, each line read at --base."""
+        """{'<file>:<line>' | 'standard': [token lists a command may begin with]}, each line read at --base; a
+        `.aas/config:<n>` source is a `gate_cmd:` line of the main checkout's .aas/config (C6, r8)."""
         out = {}
         for value in self.args.source:
             if value == "standard":
@@ -2801,29 +3514,86 @@ class Gate:
             if not m:
                 raise BadInput(f"--source {value}: give <file>:<line> (the line on the base that holds the command) "
                                "or standard")
+            if os.path.normpath(m.group(1)) == os.path.join(".aas", "config"):
+                cmds = self.gate_cmd_lines()
+                if value not in cmds:
+                    raise BadInput(f"--source {value}: line {m.group(2)} of .aas/config is not a `gate_cmd: <command>` "
+                                   "line")
+                out[value] = cmds[value]
+                continue
             proc = subprocess.run(["git", "show", f"{self.base}:{m.group(1)}"], capture_output=True)
             if proc.returncode:
                 raise BadInput(f"--source {value}: {m.group(1)} is not a file on the base")
             lines = proc.stdout.decode("utf-8", "replace").splitlines()
             if not 1 <= int(m.group(2)) <= len(lines):
                 raise BadInput(f"--source {value}: {m.group(1)} has {len(lines)} line(s) on the base")
-            out[value] = command_candidates(m.group(1), lines[int(m.group(2)) - 1])
+            if machine_source(m.group(1)):     # a comment or a non-command string gives no command (r8 part d)
+                text = definition_lines(m.group(1), lines).get(int(m.group(2)))
+                out[value] = command_candidates(m.group(1), text) if text else []
+            else:
+                out[value] = command_candidates(m.group(1), lines[int(m.group(2)) - 1])
         return out
 
     def from_source(self, cmd, sources, role):
         """The command is a --source line's command, or the standard invocation of the script or target that line
         defines; arguments may follow (a scoped test selection), and a runner's verbose flag may be added."""
-        argv = command_argv(cmd)
+        return self.matching_source(cmd, sources, role) is not None
+
+    def matching_source(self, cmd, sources, role):
+        """The key of the first source whose line gives `cmd` (from_source), or None."""
         for key, candidates in sources.items():
             if key == "standard" and role != "test":
                 continue
+            argv = standard_argv(command_argv(cmd)) if key == "standard" else command_argv(cmd)
             for cand in candidates:
                 cand = command_argv(shlex.join(cand))
                 if cand and len(argv) >= len(cand) and same_program(argv[0], cand[0]) and \
                         argv[1:len(cand)] == cand[1:] and \
                         len(script_ops(cmd)) <= len([w for w in cand if w in SHELL_OPS]):
-                    return True
-        return False
+                    return key
+        return None
+
+    def machine_lines(self):
+        """C6 (r8): {'<file>:<line>': [candidates]} of every line of the base's machine-readable command sources
+        (machine_source) and of the `gate_cmd:` lines of .aas/config: where a command named by prose must also be."""
+        if getattr(self, "_machine_lines", None) is None:
+            out = {}
+            for path in git("ls-tree", "-r", "--name-only", self.base).splitlines():
+                if not machine_source(path) or path.startswith(".aas/"):
+                    continue
+                text = git("show", f"{self.base}:{path}", check=False)
+                for n, line in sorted(definition_lines(path, text.splitlines()[:5000]).items()):
+                    cands = command_candidates(path, line)
+                    if cands:
+                        out[f"{path}:{n}"] = cands
+            out.update(self.gate_cmd_lines())
+            self._machine_lines = out
+        return self._machine_lines
+
+    def source_problem(self, key, cmd, role):
+        """C6 (r8): (shown source, problem or None) for the source `key` a command came from. A machine-readable
+        source counts as it is; `standard` needs its stack's manifest on the base; any other file (CLAUDE.md, a
+        README, a script) counts only when a machine-readable line of the base gives the same command."""
+        if key == "standard":
+            argv = standard_argv(command_argv(cmd))
+            words = [re.sub(r"^python[\d.]*$", "python", os.path.basename(a)) for a in argv[:3]]
+            if words[:3] == ["python", "-m", "unittest"]:
+                want = ["*.py"]               # the standard library's runner: the stack is Python itself
+            else:
+                want = next((globs for prog, globs in STANDARD_MANIFEST if words[:len(prog)] == list(prog)), None)
+            tree = [os.path.basename(p) for p in git("ls-tree", "-r", "--name-only", self.base).splitlines()]
+            if want and not any(fnmatch.fnmatch(t, g) for t in tree for g in want):
+                return key, f"--source standard, but the base has no {' or '.join(want)} for `{' '.join(argv[:2])}` " \
+                            "(a stack default needs its manifest)"
+            return key, None
+        if machine_source(key.rsplit(":", 1)[0]):
+            return key, None
+        backing = self.matching_source(cmd, self.machine_lines(), role)
+        if backing:
+            return f"{key} (also {backing})", None
+        return key, f"its source {key} is not machine-readable and no machine-readable line of the base gives the " \
+                    "command (package.json scripts, a Makefile, justfile or Taskfile target, a gradle task, a CI " \
+                    "workflow run:, pyproject, tox or noxfile, `gate_cmd:` of .aas/config; gate.md step 7)"
 
     def script_paths(self, cmd):
         """Repo files a command runs directly: the executable of each shell segment, and the Makefile of `make`."""
@@ -2927,6 +3697,19 @@ class Gate:
             return width, height, "blank: a single colour"
         return width, height, None
 
+    def simctl_problems(self, text):
+        """C8 (r8): the problems of the simctl calls in `text`: no UDID, or (with an .adb-allowlist on the base) a UDID
+        the allowlist does not name, or one the denylist names."""
+        udids, problems = simctl_calls(text)
+        allow = {d.lower() for d in device_list(git("show", f"{self.base}:.adb-allowlist", check=False))}
+        deny = {d.lower() for d in device_list(git("show", f"{self.base}:.adb-denylist", check=False))}
+        for udid in sorted(set(udids)):
+            if udid.lower() in deny:
+                problems.append(f"simulator {udid} is in .adb-denylist")
+            elif allow and udid.lower() not in allow:
+                problems.append(f"simulator {udid} is not in .adb-allowlist")
+        return problems
+
     def device_problems(self, ids):
         """Each device id against the base's .adb-allowlist and .adb-denylist (adb serial, emulator, simulator)."""
         allow = device_list(git("show", f"{self.base}:.adb-allowlist", check=False))
@@ -2973,7 +3756,7 @@ class Gate:
                 texts.append(("ORACLE.json", data["setup"]))
         for where, text in texts:
             serials, adb_problems = adb_calls(text)
-            for problem in adb_problems:
+            for problem in adb_problems + self.simctl_problems(text):
                 self.reason("BLOCKED", f"device: {problem} ({where})", 7)
             for problem in self.device_problems(sorted(set(serials + self.maestro_devices(text, where, 7)))):
                 self.reason("BLOCKED", f"device: {problem} ({where})", 7)
@@ -2996,7 +3779,7 @@ class Gate:
             self.source(proof_txt)
             text = read(proof_txt)
             serials, adb_problems = adb_calls(text)
-            for problem in adb_problems:
+            for problem in adb_problems + self.simctl_problems(text):
                 self.reason("BLOCKED", f"device: {problem} (proof.txt)", 6)
             devices = sorted(set(serials) | set(self.maestro_devices(text, "proof.txt", 6)))
             problems += self.device_problems(devices)
@@ -3033,6 +3816,7 @@ class Gate:
             self.reason("BLOCKED", "ui: no proof image is named ui-<screen>-<state>-<viewport>.png (ui.md §5), so the "
                                    "required states cannot be checked", 6)
             return
+        captured = {next((p for p in self.plan_screens() if p.lower() == s.lower()), s): v for s, v in captured.items()}
         required = {s: {"with-data"} for s in captured}
         for path, old, side, _, text, _ in self.diff_lines():
             if side != "+" or not path or not is_production(path, self.production_paths):
@@ -3041,15 +3825,14 @@ class Gate:
             for screen in captured:
                 if re.sub(r"[-_\s]", "", screen.lower()) in flat:
                     required[screen] |= {s for s, p in STATE_WORDS.items() if p.search(text)}
-        raw = self.plan.get("risk_areas", [])
-        entries = [v for k, v in raw.items() if str(k).strip().upper().startswith("UI")] if isinstance(raw, dict) else \
-            [i for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict) and
-             str(i.get("area") or i.get("name") or i.get("id") or "").strip().upper().startswith("UI")]
-        for entry in entries:
+        for entry in self.ui_entries():
             for item in (entry.get("states") if isinstance(entry, dict) and isinstance(entry.get("states"), list) else []):
                 screen, _, state = str(item).rpartition(":")
                 if screen and state in UI_STATES:
                     required.setdefault(screen.strip(), {"with-data"}).add(state)
+        for screen, states in self.plan_screens().items():        # C7 (r8): every screen the plan lists
+            key = next((s for s in required if s.lower() == screen.lower()), screen)
+            required.setdefault(key, {"with-data"}).update(states)
         asked = [t for t, _ in getattr(self, "asked", [])]
         missing = []
         for screen in sorted(required):
@@ -3062,15 +3845,63 @@ class Gate:
             self.reason("BLOCKED", f"ui: required state image missing: {name} (or `needs_human: capture <state> of "
                                    "<screen> — <why>`)", 6)
 
+    def ui_entries(self):
+        """The plan's UI entries of risk_areas (dicts)."""
+        raw = self.plan.get("risk_areas", [])
+        return [v for k, v in raw.items() if str(k).strip().upper().startswith("UI") and isinstance(v, dict)] \
+            if isinstance(raw, dict) else \
+            [i for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict) and
+             str(i.get("area") or i.get("name") or i.get("id") or "").strip().upper().startswith("UI")]
+
+    def plan_screens(self):
+        """C7 (r8): {screen: {states}} of the plan's UI entry `screens` (check_plan.py, D7): a list of `<screen>` or
+        `<screen>:<state>[,<state>…]` strings, of {"screen"|"name": …, "states": […]} objects, or an object
+        {screen: [states] | "<state>, …"}. Each screen needs its with-data image at least."""
+        out = {}
+        for entry in self.ui_entries():
+            raw = entry.get("screens")
+            items = list(raw.items()) if isinstance(raw, dict) else [(x, None) for x in raw] if isinstance(raw, list) \
+                else []
+            for item, states in items:
+                if isinstance(item, dict):
+                    item, states = item.get("screen") or item.get("name") or "", item.get("states")
+                item = str(item).strip()
+                if states is None and ":" in item:
+                    item, _, states = item.partition(":")
+                    item = item.strip()
+                if isinstance(states, str):
+                    states = re.split(r"[\s,;/|]+", states)
+                if not item:
+                    continue
+                key = re.sub(r"[^\w.]+", "-", item).strip("-") or item   # a file-name key: `Settings/Profile` ->
+                # `Settings-Profile`, `Sign in (modal)` -> `Sign-in-modal` (ui-<key>-<state>-…png, ui-measure-<item>-<key>.log)
+                out.setdefault(key, {"with-data"}).update(
+                    s for s in (states or []) if isinstance(s, str) and s.strip() in UI_STATES)
+        return out
+
     def ui_measures(self):
         """ui.md §3: one log per required measure, `$EV/ui-measure-<item>[-<screen>].log`, written like area evidence;
-        `$EV/ui-measure-unavailable.log` stands for every measure that cannot be taken here."""
+        `$EV/ui-measure-unavailable.log` stands for every measure that cannot be taken here, and
+        `$EV/ui-measure-<item>-unavailable.log` (r8) for that item alone. C7 (r8): when the plan lists `screens`, each
+        listed screen needs its own log of every item (`ui-measure-<item>-<screen>.log`; with one screen listed,
+        `ui-measure-<item>.log` serves it too)."""
         state = {}
         unavailable = os.path.join(self.ev, "ui-measure-unavailable.log")
+        screens = sorted(self.plan_screens())
         for item in UI_MEASURES:
             logs = [p for p in sorted(glob.glob(os.path.join(glob.escape(self.ev), f"ui-measure-{item}*.log")))
                     if re.fullmatch(re.escape(f"ui-measure-{item}") + r"(?:-[\w.\-]+)?\.log", os.path.basename(p))
                     and not p.endswith("-unavailable.log")]
+            mine = os.path.join(self.ev, f"ui-measure-{item}-unavailable.log")
+            gone = [u for u in (unavailable, mine) if os.path.isfile(u) and self.fresh(u)]
+            lacking = []
+            if logs and screens:     # M5 (r8 part d): computed with an unavailable log too; it never makes a screen ok
+                named = {os.path.basename(p)[len(f"ui-measure-{item}"):-4].lstrip("-").lower() for p in logs}
+                lacking = [sc for sc in screens if sc.lower() not in named and not (len(screens) == 1 and "" in named)]
+            if not gone:
+                for sc in lacking:
+                    self.reason("BLOCKED", f"ui: measure missing for {item} on {sc} (ui-measure-{item}-{sc}.log; the "
+                                           "plan's UI entry lists that screen)", 6)
             if logs:
                 problems = [f"{os.path.basename(p)} {why}" for p in logs for why in [self.log_problem(p, "ui")] if why]
                 for problem in problems:
@@ -3086,15 +3917,25 @@ class Gate:
                         self.reason("BLOCKED", f"ui: measure log {os.path.basename(p)} says ui-measure: fail"
                                                f"{said[-1][1].rstrip()}", 6)
                 state[item] = "fail" if failed else "unverified" if problems else "ok"
-            elif os.path.isfile(unavailable) and self.fresh(unavailable):
+                if state[item] == "ok" and lacking:     # a listed screen without its log is never ok
+                    state[item] = "unavailable" if gone else "missing"
+                    for u in gone:
+                        self.source(u)
+            elif gone:
                 state[item] = "unavailable"
+                for u in gone:
+                    self.source(u)
             else:
                 state[item] = "missing"
-                self.reason("BLOCKED", f"ui: measure missing for {item} (ui-measure-{item}.log)", 6)
+                self.reason("BLOCKED", f"ui: measure missing for {item} (ui-measure-{item}.log" +
+                            (f", one per screen: {', '.join(f'ui-measure-{item}-{sc}.log' for sc in screens)}"
+                             if len(screens) > 1 else "") +
+                            "; when it cannot be taken here, save the attempt as "
+                            f"$EV/ui-measure-{item}-unavailable.log and write `needs_human: measure {item} on <screen> "
+                            "— <reason>`)", 6)
         waiting = [i for i in UI_MEASURES if state[i] == "unavailable"]
-        if waiting:
-            self.source(unavailable)
-            self.reason("WAIT_AREA", f"ui: measures unavailable here ({', '.join(waiting)})", 6)
+        for item in waiting:
+            self.wait("ui", item, f"ui: measures unavailable here ({', '.join(waiting)})", 6)
         return "ui measures: " + " ".join(f"{i}={state[i]}" for i in UI_MEASURES)
 
     def log_problem(self, path, label):
@@ -3291,7 +4132,9 @@ class Gate:
             for name, what in unchanged.items():
                 words = {name, re.split(r"::|[.#/]", name)[-1]}
                 if not any(re.search(r"(?<![\w])" + re.escape(w) + r"(?![\w])", log) for w in words for log in logs):
-                    self.reason("UNVERIFIED", f"oracle: {what} test {name} is named in no green test log", 8)
+                    self.reason("UNVERIFIED", f"oracle: {what} test {name} is named in no green test log: run the "
+                                              "scoped tests with its test file in the selection and the runner's "
+                                              "verbose flag, so the log names each test (gate.md step 8)", 8)
         self.test_first()
         visual_txt = os.path.join(self.g, "visual.txt")
         if os.path.isfile(visual_txt):
@@ -3564,14 +4407,12 @@ class Gate:
         least one mechanical mutant of `oracle.py mutate --auto` (<G>/mutation-auto, $EV/mutation-auto.json), else
         the author's patch of that AC kills (`oracle.py mutate --ac AC-<n> --patch $EV/mutation-AC-<n>.diff` in
         <G>/mutation-AC-<n>). An AC with neither is UNVERIFIED; a surviving patch is BLOCKED."""
-        ac_tests = {}
-        for t in self.red_green_tests():
-            ac = re.fullmatch(r"\s*AC-(\d+)\s*", str(t.get("ac_ref", "")))
-            if ac:
-                ac_tests.setdefault(f"AC-{ac.group(1)}", []).append(t["name"])
+        ac_tests = self.ac_tests()
         needed = self.tier_value == "L" or self.priority == "P0" or (self.tier_value == "M" and self.kind == "behaviour")
         if not needed or not ac_tests:
-            self.mutation_line = "mutation: not required" + ("" if ac_tests else " (no AC has a red→green entry)")
+            self.mutation_line = "mutation: not required" + ("" if ac_tests else " (no AC has a red→green entry)") + \
+                (" per AC; tier XS, kind behaviour: a kill in every changed production file (mutation files)"
+                 if self.tier_value == "XS" and self.kind == "behaviour" else "")
             return
         if not self.proven:
             self.mutation_line = "mutation: not run — the oracle is not proven"
@@ -3582,47 +4423,163 @@ class Gate:
         auto, auto_part = self.auto_mutants(acs)
         patched, patch_parts = [], []
         for ac in acs:
-            run = self.newest_run(f"mutation-{ac}")
-            if not run:
+            if not self.newest_run(f"mutation-{ac}"):
                 if not auto.get(ac):
                     self.reason("UNVERIFIED", f"oracle: mutation check missing for {ac}: no auto mutant killed by it "
                                               f"and no $EV/mutation-{ac}.diff run", 8)
                 continue
-            code, elapsed, cmd = self.run_facts(run)
-            self.env_check(f"mutation run {os.path.basename(run)}", run)
-            self.wait_cap_check(f"oracle: {os.path.basename(run)}", run, code, elapsed)
-            for earlier in self.earlier_runs(f"mutation-{ac}", (1,)):
-                self.reason("BLOCKED", f"oracle: mutation survived in {earlier}; a rerun does not wipe it", 8)
-            patch = os.path.join(self.ev, f"mutation-{ac}.diff")
-            problem = self.oracle_call_problem(cmd, ac) or (None if os.path.isfile(patch) else f"no {patch}")
-            if problem:
-                self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --base <base> "
-                                          f"--spec $G/ORACLE.json --ac {ac} --patch $EV/mutation-{ac}.diff`: "
-                                          f"{problem}", 8)
-                patch_parts.append(f"{ac} not counted")
-                continue
-            self.source(patch)
-            out = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
-            by = re.findall(r"^mutation: " + re.escape(ac) + r" killed by (.+?)\s*$", out, re.M)
-            if code == 0 and by and by[-1] in ac_tests[ac]:
+            result = self.patch_result(ac, ac_tests[ac])
+            patch_parts.append(f"{ac} {result}")
+            if result == "killed":
                 patched.append(ac)
-                patch_parts.append(f"{ac} killed")
-            elif code == 124:
-                patch_parts.append(f"{ac} timeout")
-                self.reason("UNVERIFIED", f"oracle: mutation run for {ac} timeout — killed at its --total wait cap "
-                                          "(exit 124)", 8)
-            elif code == 1:
-                patch_parts.append(f"{ac} survived")
-                self.reason("BLOCKED", f"oracle: mutation survived — the test for {ac} still passes", 8)
-            else:
-                patch_parts.append(f"{ac} inconclusive")
-                self.reason("UNVERIFIED", f"oracle: mutation run for {ac} inconclusive (exit {code}"
-                                          f"{'' if code != 0 else ', no `killed by` line naming its test'})", 8)
         for ac in acs:
             if not auto.get(ac) and self.newest_run(f"mutation-{ac}") and ac not in patched:
                 self.reason("UNVERIFIED", f"oracle: {ac} kills no auto mutant and its own mutation patch did not "
                                           "kill", 8)
-        self.mutation_line = "mutation: " + auto_part + (f"; patch {', '.join(patch_parts)}" if patch_parts else "")
+        returns = self.return_check(patched)
+        self.mutation_line = "mutation: " + auto_part + (f"; patch {', '.join(patch_parts)}" if patch_parts else "") + \
+            (f"; returns: {returns}" if returns else "")
+
+    def ac_tests(self):
+        """{AC-<n>: [names of its red→green tests]} from the plan."""
+        out = {}
+        for t in self.red_green_tests():
+            ac = re.fullmatch(r"\s*AC-(\d+)\s*", str(t.get("ac_ref", "")))
+            if ac:
+                out.setdefault(f"AC-{ac.group(1)}", []).append(t["name"])
+        return out
+
+    def patch_result(self, ac, tests):
+        """The result of the newest <G>/mutation-<ac> run (`oracle.py mutate --ac <ac> --patch
+        $EV/mutation-<ac>.diff`): killed, survived, timeout, inconclusive or `not counted`, its reasons written."""
+        run = self.newest_run(f"mutation-{ac}")
+        code, elapsed, cmd = self.run_facts(run)
+        self.env_check(f"mutation run {os.path.basename(run)}", run)
+        self.wait_cap_check(f"oracle: {os.path.basename(run)}", run, code, elapsed)
+        for earlier in self.earlier_runs(f"mutation-{ac}", (1,)):
+            self.reason("BLOCKED", f"oracle: mutation survived in {earlier}; a rerun does not wipe it", 8)
+        patch = os.path.join(self.ev, f"mutation-{ac}.diff")
+        problem = self.oracle_call_problem(cmd, ac) or (None if os.path.isfile(patch) else f"no {patch}")
+        if problem:
+            self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --base <base> "
+                                      f"--spec $G/ORACLE.json --ac {ac} --patch $EV/mutation-{ac}.diff`: "
+                                      f"{problem}", 8)
+            return "not counted"
+        self.source(patch)
+        out = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
+        by = re.findall(r"^mutation: " + re.escape(ac) + r" killed by (.+?)\s*$", out, re.M)
+        if code == 0 and by and by[-1] in tests:
+            return "killed"
+        if code == 124:
+            self.reason("UNVERIFIED", f"oracle: mutation run for {ac} timeout — killed at its --total wait cap "
+                                      "(exit 124)", 8)
+            return "timeout"
+        if code == 1:
+            self.reason("BLOCKED", f"oracle: mutation survived — the test for {ac} still passes", 8)
+            return "survived"
+        self.reason("UNVERIFIED", f"oracle: mutation run for {ac} inconclusive (exit {code}"
+                                  f"{'' if code != 0 else ', no `killed by` line naming its test'})", 8)
+        return "inconclusive"
+
+    def return_files(self):
+        """C3 (r8): {path: [head line texts]} of the changed production files whose added lines return a value
+        (returns_value: `return <expr>` or a returned string literal, never a `return` in a comment or string) or, in Rust, end a block with a tail expression (an added
+        line with no `;` that the head file closes with `}` on its next line)."""
+        sc = static_check_module()
+        files = {}
+        for path, _, side, line, text, _ in self.diff_lines():
+            if side != "+" or not path or not is_production(path, self.production_paths) or is_doc(path) or \
+                    os.path.splitext(path)[1].lower() not in CODE_EXT:
+                continue
+            code = sc.code_only(path, text) if sc else text
+            if returns_value(code, text, path) or self.return_continuation(path, line, sc) or \
+                    (path.endswith(".rs") and self.rust_tail(path, line, code, text)) or \
+                    (path.endswith(".rb") and self.ruby_tail(path, line, code)):
+                files.setdefault(path, []).append(text.strip())
+        return files
+
+    def head_lines(self, path):
+        cache = self.__dict__.setdefault("_head_files", {})
+        if path not in cache:
+            cache[path] = git("show", f"{self.head}:{path}", check=False).splitlines()
+        return cache[path]
+
+    def return_continuation(self, path, line, sc):
+        """r8 part d: head line `line` continues a multi-line `return` (a `return (`, `return [`, `return {` … above
+        it whose bracket is still open), so changing it changes the returned value."""
+        lines = self.head_lines(path)
+        depth = 0
+        for k in range(line - 2, max(-1, line - 22), -1):
+            code = sc.code_only(path, lines[k]) if sc else lines[k]
+            depth += sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
+            if depth > 0 and RETURN_WORD.search(code):
+                return True
+            if code.rstrip().endswith((";", ":")) and depth <= 0 and k < line - 2:
+                return False
+        return False
+
+    def ruby_tail(self, path, line, code):
+        """r8 part d: an added Ruby line that is the last expression of a method (the head's next code line is
+        `end`): Ruby returns it."""
+        bare = code.strip()
+        if not bare or RUBY_NOT_TAIL.match(bare):
+            return False
+        after = [l.strip() for l in self.head_lines(path)[line:] if l.strip() and not l.strip().startswith("#")]
+        return bool(after) and re.match(r"^end\b", after[0]) is not None
+
+    def rust_tail(self, path, line, code, raw=""):
+        bare = code.strip() or ("\"\"" if STRING_START.match(raw.strip()) else "")   # a string literal tail
+        if not bare or bare.endswith((";", "{", "}", ",", "(", "[", "=>", "=", "&&", "||")) or \
+                RUST_NOT_TAIL.match(bare):
+            return False
+        after = [l.strip() for l in self.head_lines(path)[line:] if l.strip()]
+        return bool(after) and after[0].startswith("}")
+
+    def return_check(self, patched):
+        """C3 (r8): a changed production file that returns a value (return_files) needs a **killed** return mutant
+        (an op naming `return` or `tail`) in $EV/mutation-auto.json; with none (no auto run counted, M6; a return
+        mutant that survived or was inconclusive), the killing patch of one of its ACs (`patched`,
+        $EV/mutation-<AC>.diff) must change a return value in that file (patch_changes_return). Else UNVERIFIED `no
+        return mutant for <file>`. Returns the receipt text, or "" when no file returns a value."""
+        data = getattr(self, "_auto_data", None) or {}
+        files = self.return_files()
+        shown = []
+        for path in sorted(files):
+            if any(isinstance(m, dict) and str(m.get("file")) == path and m.get("result") == "killed" and
+                   re.search(r"(?i)return|tail", str(m.get("op"))) for m in data.get("mutants", []) or []):
+                shown.append(f"{path} mutant")
+                continue
+            by = next((ac for ac in sorted(patched, key=lambda a: int(a[3:]))
+                       if self.patch_changes_return(ac, path, files[path])), None)
+            if by:
+                shown.append(f"{path} patch {by}")
+                continue
+            shown.append(f"{path} missing")
+            self.reason("UNVERIFIED", f"oracle: no return mutant for {path}: $EV/mutation-auto.json lists no killed "
+                                      "one, so the killing patch of one of its ACs ($EV/mutation-AC-<n>.diff, "
+                                      "`oracle.py mutate --ac`) must change a return value in it: replace a line that "
+                                      "returns a value with a different one (gate.md step 8)", 8)
+        return " · ".join(shown)
+
+    def patch_changes_return(self, ac, path, tails):
+        """True when $EV/mutation-<ac>.diff changes a return value in `path` (M8, r8 part d): one of its hunks in that
+        file removes a line that returns a value (or is one of the Rust `tails`) and adds lines none of which is
+        that line again, compared without whitespace and comments (string literals kept). A re-added, re-spaced or
+        newly added return elsewhere is not a change of a return value."""
+        try:
+            text = read(os.path.join(self.ev, f"mutation-{ac}.diff"))
+        except OSError:
+            return False
+        sc = static_check_module()
+        code = (lambda s: sc.code_only(path, s)) if sc else (lambda s: s)
+        for removed, added in diff_hunks(text, path):
+            if not added:
+                continue
+            keys = {code_key(code(a), a) for a in added}
+            if any((returns_value(code(r), r, path) or r.strip() in tails) and code_key(code(r), r) not in keys
+                   for r in removed):
+                return True
+        return False
 
     def mutable_files(self):
         """{path} of the changed production files that have at least one mechanical mutant (oracle.py's own
@@ -3631,23 +4588,38 @@ class Gate:
             import oracle as orc
             root = git("rev-parse", "--show-toplevel").strip()
             found = orc.auto_candidates(root, self.base, self.head, set(self.production_paths))
-            return {path for path, mutants in found.items() if mutants}
+            # r8 part d: the old path of a rename is not asked for (its only mutant restores a file the task moved)
+            renamed = set()
+            status = git("diff", "--name-status", "-M", "-z", self.base, self.head, check=False).split("\0")
+            i = 0
+            while i < len(status) - 1:
+                if status[i][:1] in ("R", "C"):
+                    if status[i][:1] == "R":
+                        renamed.add(status[i + 1])
+                    i += 3
+                else:
+                    i += 2
+            return {path for path, mutants in found.items() if mutants and path not in renamed}
         except Exception:                 # noqa: BLE001 — unreadable: every changed production file is asked
             return None
 
     def file_kills(self):
-        """C3: kind refactor or config, and every adopted PR: each changed production file that has a mechanical
+        """C3: kind refactor or config, every adopted PR, and (C2, r8) tier XS of kind behaviour: each changed
+        production file that has a mechanical
         mutant needs at least one of them killed in <G>/mutation-auto (`oracle.py mutate --auto`; for refactor and
         config with `--tests <the plan's guard tests>`), read from its out.log line `mutation file: <path>
         killed=<k> survived=<s> inconclusive=<i>`, which must agree with its `mutant i/n` lines. Else UNVERIFIED."""
         self.file_kill_line = None
         why = f"kind {self.kind}" if self.kind in ("refactor", "config") else \
-            "an adopted PR" if self.adopted_pr() else None
+            "an adopted PR" if self.adopted_pr() else \
+            "tier XS, kind behaviour" if self.tier_value == "XS" and self.kind == "behaviour" else None
         if not why or self.fast_path:
             return
         need = self.mutable_files()
         if need is not None and not need:
             self.file_kill_line = "mutation files: none needed (no changed production line has a mutant)"
+            if self.proven or self.kind != "behaviour":
+                self.xs_returns()       # M7 (r8 part d): a file that returns a value still needs its return checked
             return
         if self.blocked_before(8):
             self.file_kill_line = "mutation files: not run — an earlier step blocked"
@@ -3701,6 +4673,20 @@ class Gate:
                                           f"{unclear} inconclusive): {why} needs its tests to kill one", 8)
             shown.append(f"{path} {killed}/{killed + survived + unclear} killed")
         self.file_kill_line = "mutation files: " + " · ".join(shown)
+        self.xs_returns()
+
+    def xs_returns(self):
+        """C3 (r8) below tier M (tiers M and L check it in mutation()), kind behaviour: a file that returns a value
+        needs a killed return mutant or a killing AC patch that changes a return value; appended to the
+        `mutation files:` line."""
+        if self.kind != "behaviour" or self.tier_value in ("M", "L") or self.priority == "P0":
+            return
+        acs = self.ac_tests()
+        patched = [ac for ac in sorted(acs) if self.newest_run(f"mutation-{ac}") and
+                   self.patch_result(ac, acs[ac]) == "killed"]
+        returns = self.return_check(patched)
+        if returns:
+            self.file_kill_line += f"; returns: {returns}"
 
     def auto_mutants(self, acs):
         """({AC: mutants it killed}, receipt text) from <G>/mutation-auto and $EV/mutation-auto.json (J2)."""
@@ -3768,13 +4754,17 @@ class Gate:
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not the file its run wrote (no `mutation: "
                                       "auto json sha256` line in its out.log, or another sha256)", 8)
             return None, "auto not counted", None
-        lines = re.findall(r"^mutant (\d+)/(\d+) (\S+):(\d+) .*?: (killed by (\S+)|survived|inconclusive)\s*$",
-                           log, re.M)
-        logged = [(m[2], int(m[3]), sorted(m[5].split(",")) if m[5] else [],
-                   "killed" if m[5] else m[4]) for m in lines]
+        # C10 (r8): a path may hold spaces; it ends at the last `:<line> ` before the operator token, which holds no
+        # `:<digits> ` (oracle.py's labels: `== -> !=`, `int +1`, `return -> None`, `reinsert` …)
+        lines = re.findall(r"^mutant (\d+)/(\d+) (.+):(\d+) (\S(?:(?!:\d+ ).)*?): (killed by (\S+)|survived|"
+                           r"inconclusive)\s*$", log, re.M)
+        logged = [(m[2], int(m[3]), sorted(m[6].split(",")) if m[6] else [],
+                   "killed" if m[6] else m[5]) for m in lines]
         stated = [(str(m.get("file")), m.get("line"), sorted(m.get("killed_by") or []), m.get("result"))
                   for m in mutants]
-        if logged != stated or any(int(m[0]) != i or int(m[1]) != len(lines) for i, m in enumerate(lines, 1)):
+        ops = [m[4] for m in lines] == [str(m.get("op")) for m in mutants]
+        if logged != stated or not ops or \
+                any(int(m[0]) != i or int(m[1]) != len(lines) for i, m in enumerate(lines, 1)):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json does not agree with the mutant lines of "
                                       f"{os.path.basename(run)}/out.log", 8)
             return None, "auto not counted", None
@@ -3784,6 +4774,7 @@ class Gate:
             self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)}/out.log does not name the guard tests of "
                                       "$G/guard-tests.json (`oracle: guard tests (--tests): …`)", 8)
             return None, "auto not counted", None
+        self._auto_data = data
         return logged, log, data
 
     # ---- step 10: area evidence -------------------------------------------------------------------
@@ -3827,7 +4818,7 @@ class Gate:
             elif os.path.isfile(unavailable) and self.fresh(unavailable):
                 self.source(unavailable)
                 parts.append(f"prod-{area}-unavailable.log sha256 {sha256_file(unavailable)} (awaiting a human)")
-                self.reason("WAIT_AREA", f"prod: evidence unavailable for {area}", 10)
+                self.wait("prod", area, f"prod: evidence unavailable for {area}", 10)
                 if area == "DEP":
                     dep = "unavailable (no audit tool) — awaiting a human"
             else:
@@ -3902,6 +4893,8 @@ class Gate:
                   f"evidence: {self.g}"]
         if only:
             lines.append(only)
+        if getattr(self, "waiting", None):
+            lines.append("waiting: " + " · ".join(self.waiting))
         if result != "CLEAR":
             lines.append("reasons (when not CLEAR):")
             for cls, text, _ in self.reasons:
@@ -4002,6 +4995,8 @@ def main(argv):
     with open(os.path.join(gate.g, "receipt.json"), "w", encoding="utf-8") as handle:
         json.dump({"receipt_sha256": sha256_file(path), "sources": dict(sorted(gate.sources.items())),
                    "declared": declared, "merge_risk": {k: {"result": r, "evidence": e} for k, (r, e) in gate.risk.items()},
+                   "needs_human": getattr(gate, "needs_human", []),
+                   "waiting": getattr(gate, "waiting", []),
                    "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                   handle, indent=1)
         handle.write("\n")

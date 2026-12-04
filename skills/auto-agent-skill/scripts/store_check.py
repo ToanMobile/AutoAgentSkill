@@ -30,7 +30,9 @@ that is empty or a placeholder (in an Info.plist, a .strings file, Expo's
 app.json or app.config.*, or an INFOPLIST_KEY_NS…UsageDescription build setting
 in a .pbxproj or .xcconfig);
 IOS-002 a required-reason API in iOS code with no tracked
-PrivacyInfo.xcprivacy. Warn: AND-101 cleartext traffic with no
+PrivacyInfo.xcprivacy: read in the code only (comments and string literals
+blanked by static_check.code_only, a /* … */ comment over several lines
+included), never in a test file (_paths.is_test). Warn: AND-101 cleartext traffic with no
 networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
 IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
 purpose string under 10 characters. Unresolved: a value behind a variable.
@@ -58,7 +60,8 @@ letters, or a `+++` line inside a hunk, is read right.
 --set-aside: an IOS-002 candidate that is not the API of the table (your own
 `creationDate` property), as a human confirmed it: N<k> is the k-th
 `needs_human:` line of --journal, `set aside IOS-002 at <path>:<line> — <why>`,
-closed by an `unblocked: N<k> — …` line. Printed as
+closed by an `unblocked: N<k> — …` line (written as an approval,
+`— approved by <human>`). Printed as
 `IOS-002 set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002
 candidates can be set aside.
 
@@ -74,7 +77,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import static_check  # noqa: E402  (its header-aware diff parser)
+import static_check  # noqa: E402  (its header-aware diff parser and code_only)
+from _paths import is_test  # noqa: E402  (one reading of what a test file is)
 
 DEFAULT_FLOOR = 36
 FLOOR_READ = "2026-12-03"
@@ -105,6 +109,26 @@ def git(repo, *args):
     if p.returncode != 0:
         raise Bad("git %s: %s" % (" ".join(args), p.stderr.decode("utf-8", "replace").strip()))
     return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def code_text(path, text):
+    """`text` with its comments and string literals blanked: static_check.code_only line by line, which also
+    tells whether a line leaves a /* … */ comment open (that comment then runs on). Lines and columns are kept."""
+    out, open_block = [], False
+    for line in text.split("\n"):
+        head = ""
+        if open_block:
+            end = line.find("*/")
+            if end < 0:
+                out.append(" " * len(line))
+                continue
+            head, line = " " * (end + 2), line[end + 2:]
+        # an unclosed /* blanks to the end and stops at an appended */, which X then survives; a // or an open
+        # string blanks X too, and plain code keeps the appended */ itself
+        probe = static_check.code_only(path, line + "*/X")
+        open_block = probe.endswith("X") and not probe[len(line):len(line) + 2].strip()
+        out.append(head + static_check.code_only(path, line))
+    return "\n".join(out)
 
 
 def tracked(repo):
@@ -352,9 +376,9 @@ def run(a):
         manifests = [p for p in files if base(p) == "PrivacyInfo.xcprivacy"]
         declared = "".join(read(p) for p in manifests)
         for p in files:
-            if not IOS_CODE.search("/" + p):
+            if not IOS_CODE.search("/" + p) or is_test(p):
                 continue
-            text = read(p)
+            text = code_text(p, read(p))
             for rx, cat in CATEGORIES:
                 for m in re.finditer(rx, text):
                     ln = line_of(text, m.start())
