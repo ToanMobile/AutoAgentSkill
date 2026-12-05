@@ -86,7 +86,8 @@ ENV, for `run` and `start`:
                      PYENV_ROOT, VIRTUAL_ENV, npm_config_cache, DEVELOPER_DIR,
                      SDKROOT, DOTNET_ROOT, FLUTTER_ROOT, PUB_CACHE, GEM_HOME,
                      GEM_PATH, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME)
-                     and MAESTRO_DRIVER_STARTUP_TIMEOUT. It always sets
+                     MAESTRO_DRIVER_STARTUP_TIMEOUT and PYTHONDONTWRITEBYTECODE
+                     (a Python run then writes no __pycache__). It always sets
                      MAESTRO_CLI_NO_ANALYTICS=1, whatever was set or passed.
   --pass-env NAME    also pass NAME (repeatable; only with --clean-env). A name
                      that looks like a credential or a shared target (it holds

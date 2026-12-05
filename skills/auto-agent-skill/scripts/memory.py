@@ -72,34 +72,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _secrets  # noqa: E402
 from _secrets import has_credential  # noqa: E402
 
-# SEC-002's unquoted form anywhere in a line (the gate reads it only at the start of a config-file line):
-# a secret-like name, `=` or `:`, then a value of 4 or more characters.
-BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + _secrets.SECRET_WORD + r"[\w.-]*)[\"']?[ \t]*(?:=>|[:=])"
-                         r"[ \t]*(?P<val>[^\s'\"`,;]{4,})")
+try:        # the one copy of the free-text SEC-002 rule (G2, _secrets.py): quoted and unquoted values anywhere
+    from _secrets import has_secret_value, secret_spans  # noqa: E402,F401  (retro.py imports them from here too)
+except ImportError:     # an older _secrets.py: the same rule, kept here only until it has them
+    BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + _secrets.SECRET_WORD + r"[\w.-]*)[\"']?[ \t]*"
+                             r"(?:=>|[:=])[ \t]*(?P<val>[^\s'\"`,;]{4,})")
 
+    def secret_spans(text):
+        """The (start, end) of every value a secret-like name is given in `text`: SEC-002's quoted form
+        (`_secrets.sec_002`) and its unquoted form anywhere. Placeholders (`${X}`, `<token>`) are not values."""
+        spans = []
+        for m in _secrets.SEC_002.finditer(text):
+            group = "dq" if m.group("dq") is not None else "sq"
+            if _secrets.secret_name(m.group("key")) and _secrets.sec_002("", m.group(0)):
+                spans.append(m.span(group))
+        for m in BARE_SECRET.finditer(text):
+            raw = m.group("val")
+            value = raw.rstrip(".)]}")
+            if any(v == "[REDACTED]" or v.lower() in _secrets.BARE_NOT_VALUE
+                   or _secrets.SEC_002_PLACEHOLDER.fullmatch(v) for v in (raw, value)):
+                continue
+            if _secrets.secret_name(m.group("key")) and len(value) >= 4:
+                spans.append((m.start("val"), m.start("val") + len(value)))
+        return sorted(set(spans))
 
-def secret_spans(text):
-    """The (start, end) of every value a secret-like name is given in `text`: SEC-002's quoted form
-    (`_secrets.sec_002`) and its unquoted form anywhere. Placeholders (`${X}`, `<token>`) are not values.
-    Used by `add`, `merge` and retro.py."""
-    spans = []
-    for m in _secrets.SEC_002.finditer(text):
-        group = "dq" if m.group("dq") is not None else "sq"
-        if _secrets.secret_name(m.group("key")) and _secrets.sec_002("", m.group(0)):
-            spans.append(m.span(group))
-    for m in BARE_SECRET.finditer(text):
-        raw = m.group("val")
-        value = raw.rstrip(".)]}")
-        if any(v == "[REDACTED]" or v.lower() in _secrets.BARE_NOT_VALUE or _secrets.SEC_002_PLACEHOLDER.fullmatch(v)
-               for v in (raw, value)):
-            continue
-        if _secrets.secret_name(m.group("key")) and len(value) >= 4:
-            spans.append((m.start("val"), m.start("val") + len(value)))
-    return sorted(set(spans))
-
-
-def has_secret_value(text):
-    return bool(secret_spans(text))
+    def has_secret_value(text):
+        return _secrets.sec_002("", text) or bool(secret_spans(text))
 
 LINE = re.compile(r"^- \[(?P<key>[^|\]]+?)\s*\|\s*scope=(?P<scope>[^|\]]+?)\s*\|\s*conf=(?P<conf>\d+)\s*\|\s*(?P<date>\d{4}-\d{2}-\d{2})\]\s*(?P<text>.*)$")
 

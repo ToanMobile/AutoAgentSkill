@@ -116,6 +116,8 @@ except ImportError:                       # an older _secrets.py: no value count
         return False
 
 SKIP_DIRS = {"target", "build", "node_modules", "dist", ".gradle", "Pods"}
+# The lockfiles whose added lines get SEC-001 only (every other rule skips them). Deliberately not the wider list of
+# locked_files.LOCKFILES (the lock and DEP list): a name added here would turn rules off, so it only ever shrinks.
 LOCKFILES = {
     "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Package.resolved",
     "Cargo.lock", "Gemfile.lock", "poetry.lock", "composer.lock", "Podfile.lock",
@@ -300,11 +302,25 @@ def is_comment(text):
     return not rest or bool(COMMENT.match(rest))
 
 
-def code_only(path, text):
-    """`text` with string literals and comments blanked out (same length): what is left is code.
-    Shared with oracle.py, whose mechanical mutants never touch a string or a comment."""
+# Cross pass (round 9): the languages whose `"""` (Python also `'''`) opens a string that may run over several lines
+# (Swift, also as the raw `#"""` … `"""#`; Kotlin; Java text blocks; Scala; Groovy; Dart; Python).
+TRIPLE_QUOTE = (".swift", ".kt", ".kts", ".java", ".scala", ".groovy", ".dart", ".py", ".pyi")
+TRIPLE_SINGLE = (".py", ".pyi", ".dart")
+RAW_TRIPLE = (".kt", ".kts", ".scala")          # their `"""` string has no escapes: a backslash is a plain character
+
+
+def _escapes(path, close):
+    """True when a backslash escapes the next character inside the triple-quoted string that `close` ends."""
+    return close in ('"""', "'''") and not path.endswith(RAW_TRIPLE)
+
+
+def _scan(path, text):
+    """(code, open): `text` with string literals and comments blanked (same length), and what is still open at its
+    end: `*/` for an unclosed block comment, the closing delimiter of an unclosed triple-quoted string (three double
+    quotes, a Swift raw string's `#` after them; three single quotes), else None."""
     out, i, n = list(text), 0, len(text)
     single, hash_line = path.endswith(SINGLE_QUOTE_STRING), path.endswith(HASH_LINE)
+    triple = path.endswith(TRIPLE_QUOTE)
     while i < n:
         c = text[i]
         if (text.startswith("//", i) and not hash_line) or (c == "#" and hash_line):
@@ -312,10 +328,28 @@ def code_only(path, text):
             break
         if text.startswith("/*", i) and not hash_line:
             j = text.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            out[i:j] = " " * (j - i)
-            i = j
+            if j < 0:
+                out[i:] = " " * (n - i)
+                return "".join(out), "*/"
+            out[i:j + 2] = " " * (j + 2 - i)
+            i = j + 2
             continue
+        if triple:
+            found = re.match(r"(#*)(\"\"\"|''')", text[i:i + 24])
+            if found and (found.group(2) == '"""' or path.endswith(TRIPLE_SINGLE)) and \
+                    (found.group(1) == "" or path.endswith(".swift")):
+                close = found.group(2) + found.group(1)
+                j = i + len(found.group(0))
+                esc = _escapes(path, close)
+                while j < n and not text.startswith(close, j):
+                    j += 2 if (esc and text[j] == "\\") else 1
+                if j >= n:
+                    out[i:] = " " * (n - i)
+                    return "".join(out), close
+                j += len(close)
+                out[i:j] = " " * (j - i)
+                i = j
+                continue
         if c == '"' or c == "`" or (c == "'" and single):
             j = i + 1
             while j < n and text[j] != c:
@@ -331,7 +365,37 @@ def code_only(path, text):
                 i += len(literal.group(0))
                 continue
         i += 1
-    return "".join(out)
+    return "".join(out), None
+
+
+def code_only(path, text):
+    """`text` (one line) with string literals and comments blanked out (same length): what is left is code.
+    Shared with oracle.py, whose mechanical mutants never touch a string or a comment. A triple-quoted string
+    (Swift's raw form with `#` too) is blanked whole, or to the end of the line when it does not close on it."""
+    return _scan(path, text)[0]
+
+
+def code_lines(path, text):
+    """A whole file's `text` with comments and strings blanked, lines and columns kept: code_only line by line, with
+    a block comment or a triple-quoted string left open at the end of a line carried on to the lines after it (a
+    Swift triple-quoted string's lines are string, never code)."""
+    out, state = [], None
+    for line in text.split("\n"):
+        head = ""
+        if state:
+            k, j = 0, -1
+            while k < len(line):
+                if line.startswith(state, k):
+                    j = k
+                    break
+                k += 2 if (state != "*/" and _escapes(path, state) and line[k] == "\\") else 1
+            if j < 0:
+                out.append(" " * len(line))
+                continue
+            head, line, state = " " * (j + len(state)), line[j + len(state):], None
+        code, state = _scan(path, line)
+        out.append(head + code)
+    return "\n".join(out)
 
 
 def rust_test_lines(head, path, cache):

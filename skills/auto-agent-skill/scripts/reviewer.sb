@@ -2,9 +2,8 @@
 ; Confines one read-only reviewer CLI call (see references/reviewers.md): what it may read, run, reach and write.
 ; Parameters: AGENT (claude | grok | antigravity | none), AGENT_DIR (real path holding the call's checkouts
 ; and its tmp/), HOME, CLI_PREFIX (the install directory of the CLI's real binary, preflight.py cli_prefix()),
-; CLAUDE_DIR (Claude's config directory), CLAUDE_JSON (~/.claude.json when the account has no CLAUDE_CONFIG_DIR,
-; else /nonexistent), KEYCHAIN (yes: Claude or agy reads its login from the keychain; no: refused, as for every
-; other agent), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login file), SSH_AUTH_SOCK (the real
+; CLAUDE_DIR (Claude's config directory), KEYCHAIN (yes: Claude or agy reads its login from the keychain; no:
+; refused, as for every other agent), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login file), SSH_AUTH_SOCK (the real
 ; path of the caller's SSH agent socket, else /nonexistent); an unused one gets any value.
 (allow default)
 (define (home p) (string-append (param "HOME") p))
@@ -39,11 +38,19 @@
       (literal (home "/.gemini/antigravity-cli/conversation_summaries.db")))))
 (if (equal? (param "AGENT") "claude")
   (begin
-    (allow file-read-data (subpath (param "CLAUDE_DIR")) (literal (param "CLAUDE_JSON"))
-      (subpath (home "/.local/share/claude")))
-    ; never the MCP server file of the config directory (its servers' tokens); measured 2026-12-04: not needed
-    (deny file-read-data (literal (string-append (param "CLAUDE_DIR") "/.mcp.json"))
-      (literal (string-append (param "CLAUDE_DIR") "/.mcp.json.backup")))
+    (allow file-read-data (subpath (param "CLAUDE_DIR")) (subpath (home "/.local/share/claude")))
+    ; never Claude's config file (it can hold MCP servers with their tokens, the account, the projects' history):
+    ; ~/.claude.json and the config directory's own .claude.json, with every backup and temporary copy beside them
+    ; (.claude.json.backup, .claude.json.tmp.<pid>.<hex>), whichever directory is the account's; nor the config
+    ; directory's MCP server file. Measured 2026-12-05 (references/reviewers.md): a call answers without them.
+    ; Nor its plugins directory (every plugin's .mcp.json, which can carry tokens, and the plugins' own data; the
+    ; call runs with --safe-mode and --strict-mcp-config, so none is loaded), nor its settings.local.json (with
+    ; backups). Its settings.json stays readable: a stated limit (references/reviewers.md).
+    (deny file-read-data (prefix (home "/.claude.json"))
+      (prefix (string-append (param "CLAUDE_DIR") "/.claude.json"))
+      (prefix (string-append (param "CLAUDE_DIR") "/.mcp.json"))
+      (prefix (string-append (param "CLAUDE_DIR") "/settings.local.json"))
+      (subpath (string-append (param "CLAUDE_DIR") "/plugins")))
     (deny file-read-data
       (subpath (string-append (param "CLAUDE_DIR") "/projects")) (subpath (string-append (param "CLAUDE_DIR") "/todos"))
       (subpath (string-append (param "CLAUDE_DIR") "/shell-snapshots"))

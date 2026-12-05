@@ -77,7 +77,14 @@
       (`set` when the key is already there: a key is written once), or
           independence: no .aas/config line raises it (<agent>: <reason>)
       Only the user writes .aas/config.
-      --reuse: copy the probe results of an older preflight.json made on this
+      It also records `root` (the real path of <repo>) and `config_sha256`
+      (the sha256 of <repo>/.aas/config as read now, null without one), which
+      done_check.py compares before it honours `continuous_deploy: no`.
+      --reuse: copy the probe results of an older preflight.json of this
+      repo (its `root` equals <repo>'s real path; another repo's file, or one
+      with no `root`, is refused: a stderr line `preflight: --reuse refused,
+      every agent is probed — <why>`, `reuse_refused` in <file>, and nothing
+      of it is reused) made on this
       host less than 24 hours ago with the same sandbox policy (policy_sha256:
       reviewer.sb and this script), and per agent the same CLI path, version
       (a known one: `unknown` is never reused), flags, keychain and account;
@@ -97,12 +104,14 @@
       runtimes (/opt/homebrew, ~/.nvm, ~/.volta, ~/.bun, ~/.local/bin and lib),
       the CLI's install directory (cli_prefix(): never one holding <dir> or the
       home directory; a CLI inside <dir> is refused) and its own login and
-      config files (claude: its config directory, ~/.claude.json only when that
-      directory is the default ~/.claude, ~/.local/share/claude and, with
-      keychain=yes, the login keychain; grok: ~/.grok/downloads and its login
-      file; antigravity: ~/.gemini and the login keychain), never
+      config files (claude: its config directory, ~/.local/share/claude and,
+      with keychain=yes, the login keychain; grok: ~/.grok/downloads and its
+      login file; antigravity: ~/.gemini and the login keychain), never
       their conversations, transcripts or history (CLAUDE_PRIVATE,
-      GEMINI_PRIVATE) nor Claude's <config>/.mcp.json; run programs only from
+      GEMINI_PRIVATE), never Claude's config file (~/.claude.json and the
+      config directory's .claude.json, their backups and temporary copies:
+      CLAUDE_CONFIG_FILES) nor its <config>/.mcp.json, <config>/settings.local.json
+      or <config>/plugins/ (its settings.json stays readable); run programs only from
       system paths, the runtimes and the install directory, never a network
       client or git; connect out only to tcp 443 and port 53, never to a
       loopback address (443 and 53 included), and of the local Unix sockets
@@ -192,6 +201,13 @@ GROK_SET = {"GROK_CLAUDE_MCPS_ENABLED": "false", "GROK_CURSOR_MCPS_ENABLED": "fa
 KEYCHAIN_AGENTS = ("claude", "antigravity")
 ENV_LOGIN = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")}
 # Conversations, transcripts and history of other sessions: never readable in a call (reviewer.sb denies the same).
+# Claude's config file and MCP server file, whichever directory holds them, with their backups and temporary copies
+# (every name starting so): never readable in a call, the account's .claude.json included (it can hold MCP servers
+# and their tokens). reviewer.sb denies them by prefix; measured 2026-12-05: a call answers without them. Also the
+# config directory's settings.local.json and its whole plugins/ directory (every plugin's .mcp.json; the call runs
+# with --safe-mode and --strict-mcp-config): measured 2026-12-05 (R12), a "say ok" call answered with both refused.
+# settings.json stays readable (a stated limit, references/reviewers.md).
+CLAUDE_CONFIG_FILES = (".claude.json", ".mcp.json", "settings.local.json", "plugins")
 CLAUDE_PRIVATE = ("projects", "todos", "shell-snapshots", "history.jsonl", "sessions", "session-env", "file-history",
                   "paste-cache", "plans", "tasks", "jobs", "debug", "backups", "agent-memory")
 GEMINI_PRIVATE = ("tmp", "history", "antigravity", "antigravity-ide", "antigravity-cli/conversations",
@@ -450,15 +466,6 @@ def policy_sha(sandbox):
     return h.hexdigest()
 
 
-def claude_json(entry):
-    """~/.claude.json when it is Claude's own config file: the account has no CLAUDE_CONFIG_DIR (Claude then
-    reads <config dir>/.claude.json instead; measured 2026-12-04, references/reviewers.md); else "" (unreadable)."""
-    home = real_home()
-    if entry.get("account", {}).get("env", {}).get("CLAUDE_CONFIG_DIR"):
-        return ""
-    return os.path.join(home, ".claude.json")
-
-
 def keychain_of(agent):
     """`yes` when this agent's call may run /usr/bin/security and read ~/Library/Keychains: an agent of
     KEYCHAIN_AGENTS whose login does not come from the environment (ENV_LOGIN); else `no`."""
@@ -472,8 +479,7 @@ def own_reads(agent, entry):
     home = real_home()
     if agent == "claude":
         cdir = entry.get("account", {}).get("config_dir") or os.path.join(home, ".claude")
-        return [os.path.realpath(cdir)] + [p for p in (claude_json(entry),) if p] + \
-            [os.path.join(home, ".local/share/claude")]
+        return [os.path.realpath(cdir), os.path.join(home, ".local/share/claude")]
     if agent == "grok":
         gdir, auth = grok_paths()
         return [os.path.join(gdir, "downloads"), auth]
@@ -509,9 +515,12 @@ def cli_prefix(exe, agent_dir):
 
 
 def private_paths(agent, entry):
-    """The CLI's own conversations, transcripts and history inside what own_reads() allows: never readable."""
+    """The CLI's own conversations, transcripts and history inside what own_reads() allows, and Claude's config
+    files (CLAUDE_CONFIG_FILES, in the config directory and the home directory): never readable."""
     if agent == "claude":
-        return [os.path.join(own_reads(agent, entry)[0], p) for p in CLAUDE_PRIVATE]
+        cdir = own_reads(agent, entry)[0]
+        return [os.path.join(cdir, p) for p in CLAUDE_PRIVATE + CLAUDE_CONFIG_FILES] + \
+            [os.path.join(real_home(), ".claude.json")]
     if agent == "antigravity":
         return [os.path.join(real_home(), ".gemini", p) for p in GEMINI_PRIVATE]
     return []
@@ -526,14 +535,13 @@ def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
         raise NoSandbox("no sandbox")
     prefix = cli_prefix(argv[0], agent_dir)
     cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
-    cjson = (claude_json(entry) if agent == "claude" else "") or "/nonexistent"
     gdir, auth = grok_paths()
     ssh = os.environ.get("SSH_AUTH_SOCK", "")
     ssh = os.path.realpath(ssh) if ssh.startswith("/") else "/nonexistent"
     kc = "yes" if entry.get("keychain") == "yes" and agent in KEYCHAIN_AGENTS else "no"
     return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
             "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
-            "-D", "CLAUDE_JSON=" + cjson, "-D", "KEYCHAIN=" + kc,
+            "-D", "KEYCHAIN=" + kc,
             "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh] + argv
 
 
@@ -861,6 +869,24 @@ def independence(author, entries, excluded, root):
     return level, "; ".join(why), lines
 
 
+def config_sha256(root):
+    """R11: the sha256 of the bytes of <root>/.aas/config as preflight read it (None when there is no such file).
+    done_check honours the trust key `continuous_deploy: no` only while the config still has this sha."""
+    path = os.path.join(root, ".aas", "config")
+    return sha256(path) if os.path.isfile(path) else None
+
+
+def reuse_refusal(old, root):
+    """Why an older preflight.json may not be reused for the repo at <root> ("" when it may): it must record
+    this repo's top (its `root`, a real path) — a file of another repo, or one with no `root`, is refused."""
+    recorded = old.get("root") if isinstance(old, dict) else None
+    if not isinstance(recorded, str) or not recorded:
+        return "the file records no repo root (made before roots were recorded)"
+    if os.path.realpath(recorded) != root:
+        return "the file was made for another repo (%s), not %s" % (recorded, root)
+    return ""
+
+
 def reusable(old, entry, agent, policy):
     try:
         o = old["providers"][agent]
@@ -886,14 +912,19 @@ def cmd_check(a):
         raise Bad("--author must be one of " + ", ".join(AGENTS))
     if not os.path.isdir(os.path.join(root, ".git")) and not os.path.isfile(os.path.join(root, ".git")):
         raise Bad("--root is not the top of a git checkout: " + root)
+    config_sha = config_sha256(root)
     providers, excluded = providers_of(root)
-    old = None
+    old, reuse_refused = None, ""
     if a.reuse:
         try:
             with open(a.reuse, encoding="utf-8") as f:
                 old = json.load(f)
         except (OSError, ValueError) as e:
             raise Bad("--reuse: " + str(e))
+        reuse_refused = reuse_refusal(old, root)
+        if reuse_refused:           # another repo's file (or one that does not say): nothing of it is reused
+            print("preflight: --reuse refused, every agent is probed — %s" % reuse_refused, file=sys.stderr)
+            old = None
     tmp_base = os.environ.get("TMPDIR") or "/tmp"
     home = os.path.realpath(os.path.expanduser("~"))
     if os.path.realpath(tmp_base).startswith((home + os.sep, root + os.sep)):
@@ -965,11 +996,14 @@ def cmd_check(a):
                 agent, e["confined"], e["images"], e["flags"] or "missing (not checked: %s)" % e["reason"]))
         report = {"created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                   "host": socket.gethostname(), "platform": platform.system().lower(), "author": a.author,
+                  "root": root, "config_sha256": config_sha,
                   "sandbox": sandbox, "profile": PROFILE, "policy_sha256": policy, "env": "clean",
                   "selftest": {"sandbox": sandbox, "passed": True, "checks": SELFTEST},
                   "providers": {k: v for k, v in entries.items() if v["in_providers"]},
                   "excluded": excluded, "seats": result, "independence": level, "independence_why": level_why,
                   "independence_raise": level_raise, "journal": journal}
+        if reuse_refused:
+            report["reuse_refused"] = reuse_refused
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)

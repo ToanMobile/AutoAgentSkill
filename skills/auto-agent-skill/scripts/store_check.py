@@ -29,13 +29,36 @@ app.json or app.config.{js,ts,mjs,cjs,json}); IOS-001 a usage-description string
 that is empty or a placeholder (in an Info.plist, a .strings file, Expo's
 app.json or app.config.*, or an INFOPLIST_KEY_NS…UsageDescription build setting
 in a .pbxproj or .xcconfig);
-IOS-002 a required-reason API in iOS code with no tracked
-PrivacyInfo.xcprivacy: read in the code only (comments and string literals
-blanked by static_check.code_only, a /* … */ comment over several lines
-included), never in a test file (_paths.is_test). Warn: AND-101 cleartext traffic with no
+IOS-002 a required-reason API in iOS code with no PrivacyInfo.xcprivacy of
+the app target: read in the code only (comments and string literals blanked
+by static_check.code_only, a /* … */ comment over several lines included),
+never in a test file (_paths.is_test). Warn: AND-101 cleartext traffic with no
 networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
 IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
-purpose string under 10 characters. Unresolved: a value behind a variable.
+purpose string under 10 characters. Unresolved: a value behind a variable;
+IOS-002 a string literal of iOS code that is exactly the name of an API of the
+table (a key, a selector, a class or symbol looked up at run time), when no
+manifest of the app target declares its category (the STORE-IOS-002 review
+item judges it); AND-000 / IOS-000 a manifest or Info.plist that is not
+well-formed, then read by pattern with its comments left out.
+
+Manifests and plists are parsed, never pattern-matched while they parse:
+AndroidManifest.xml with the XML parser (pyexpat: XML comments are ignored,
+any prefix an xmlns declaration binds to the Android namespace counts, else
+`android:`; a DTD entity declaration is refused), Info.plist and PrivacyInfo.xcprivacy with
+plistlib (XML or binary). A privacy manifest counts only when it is the app
+target's: in the directory of an application's Info.plist (CFBundlePackageType
+APPL, or no literal package type and no NSExtension / EXAppExtensionAttributes:
+a widget's, an extension's or a framework's Info.plist is not one; one that does
+not parse is not one), of a tracked INFOPLIST_FILE of a project.pbxproj that is
+one, or the folder named after the .xcodeproj, or below it; never in a vendored,
+built or test directory (Pods/, Carthage/, SourcePackages/, vendor/,
+node_modules/, build/, a .framework, .xcframework, .bundle or .appex, a *Tests/
+folder). For code inside an app directory only the manifests of that same
+directory (the innermost app directory holding each) count; code outside every
+app directory is covered by any app manifest. With no app directory found, any
+such manifest outside those counts, unless an Info.plist was found and judged
+not an app's (then none counts).
 
 The targetSdk floor is the key `android_target_sdk_floor: <n>` of the main
 checkout's .aas/config (found through `git rev-parse --git-common-dir`, so a
@@ -72,9 +95,11 @@ summary line is printed, so the receipt says the store checks did not run).
 import argparse
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
+from xml.parsers import expat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import static_check  # noqa: E402  (its header-aware diff parser and code_only)
@@ -97,6 +122,28 @@ CATEGORIES = [
      r"|(?<![\w])f?statv?fs\s*\(", "NSPrivacyAccessedAPICategoryDiskSpace"),
     (r"activeInputModes", "NSPrivacyAccessedAPICategoryActiveKeyboards"),
 ]
+# The API names of store.md's IOS-002 table and their Objective-C spellings, as a string literal of iOS code may hold
+# them (a key, a selector, NSClassFromString, dlsym): name -> categories.
+_FT, _DS = "NSPrivacyAccessedAPICategoryFileTimestamp", "NSPrivacyAccessedAPICategoryDiskSpace"
+API_NAMES = dict(
+    [(n, ("NSPrivacyAccessedAPICategoryUserDefaults",)) for n in ("UserDefaults", "NSUserDefaults")] +
+    [(n, (_FT,)) for n in ("creationDate", "modificationDate", "fileModificationDate", "contentModificationDateKey",
+                           "creationDateKey", "getattrlistbulk", "stat", "fstat", "fstatat", "lstat",
+                           "NSFileCreationDate", "NSFileModificationDate", "NSURLContentModificationDateKey",
+                           "NSURLCreationDateKey")] +
+    [(n, (_FT, _DS)) for n in ("getattrlist", "fgetattrlist", "getattrlistat")] +
+    [(n, ("NSPrivacyAccessedAPICategorySystemBootTime",)) for n in ("systemUptime", "mach_absolute_time")] +
+    [(n, (_DS,)) for n in ("volumeAvailableCapacityKey", "volumeAvailableCapacityForImportantUsageKey",
+                           "volumeAvailableCapacityForOpportunisticUsageKey", "volumeTotalCapacityKey", "systemFreeSize",
+                           "systemSize", "statfs", "statvfs", "fstatfs", "fstatvfs", "NSFileSystemFreeSize",
+                           "NSFileSystemSize", "NSURLVolumeAvailableCapacityKey",
+                           "NSURLVolumeAvailableCapacityForImportantUsageKey",
+                           "NSURLVolumeAvailableCapacityForOpportunisticUsageKey", "NSURLVolumeTotalCapacityKey")] +
+    [("activeInputModes", ("NSPrivacyAccessedAPICategoryActiveKeyboards",))])
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+# Not the app target's: third-party, built or test directories (a privacy manifest there is not the app's own).
+NOT_APP_DIR = re.compile(r"(^|/)(Pods|Carthage|SourcePackages|\.build|vendor|third[_-]?party|node_modules|DerivedData|build"
+                         r"|[^/]*(Tests|UITests|Specs?))/|\.(framework|xcframework|bundle|appex)/", re.I)
 IOS_CODE = re.compile(r"\.(swift|m|mm|h|c|cpp)$|/(ios|apple|macos|darwin)\w*Main/.*\.kt$", re.I)
 
 
@@ -113,7 +160,12 @@ def git(repo, *args):
 
 def code_text(path, text):
     """`text` with its comments and string literals blanked: static_check.code_only line by line, which also
-    tells whether a line leaves a /* … */ comment open (that comment then runs on). Lines and columns are kept."""
+    tells whether a line leaves a /* … */ comment open (that comment then runs on). Lines and columns are kept.
+    Cross pass (round 9): static_check.code_lines when it is there, which also carries a Swift triple-quoted string
+    over its lines (its lines are string, never code: no IOS-002 critical from them; string_literals still reads
+    them for an API name, as `unresolved`)."""
+    if hasattr(static_check, "code_lines"):
+        return static_check.code_lines(path, text)
     out, open_block = [], False
     for line in text.split("\n"):
         head = ""
@@ -129,6 +181,69 @@ def code_text(path, text):
         open_block = probe.endswith("X") and not probe[len(line):len(line) + 2].strip()
         out.append(head + static_check.code_only(path, line))
     return "\n".join(out)
+
+
+def blank_xml_comments(text):
+    """`text` with every <!-- … --> blanked (newlines kept), for the pattern fallbacks and line lookups."""
+    return re.sub(r"<!--.*?(?:-->|$)", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+
+
+class XmlNode(object):
+    __slots__ = ("tag", "attrs", "line", "start", "children")
+
+    def __init__(self, tag, attrs, line, start):
+        self.tag, self.attrs, self.line, self.start, self.children = tag, attrs, line, start, []
+
+    def iter(self):
+        yield self
+        for c in self.children:
+            for n in c.iter():
+                yield n
+
+
+def parse_xml(text):
+    """The element tree of an XML text, each element with its tag (prefix dropped), its attributes by qualified name
+    (`android:exported`) and its line and byte offset; comments and processing instructions are not elements.
+    Raises ValueError when the text is not well-formed or declares an entity (a DTD entity is refused, never
+    expanded). Prefixes are not resolved here: android_prefixes() reads the xmlns declarations."""
+    data = text.encode("utf-8")
+    p = expat.ParserCreate("utf-8")
+    p.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    stack, roots = [], []
+
+    def start(name, attrs):
+        node = XmlNode(name.rpartition(":")[2], dict(attrs), p.CurrentLineNumber, p.CurrentByteIndex)
+        (stack[-1].children if stack else roots).append(node)
+        stack.append(node)
+
+    def end(name):
+        stack.pop()
+
+    def entity(*args):
+        raise ValueError("it declares an entity")
+
+    p.StartElementHandler, p.EndElementHandler, p.EntityDeclHandler = start, end, entity
+    try:
+        p.Parse(data, True)
+    except expat.ExpatError as e:
+        raise ValueError(str(e))
+    if len(roots) != 1:
+        raise ValueError("no root element")
+    return roots[0], data
+
+
+def android_prefixes(nodes):
+    """The prefixes bound to the Android namespace anywhere in the document (`xmlns:a="…/apk/res/android"`); a
+    manifest that binds none is read with the conventional `android`."""
+    found = {k.split(":", 1)[1] for n in nodes for k, v in n.attrs.items() if k.startswith("xmlns:") and v == ANDROID_NS}
+    return found or {"android"}
+
+
+def attr_line(data, node, local):
+    """The line of attribute <prefix>:<local> inside node's start tag (the tag's own line when not found)."""
+    tag = data[node.start:data.find(b">", node.start) + 1 or len(data)]
+    m = re.search(rb"(?:[\w.-]+:)?" + re.escape(local.encode()) + rb"\s*=", tag)
+    return node.line + (tag[:m.start()].count(b"\n") if m else 0)
 
 
 def tracked(repo):
@@ -232,6 +347,47 @@ def added_lines(repo, base):
 
 
 def manifest_rules(path, text, add):
+    """The AND-* rules on one AndroidManifest.xml, parsed (comments ignored). A manifest that is not well-formed is
+    AND-000 unresolved and is read by the patterns below instead, its comments blanked first: never less than that."""
+    try:
+        root, data = parse_xml(text)
+    except ValueError as e:
+        add("AND-000", "unresolved", path, 1, "not well-formed XML (%s): read by pattern, comments left out" % e)
+        return manifest_patterns(path, blank_xml_comments(text), add)
+    in_debug = "/src/debug/" in "/" + path
+    nodes = list(root.iter())
+    prefixes = sorted(android_prefixes(nodes))
+
+    def val(n, k):
+        for pre in prefixes:
+            if pre + ":" + k in n.attrs:
+                return n.attrs[pre + ":" + k]
+        return None
+
+    for n in nodes:
+        v = val(n, "debuggable")
+        if v is not None and not in_debug:
+            if v.strip().lower() == "true":
+                add("AND-001", "critical", path, attr_line(data, n, "debuggable"), 'android:debuggable="true"')
+            elif re.match(r"\s*[@$]", v):
+                add("AND-001", "unresolved", path, attr_line(data, n, "debuggable"), "android:debuggable = " + v.strip())
+        if n.tag in ("activity-alias", "activity", "service", "receiver", "provider") and val(n, "exported") is None \
+                and any(c.tag == "intent-filter" for c in n.iter()):
+            add("AND-002", "critical", path, n.line, "<%s %s> with an intent-filter, no android:exported"
+                % (n.tag, val(n, "name") or "?"))
+    secure = any(val(n, "networkSecurityConfig") is not None for n in nodes)
+    for n in nodes:
+        if (val(n, "usesCleartextTraffic") or "").strip().lower() == "true" and not secure:
+            add("AND-101", "warn", path, attr_line(data, n, "usesCleartextTraffic"), 'android:usesCleartextTraffic="true"')
+        perm = re.fullmatch(r"android\.permission\.(%s)" % "|".join(SENSITIVE), (val(n, "name") or "").strip())
+        if perm:
+            add("AND-102", "warn", path, attr_line(data, n, "name"), perm.group(1))
+        if (val(n, "allowBackup") or "").strip().lower() == "true":
+            add("AND-103", "warn", path, attr_line(data, n, "allowBackup"), 'android:allowBackup="true"')
+
+
+def manifest_patterns(path, text, add):
+    """The pattern reading of a manifest that does not parse (its comments already blanked)."""
     in_debug = "/src/debug/" in "/" + path
     for m in re.finditer(r'android:debuggable\s*=\s*"true"', text):
         if not in_debug:
@@ -253,6 +409,159 @@ def manifest_rules(path, text, add):
         add("AND-102", "warn", path, line_of(text, m.start()), m.group(1))
     for m in re.finditer(r'android:allowBackup\s*=\s*"true"', text):
         add("AND-103", "warn", path, line_of(text, m.start()), m.group(0))
+
+
+def load_plist(raw):
+    """A plist file's top-level dict, XML or binary (plistlib), or raises ValueError."""
+    try:
+        data = plistlib.loads(raw)
+    except Exception as e:  # plistlib raises several kinds (InvalidFileException, ExpatError, ValueError…)
+        raise ValueError(str(e) or e.__class__.__name__)
+    if data is None:                  # an empty <plist/>: no key at all
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("its top level is not a dictionary")
+    return data
+
+
+def plist_purposes(path, raw, add):
+    """IOS-001 / IOS-102 on an Info.plist, parsed (XML comments ignored, binary read too). One that does not parse is
+    IOS-000 unresolved and is read by pattern, comments left out."""
+    text = blank_xml_comments(raw.decode("utf-8", "replace"))
+    try:
+        data = load_plist(raw)
+    except ValueError as e:
+        add("IOS-000", "unresolved", path, 1, "Info.plist does not parse (%s): read by pattern, comments left out" % e)
+        for m in re.finditer(r"<key>\s*(NS\w+UsageDescription)\s*</key>\s*(?:<string>(.*?)</string>|<string\s*/>)",
+                             text, re.S):
+            purpose(path, line_of(text, m.start()), m.group(1), m.group(2) or "", add)
+        return
+    for key in sorted(k for k in data if isinstance(k, str) and re.fullmatch(r"NS\w+UsageDescription", k)):
+        m = re.search(r"<key>\s*%s\s*</key>" % re.escape(key), text)
+        ln = line_of(text, m.start()) if m else 1
+        if isinstance(data[key], str):
+            purpose(path, ln, key, data[key], add)
+        else:
+            add("IOS-001", "critical", path, ln, "%s is not a string" % key)
+
+
+def declared_categories(raw):
+    """The NSPrivacyAccessedAPIType values of a privacy manifest (plistlib), or None when it does not parse."""
+    try:
+        data = load_plist(raw)
+    except ValueError:
+        return None
+    out = set()
+    for entry in data.get("NSPrivacyAccessedAPITypes") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("NSPrivacyAccessedAPIType"), str):
+            out.add(entry["NSPrivacyAccessedAPIType"].strip())
+    return out
+
+
+def is_app_plist(raw):
+    """Whether an Info.plist is an application's: CFBundlePackageType `APPL`, or no literal package type (absent or
+    a build variable such as $(PRODUCT_BUNDLE_PACKAGE_TYPE)) and no NSExtension / EXAppExtensionAttributes (an app
+    extension, a widget). Another literal type (FMWK, XPC!, BNDL…) or a plist that does not parse is not (fail
+    closed: its directory's privacy manifest is not counted for the app)."""
+    try:
+        data = load_plist(raw)
+    except ValueError:
+        return False
+    kind = data.get("CFBundlePackageType")
+    if isinstance(kind, str) and kind.strip() == "APPL":
+        return True
+    if isinstance(kind, str) and kind.strip() and "$" not in kind:
+        return False
+    return "NSExtension" not in data and "EXAppExtensionAttributes" not in data
+
+
+def app_dirs(files, read, read_bytes=None):
+    """(the app target directories, whether an Info.plist was found and judged not an app's). An app directory is
+    the directory of a tracked Info.plist that is_app_plist() accepts, of each INFOPLIST_FILE of a project.pbxproj
+    (relative to the project's directory) that is tracked and accepted, and the folder named after each .xcodeproj;
+    none in NOT_APP_DIR (a .framework, .appex, vendored, built or test directory) or a test path."""
+    tracked_set = set(files)
+    dirs, refused = set(), False
+
+    def judge(f):
+        nonlocal refused
+        if NOT_APP_DIR.search("/" + f) or is_test(f) or f not in tracked_set or read_bytes is None:
+            refused = True
+            return False
+        ok = is_app_plist(read_bytes(f))
+        refused = refused or not ok
+        return ok
+
+    for f in files:
+        if NOT_APP_DIR.search("/" + f) or is_test(f):
+            continue
+        if os.path.basename(f) == "Info.plist" and judge(f):
+            dirs.add(os.path.dirname(f))
+        m = re.match(r"(.*?)([^/]+)\.xcodeproj/project\.pbxproj$", f)
+        if m:
+            proj = m.group(1).rstrip("/")
+            dirs.add(os.path.join(proj, m.group(2)) if proj else m.group(2))
+            for v in re.findall(r'INFOPLIST_FILE\s*=\s*"?([^";\n]+?)"?\s*;', read(f)):
+                v = re.sub(r"^\$[({](SRCROOT|PROJECT_DIR)[)}]/", "", v.strip())
+                if v and "$" not in v:
+                    v = os.path.normpath(os.path.join(proj, v))
+                    if judge(v):
+                        d = os.path.dirname(v)
+                        dirs.add("" if d in (".", "") else d)
+    return dirs, refused
+
+
+def owner_dir(path, dirs):
+    """The innermost app directory holding <path>, or None."""
+    d = os.path.dirname(path)
+    held = [a for a in dirs if a == "" or d == a or d.startswith(a + "/")]
+    return max(held, key=len) if held else None
+
+
+def app_manifest(path, dirs, refused=False):
+    """Whether a PrivacyInfo.xcprivacy is the app target's (see the docstring)."""
+    if NOT_APP_DIR.search("/" + path) or is_test(path):
+        return False
+    if not dirs:
+        return not refused
+    return owner_dir(path, dirs) is not None
+
+
+def string_literals(text):
+    """(line, content) of each string literal of C-family code (C, Objective-C, Swift, Kotlin): "…", the triple-quoted
+    form and Swift's raw #"…"#; comments and C character literals skipped."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if text[i] == "'":
+            m = re.match(r"'(?:\\.[^'\n]{0,8}|[^\\'\n])'", text[i:i + 12])
+            i += len(m.group(0)) if m else 1
+            continue
+        m = re.match(r'(#*)("""|")', text[i:i + 20])
+        if not m:
+            i += 1
+            continue
+        hashes, quote = m.group(1), m.group(2)
+        start = i + len(m.group(0))
+        if quote == '"' and not hashes:
+            j = start
+            while j < n and text[j] not in '"\n':
+                j += 2 if text[j] == "\\" else 1
+            out.append((line_of(text, i), text[start:j]))
+            i = j + 1
+            continue
+        end = text.find(quote + hashes, start)
+        end = n if end < 0 else end
+        out.append((line_of(text, i), text[start:end]))
+        i = end + len(quote) + len(hashes)
+    return out
 
 
 def purpose(code_path, ln, key, value, add):
@@ -324,6 +633,10 @@ def run(a):
         with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as f:
             return f.read()
 
+    def read_bytes(path):
+        with open(os.path.join(repo, path), "rb") as f:
+            return f.read()
+
     for p in android:
         manifest_rules(p, read(p), add)
     if a.merged_manifest:
@@ -341,10 +654,7 @@ def run(a):
                 else:
                     add("AND-003", "unresolved", p, ln, "targetSdk = " + v)
     for p in plists:
-        text = read(p)
-        for m in re.finditer(r"<key>\s*(NS\w+UsageDescription)\s*</key>\s*(?:<string>(.*?)</string>|<string\s*/>)",
-                             text, re.S):
-            purpose(p, line_of(text, m.start()), m.group(1), m.group(2) or "", add)
+        plist_purposes(p, read_bytes(p), add)
     for p in files:
         # Xcode's generated Info.plist (GENERATE_INFOPLIST_FILE): the build setting INFOPLIST_KEY_<key> holds the
         # string, in project.pbxproj (`= "…";` or a bare word up to `;`) or in an .xcconfig (to the end of the line)
@@ -373,22 +683,53 @@ def run(a):
                 value = m.group(3) if m.group(2) else "${%s}" % m.group(4).strip()
                 purpose(p, line_of(text, m.start()), m.group(1), value, add)
     if ios_project:
-        manifests = [p for p in files if base(p) == "PrivacyInfo.xcprivacy"]
-        declared = "".join(read(p) for p in manifests)
+        dirs, refused = app_dirs(files, read, read_bytes)
+        every = [p for p in files if base(p) == "PrivacyInfo.xcprivacy"]
+        manifests = [p for p in every if app_manifest(p, dirs, refused)]
+        for p in every:
+            if p not in manifests:
+                print("privacy manifest not the app target's, not counted: %s" % p)
+        declared_in = {}
+        for p in manifests:
+            cats = declared_categories(read_bytes(p))
+            if cats is None:
+                add("IOS-000", "unresolved", p, 1, "PrivacyInfo.xcprivacy does not parse: its categories read by "
+                    "pattern, comments left out")
+                cats = set(re.findall(r"NSPrivacyAccessedAPICategory\w+", blank_xml_comments(read(p))))
+            declared_in[p] = cats
+
+        def covering(p):
+            """The manifests that count for code at <p>: those of its own app directory (the innermost one holding
+            it), so another target's manifest never covers it; code outside every app directory: every one."""
+            own = owner_dir(p, dirs) if dirs else None
+            if own is None:
+                return manifests
+            return [m for m in manifests if owner_dir(m, dirs) == own]
+
+        def hit(p, ln, what, cats, string):
+            mine = covering(p)
+            declared = set().union(*(declared_in[m] for m in mine)) if mine else set()
+            if (p, ln) in aside:
+                print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))))
+            elif not mine:
+                add("IOS-002", "unresolved" if string else "critical", p, ln, "%s (%s)" % (what, ", ".join(cats)))
+            elif not set(cats) & declared:
+                add("IOS-002" if string else "IOS-101", "unresolved" if string else "warn", p, ln,
+                    "%s (%s)" % (what, ", ".join(cats)))
+
         for p in files:
             if not IOS_CODE.search("/" + p) or is_test(p):
                 continue
-            text = code_text(p, read(p))
+            raw = read(p)
+            text = code_text(p, raw)
             for rx, cat in CATEGORIES:
                 for m in re.finditer(rx, text):
-                    ln = line_of(text, m.start())
-                    if (p, ln) in aside:
-                        print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))))
-                        continue
-                    if not manifests:
-                        add("IOS-002", "critical", p, ln, "%s (%s)" % (m.group(0).strip(), cat))
-                    elif cat not in declared:
-                        add("IOS-101", "warn", p, ln, "%s (%s)" % (m.group(0).strip(), cat))
+                    hit(p, line_of(text, m.start()), m.group(0).strip(), (cat,), False)
+            # a required-reason API named only in a string (a key, a selector, a class or symbol looked up at run
+            # time): unresolved, never silently unseen; the STORE-IOS-002 review item judges it
+            for ln, value in string_literals(raw):
+                if value.strip() in API_NAMES:
+                    hit(p, ln, '"%s" in a string' % value.strip(), API_NAMES[value.strip()], True)
     if aside:
         raise Bad("--set-aside names no IOS-002 candidate: " + ", ".join("%s:%d" % k for k in aside))
     pre = 0

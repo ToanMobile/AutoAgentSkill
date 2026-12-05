@@ -41,6 +41,12 @@ defines.
     exit 0 is TRANSPORT (`run_exit`). `effort` is the reasoning effort that
     command line shows (`--reasoning-effort`/`--effort`; `default` without
     one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
+    An answer produced at `low` is never a seat (no call is made at low; a
+    timeout is retried at medium): with no blocking finding it is TRANSPORT (`class` `low_effort`,
+    never re-asked; `inconclusive` says to seat another provider where
+    allowed, else `needs_human: review the diff — <agent> answered only at
+    low effort`); with one it is a REJECT that is never re-asked and never
+    adjudicated. An image-only answer at `low` cannot be used (exit 2).
     The output also carries `receipt_sha256`, which merge compares.
   - Bound inputs. --plan is required on every tier, S and XS included (the
     PLAN block is sent on every tier); the changed public signatures are the `changed_signatures`
@@ -53,16 +59,24 @@ defines.
     recorded in `<run dir>/prompt` (any of its lines) or `<run dir>/stdin`,
     and it must hold, as build_prompt.py wrote them (inline, or spilled with
     the same sha256): --diff as its DIFF block, --spec as SPEC, --request as
-    REQUEST, each --request-ref as a REQUEST_REF[_<n>] block, and a RECEIPT
+    REQUEST, each --request-ref as a REQUEST_REF[_<n>] block (R4: when the
+    spec has `request_ref=<file> sha256=<hash>`, each such reference needs
+    its own --request-ref, the file with that sha256 or a copy with that
+    file's name, e.g. the redacted one under $W/io/; none given is exit 2),
+    an AREA_EVIDENCE[_<n>] block naming each prod-<AREA>-*.log the receipt's
+    `area evidence:` line lists (else exit 2), and a RECEIPT
     block that begins with --receipt; PLAN = --plan (the plan file,
     unchanged); PRIOR_FINDINGS = --prior-findings, exactly when --prior is
     given. A spilled block must be, under the run's recorded `cwd`, the file
     `.aas/blocks/<NAME>.txt` with the size and sha256 its note gives. The
     output also records `request_sha256`, `spec_sha256`, `request_ref_sha256`
-    (a list) and `prior_findings_sha256`: each the sha256 of the block body
-    sent (UTF-8, no trailing newline; build_prompt.prompt_block), which
-    done_check.py compares with build_prompt.request_block / spec_block of
-    the journal. For a re-run by done_check.py it records the call: `argv`
+    (a list, one per --request-ref, in order) and `prior_findings_sha256`:
+    each the sha256 of the block body sent (UTF-8, no trailing newline;
+    build_prompt.prompt_block). done_check.py compares `request_sha256` and
+    `spec_sha256` with build_prompt.request_block / spec_block of the
+    journal, and `request_ref_sha256` with the REQUEST_REF bodies of the
+    spec line's `request_ref=` files (R4); this script itself only binds each
+    --request-ref to the prompt and to the spec line (above). For a re-run by done_check.py it records the call: `argv`
     (its arguments as given), `inputs_sha256` ({each argument that names a
     file: its sha256}), `ext_pay_requested`, `prior_severity`, `callers_file`
     and `callers_sha256`, `signatures_sha256`, `derived_signatures_sha256`,
@@ -89,7 +103,10 @@ defines.
     deletes, checked on the base (--base, else the receipt's base). Each
     changed production file is looked for literally in the evidence, so a
     path with brackets, spaces or non-ASCII letters (C-quoted by git) can be
-    cited as written. A score is a whole number.
+    cited as written. A citation token is read as written, then, when that
+    is not a valid citation, once more without the punctuation of the prose
+    around it (`(src/a.py:40)`, `"src/a.py:40".`; a leading `.` stays): the
+    lines it names are checked the same way. A score is a whole number.
   - Which IDs must be answered: the fixed items (REVERSIBLE included); one
     `AC-n` per `AC-n:` of the SPEC file, one per line or the one-line
     `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
@@ -97,10 +114,13 @@ defines.
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
     kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` (--plan
     is always given); `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
-    line or `path:1`; a `no`: a hunk line); `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
+    line or `path:1`; a `no`: a hunk line); `ROOT-CAUSE` on a bug fix
+    (`bugfix=y` on the SPEC, or a `root_cause:` entry anywhere in --journal; a
+    `yes` and a `no` each a hunk line; on another task a `no` is listed in
+    `ignored_items` and a `yes` counts); `PROD-UNDECLARED` always; each `PROD-*` item of an area on the
     receipt's `risk areas:` line (`PROD-<AREA>[-<suffix>]`, and
     PROD-SECRET-EXPOSED on every task); every `UI-*` item when
-    that line names UI; the four `STORE-*` items when the receipt's `store:`
+    that line names UI; the six `STORE-*` items when the receipt's `store:`
     line is not `not applicable` (or with --mobile; no `store:` line is
     exit 2). The PROD and UI item
     lists and the PROD severities (P0 only when the cell is exactly `P0`) are
@@ -108,6 +128,11 @@ defines.
     An answer for a PROD, UI or STORE item of those tables that was not
     asked (an area the task does not have) is not an unknown ID: a `no` is
     listed in `ignored_items`; a `yes` is a finding at the item's severity.
+    ROOT-CAUSE (R1) is required when the SPEC says `bugfix=y` or the journal
+    holds a `root_cause:` entry anywhere (before or after the call; a
+    `bugfix=` value other than y or n is exit 2); `merge` refuses a seat
+    whose `call:` line a `root_cause:` entry follows (stale) and, on a bug
+    fix, a seat not asked ROOT-CAUSE.
   - Citations: `path:line` or `path:start-end` must fall inside a hunk of the
     numbered diff. `base:path:line` (an unchanged line of a file the diff
     modifies, on the base) and `head:path:line` (a real line of a file at
@@ -115,9 +140,11 @@ defines.
     evidence kind are checked by that kind: a `path:1` for an omission,
     `not located — <rule>`, a sentence quoted word for word from the request
     (--request and every --request-ref), `image:<file>`,
-    `evidence:<file>:<line>` (a file on the receipt and in --ev, the line
-    within its 100-line excerpt; without --ev, such a citation or a receipt
-    that lists a prod-*.log is exit 2), `plan:risk_areas` (PROD-ROLLOUT and
+    `evidence:<file>:<line>` (a file on the receipt, in --ev and named in
+    the AREA_EVIDENCE block(s) of the prompt sent (R5: a file the reviewer
+    was never sent is no evidence), the line within its 100-line excerpt;
+    without --ev, such a citation or a receipt that lists a prod-*.log is
+    exit 2), `plan:risk_areas` (PROD-ROLLOUT and
     PROD-PRIV only: the area's entry in the plan's JSON `risk_areas`).
   - A `no` needs a citation on: the P0 fixed items and `AC-n` (a hunk line);
     `SPEC-DRIFT` (`AC-1: "<sentence>"; AC-2: …`, one verbatim sentence per
@@ -132,6 +159,8 @@ defines.
     listed in `irreversible`, and merge prints it in `reversible_no`.
   - With --ext-pay-requested (the request's sentence asking for the link,
     verbatim), a STORE-EXT-PAY `yes` is not a P1: it goes to `needs_human`.
+    A STORE-DEMO `yes` (sign-in touched, no demo path shown) is never a P1
+    either: it goes to `needs_human` as `provide a store demo account — …`.
   - --visual-mismatch REASON: the seat's UI-VISUAL `no` describes what the
     images do not show; the seat counts as `unable_to_view`. The script
     finds a mismatch itself too: a UI-VISUAL `no` must quote, for every
@@ -162,9 +191,11 @@ defines.
   - Every changed production file is looked at: a passing answer must cite,
     somewhere in its evidence (answers, scores, issues, prior), one line of
     each production file the diff changes (gate_receipt.is_production with
-    the plan's `production_paths`; a file with no added or removed line
-    aside), or of the 20 with the most changed lines when more than 20
-    changed: a hunk line, or a real line of the file at --head (`path:line`
+    the plan's `production_paths`, of its old or its new path, so a file
+    renamed out of production code counts; a file with no added or removed
+    line aside), every one of them: more than 20 such files is exit 2 with
+    `diff_too_large: split the change` (also from `plan-lists`, before any
+    call), never a reviewer that looks at only some: a hunk line, or a real line of the file at --head (`path:line`
     or `head:path:line`) or on the base (`base:path:line`). Each file it
     does not cite is the missing item `<agent> did not look at <file>`: the
     answer is not a PASS (INCONCLUSIVE, then NO_RESULT). The output lists
@@ -229,7 +260,11 @@ stand-in, and one not checked with --stand-in is exit 2; an author that
 cannot be told is exit 2. Each seat's newest `call:` line must be in the
 journal, with no line after it that changes what it reviewed (a newer
 `spec:` or `narrowed:` line, or one build_prompt.request_changing accepts),
-else exit 2: review again. The output records `author_providers`,
+else exit 2: review again (the journal is read as whole entries,
+build_prompt.journal_entries: a continuation line belongs to its entry). A
+PASS, INCONCLUSIVE or NO_RESULT seat at `low` effort is exit 2, and a REJECT
+at `low` effort makes the result REWORK, never an adjudication; an
+adjudication or rebuttal run at `low` gave no answer. The output records `author_providers`,
 `journal_sha256`, `one_independent_given`, and, as `check` does, `argv` (the
 call's arguments as given) and `inputs_sha256` (the sha256 of each argument
 that names a file), so done_check.py can run the same call again. --receipt is the receipt every seat
@@ -336,7 +371,10 @@ import sys
 
 FIXED = {"TEST-BRANCH": "P0", "HARDCODED": "P0", "SECRET": "P0", "ASSERT": "P0", "GATE-CI": "P0",
          "STUB": "P1", "SPEC-DRIFT": "P1", "REVERSIBLE": "decision"}
-STORE = ["STORE-ACCOUNT-DELETE", "STORE-SIWA", "STORE-EXT-PAY", "STORE-PLACEHOLDER"]
+# store.md §4 (rules:store-items, which the review prompt includes): six items. STORE-DEMO `yes` is human work (a
+# store demo account), never a P1 to rework: it goes to needs_human, as done_check.py matches it.
+STORE = ["STORE-ACCOUNT-DELETE", "STORE-SIWA", "STORE-EXT-PAY", "STORE-PLACEHOLDER", "STORE-IOS-002", "STORE-DEMO"]
+STORE_DEMO_HUMAN = "provide a store demo account — STORE-DEMO at {}"
 PROD_BUILTIN = {"PROD-DATA": "P1", "PROD-API": "P1", "PROD-PERF": "P1", "PROD-RELY": "P1", "PROD-OBS": "P1",
                 "PROD-SEC": "P0", "PROD-PRIV": "P1", "PROD-MONEY": "P0", "PROD-ROLLOUT": "P1", "PROD-DEP": "P1",
                 "PROD-INFRA": "P1", "PROD-DATA-LOSS": "P0", "PROD-SECRET-EXPOSED": "P0", "PROD-INFRA-DESTROY": "P0",
@@ -348,22 +386,39 @@ ITEM_AREAS = {"PROD-SECRET-EXPOSED": {"OBS", "INFRA", "PRIV", "SEC"}}
 PLAN_CITABLE = {"ROLLOUT", "PRIV"}                         # areas whose `no` may cite plan:risk_areas
 UI_BUILTIN = ["UI-STATES", "UI-A11Y", "UI-ERGO", "UI-TOKENS", "UI-LAYOUT", "UI-COPY", "UI-L10N", "UI-VISUAL", "UI-PROOF"]
 STANDARDS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
+# A4/R1: a bug fix (`bugfix=y` on the spec, or a `root_cause:` line anywhere in the journal) is asked whether the diff patches a caller
+# instead of the function the root cause names (review.md §5); answered on any other task, a `no` is set aside
+ROOT_CAUSE = {"ROOT-CAUSE": "P1"}
 # Tier XS: one reviewer, who also answers two plan items and scores G3 and G4 (review.md §5, §6)
 XS_ITEMS = {"PLAN-TEST": "P1", "PLAN-COMPLETENESS": "P1"}
 XS_STANDARDS = ["G3", "G4"]
 XS_FLOOR = 90                                              # each XS standard at least 90 (review.md §9) ...
 XS_MEAN = 95                                               # ... and their mean at least 95: nobody adjudicates it
-LOOK_CAP = 20                                              # review.md §7: over 20 production files, the 20 largest
+LOOK_CAP = 20                                              # review.md §3, §7: over 20 production files, diff_too_large
 OMISSION = {"PLAN-OMISSION", "STUB", *XS_ITEMS}            # plus every AC-n
 NOT_REBUTTABLE = {"ORACLE-RED", "BEHAVIOUR-CHANGE", "SPEC-DRIFT", "PROD-UNDECLARED"}
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 CITE = re.compile(r"^(base:)?(\S+?):(\d+)(?:-(\d+))?(?:\s.*)?$", re.S)
+# A1: the punctuation a citation written in prose sits in, `(src/a.py:40)`, `"src/a.py:40".` or `[src/a.py:40],`. A
+# leading `.` is never stripped (`./src/a.py`, `.github/ci.yml` are paths); a token is read as written first.
+CITE_OPEN = "([{<\"'`\u201c\u2018,;:"
+CITE_CLOSE = ")]}>\"'`\u201d\u2019.,;:"
 ORDER = {"P0": 0, "P1": 1, "P2": 2}
 PASSING = ("Consensus PASS", "PASS after adjudication", "PASS (tier S, one reviewer)", "PASS (tier XS, one reviewer)",
            "PASS (one independent reviewer)")
 EXCERPT = 100                                              # AREA_EVIDENCE shows a file's last 100 lines, numbered from 1
 EFFORTS = ("low", "medium", "high", "xhigh", "max")        # any other value is under low or unknown: refused
+# A3: an answer produced at `low` is transport, never a seat; no call is made at low (review.md §8)
+LOW_EFFORT = "low"
+
+
+def low_effort_note(agent):
+    """A3: what to do when a seat's only answer ran at low effort (review.md §8, reviewers.md "When an agent cannot be
+    called")."""
+    return (f"{agent} answered only at low effort: a low-effort answer is never a review seat (review.md §8); seat "
+            "another provider where reviewers.md allows it (\"When an agent cannot be called\"), else write "
+            f"`needs_human: review the diff — {agent} answered only at low effort`")
 LOCK_ENTRY = re.compile(r"^(.+?) (\S+) ([0-9a-f]{4,}|-) — (hard tier|human-only tier|soft tier)\b")   # `-`: deleted
 
 
@@ -417,8 +472,8 @@ def effort_of(cmdline):
     if cli_name(cmdline) == "agy":
         raise BadInput(f"the Antigravity call ran with effort {found!r}: its effort is never lowered (reviewers.md)")
     if found.strip().lower() not in EFFORTS:
-        raise BadInput(f"the call ran with effort {found!r}: a reviewer call runs at medium and its one retry at low, "
-                       "never lower (reviewers.md)")
+        raise BadInput(f"the call ran with effort {found!r}: a reviewer call runs at medium; no call at low; a timeout "
+                       "is retried at medium (reviewers.md)")
     return found.strip().lower()
 
 
@@ -450,6 +505,12 @@ def start_of(location):
     """`path:line` of a location (the start of a range; `base:`/`head:` kept) so one finding cited two ways is one."""
     match = re.match(r"^((?:base:|head:)?\S+?:\d+)", str(location).strip().strip("`"))
     return match.group(1) if match else str(location).strip()
+
+
+def bare_cite(token):
+    """A1: a citation token without the punctuation of the prose around it: leading `( [ { < " ' ` , ; :` and curly
+    quotes, trailing `) ] } > " ' ` . , ; :` and curly quotes (`(src/a.py:40).` -> `src/a.py:40`). A leading `.` stays."""
+    return str(token or "").strip().lstrip(CITE_OPEN).rstrip(CITE_CLOSE).strip()
 
 
 class BadInput(Exception):
@@ -577,6 +638,7 @@ class Context:
             raise BadInput(f"--ev {self.ev} is not a directory")
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
+        self.sent_evidence = None                 # R5 (`check`): the AREA_EVIDENCE text the prompt sent
         self.promotion, self.conditional = Promotion(self.plan), []     # round 8: P2 promotion, XS/S context sentences
         self.proof_dir = args.proof_dir
         if args.proof_dir:
@@ -585,7 +647,21 @@ class Context:
             self.images = sorted(n for n in os.listdir(args.proof_dir) if n.lower().endswith(IMAGE_EXT))
 
     def classify(self, token):
-        """One citation token -> (kind, detail). Kinds: hunk, base, head, file1, image, evidence, plan, notlocated, bad."""
+        """One citation token -> (kind, detail). Kinds: hunk, base, head, file1, image, evidence, plan, notlocated, bad.
+        A1: a token is read as written; when that is `bad`, it is read once more without the punctuation around it
+        (bare_cite: `(src/a.py:40)`, `"src/a.py:40".`), and that reading counts when it is not `bad`. Every line it names
+        is still checked: only the brackets, quotes and trailing marks of prose are dropped."""
+        first = self.classify_one(token)
+        if first[0] != "bad":
+            return first
+        bare = bare_cite(token)
+        if bare and bare != str(token).strip().strip("`").strip():
+            second = self.classify_one(bare)
+            if second[0] != "bad":
+                return second
+        return first
+
+    def classify_one(self, token):
         token = token.strip().strip("`").strip()
         low = token.lower()
         if low.startswith("not located"):
@@ -613,6 +689,9 @@ class Context:
                 return "bad", "an evidence: citation cannot be checked here"
             if name not in self.receipt:
                 return "bad", f"evidence file {name} is not on the receipt"
+            if self.sent_evidence is None or not names_file(self.sent_evidence, name):
+                return "bad", (f"evidence file {name} was not in the AREA_EVIDENCE block of the prompt sent: a reviewer "
+                               "cites only evidence it was given (R5)")
             if not os.path.isfile(os.path.join(self.ev, name)):
                 return "bad", f"evidence file {name} is not in the evidence directory"
             if not match.group(2):
@@ -809,6 +888,8 @@ def expected_ids(args, ctx, prod, ui):
         ids["BEHAVIOUR-CHANGE"] = "P1"
     if args.plan:
         ids.update({"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"})
+    if bug_fix(args):
+        ids.update(ROOT_CAUSE)
     if ctx.tier == "XS":
         ids.update(XS_ITEMS)
     ids["PROD-UNDECLARED"] = "P1"
@@ -830,9 +911,44 @@ def expected_ids(args, ctx, prod, ui):
     if args.mobile or "not applicable" not in store_line:        # a mobile receipt implies --mobile
         ids.update({name: "P1" for name in STORE})
     # known items of an area this task does not have: the prompt lists them all; an answer for one is not asked for
-    known = {**prod, **{name: "P1" for name in ui}, **{name: "P1" for name in STORE}}
+    known = {**prod, **{name: "P1" for name in ui}, **{name: "P1" for name in STORE}, **ROOT_CAUSE}
     ctx.inactive = {name: severity for name, severity in known.items() if name not in ids}
     return ids
+
+
+BUGFIX_FIELD = re.compile(r"(?<![\w.-])bugfix\s*=\s*([^\s|;,]*)", re.I)
+
+
+def bugfix_flag(spec_text, where="the SPEC"):
+    """R1: the spec line's `bugfix=y|n` field: True for y, False for n or no field (done_check.py makes a missing
+    field an item). Fail closed: any other value (`bugfix=`, `bugfix=maybe`) is exit 2, and when the field is given
+    more than once a single `y` decides."""
+    values = [v.strip().lower() for v in BUGFIX_FIELD.findall(str(spec_text or ""))]
+    bad = [v for v in values if v not in ("y", "n")]
+    if bad:
+        raise BadInput(f"{where} has `bugfix={bad[0]}`: the spec line's field is `bugfix=y` or `bugfix=n` (SKILL.md, "
+                       "station 0)")
+    return "y" in values
+
+
+def bug_fix(args):
+    """A4, R1: is this task a bug fix for the seat's review? True when the SPEC sent (--spec, bound to the journal's
+    spec_block before the seat's call) says `bugfix=y`, or when the journal (--journal) holds a non-empty
+    `root_cause:` entry ANYWHERE (build_prompt.journal_entries; SA m16: an entry written after the seat's `call:`
+    line counts too, and `merge` then refuses that seat as stale). Fail closed: a journal that cannot be read, a
+    build_prompt.py without journal_entries, or a `bugfix=` value other than y or n, is exit 2."""
+    spec = getattr(args, "spec", None)
+    if bugfix_flag(read(spec, "spec") if spec else "", f"--spec {spec}"):
+        return True
+    return journal_root_cause(args.journal)
+
+
+def journal_root_cause(journal):
+    """True when the journal holds a non-empty `root_cause:` entry anywhere (read as whole entries)."""
+    entries = getattr(builder(), "journal_entries", None)
+    if entries is None:
+        raise BadInput("build_prompt.py has no journal_entries: the journal cannot be read (review.md §8)")
+    return any(prefix == "root_cause" and text.strip() for prefix, text in entries(journal_text(journal)))
 
 
 def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
@@ -945,6 +1061,8 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 item.update(promoted_from="P2", promoted_by=promoted)
             if name == "STORE-EXT-PAY" and args.ext_pay_requested:
                 facts["human"].append(f"confirm the external payment link is permitted — STORE-EXT-PAY at {item['location']}")
+            elif name == "STORE-DEMO":
+                facts["human"].append(STORE_DEMO_HUMAN.format(item["location"]))
             else:
                 facts["yes"].append(item)
         elif name == "SPEC-DRIFT":
@@ -972,7 +1090,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 problems.append(f"{name}: a `no` must cite a diff line, `evidence:<file>:<line>` of the area evidence"
                                 + (" or `plan:risk_areas` (its entry for the area)" if item_areas(name) & PLAN_CITABLE else "")
                                 + f" ({bad_reasons(cites)})")
-        elif FIXED.get(name) == "P0" or name in XS_ITEMS:
+        elif FIXED.get(name) == "P0" or name in XS_ITEMS or name in ROOT_CAUSE:
             if "hunk" not in kinds:
                 problems.append(f"{name}: a `no` must cite the diff line examined for it ({bad_reasons(cites)})")
         elif name.startswith("UI-"):
@@ -1009,6 +1127,9 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             severity = "P1" if promoted else severity
         if category == "STORE-EXT-PAY" and args.ext_pay_requested and severity != "P0":
             facts["human"].append(f"confirm the external payment link is permitted — STORE-EXT-PAY at {start_of(location)}")
+            continue
+        if category == "STORE-DEMO" and severity != "P0":
+            facts["human"].append(STORE_DEMO_HUMAN.format(start_of(location)))
             continue
         if not str(entry.get("description", "")).strip():
             problems.append(f"{name}: no description")
@@ -1080,7 +1201,9 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             facts["scores"][name] = score
             reason = str(entry.get("deduction_reason", "")).strip()
             cited = [d for k, d in ctx.cites(entry.get("evidence", "")) if k == "hunk"]
-            cited += [d for token in re.findall(r"\S+:\d+(?:-\d+)?", reason) for k, d in [ctx.classify(token)] if k == "hunk"]
+            # A1: a citation inside the reason's prose, its enclosing punctuation dropped (classify reads it bare too)
+            cited += [d for piece in reason.split(";") for token in re.findall(r"\S+:\d+(?:-\d+)?", piece)
+                      for k, d in [ctx.classify(token)] if k == "hunk"]
             if score < 100 and not reason:
                 problems.append(f"{name}: a score under 100 needs a deduction reason")
             if score == 100 and not cited:
@@ -1168,7 +1291,11 @@ def images_entry(args, ids, agent, review):
             and str(answers[0].get("id", "")).strip() == "UI-VISUAL")
     if not only or any(block.get(key) for key in ("scores", "issues", "prior", "caller_searches")):
         raise BadInput(f"{name} must hold exactly one `answers` entry, UI-VISUAL, and nothing else: {hint}")
-    return answers[0], name, hashlib.sha256(data).hexdigest(), effort_of(cmdline)
+    effort = effort_of(cmdline)
+    if effort == LOW_EFFORT:      # A3: a low-effort answer is transport, never a seat's answer
+        raise BadInput(f"the image-only run {args.images_run_dir} ran at low effort: it is no answer (review.md §8); "
+                       f"{hint}")
+    return answers[0], name, hashlib.sha256(data).hexdigest(), effort
 
 
 def bad_reasons(cites):
@@ -1349,6 +1476,8 @@ def first_check(args, agent, named):
 def run_check(args):
     prod, ui, source = reference_items()
     ctx = Context(args)
+    # A2: every changed production file is looked at; over 20 the change is too large to review (exit 2)
+    required = files_to_look_at(read(args.diff, "numbered diff"), ctx.plan)
     ids = expected_ids(args, ctx, prod, ui)
     raised = prior_severities(args)
     wanted = required_signatures(args, ctx)
@@ -1377,11 +1506,13 @@ def run_check(args):
                        "that call: the image-only answer is bound to what it was sent, as the review is")
     if bool(args.prior) != bool(args.prior_findings):
         raise BadInput("--prior N and --prior-findings FILE (the PRIOR_FINDINGS block file sent) go together")
+    request_refs_given(args)                 # R4: a spec with request_ref= is reviewed with its REQUEST_REF
     data = read_bytes(args.answer, "answer")
     run, run_code = run_record(args.run_dir, data, "--answer")
     prompt_sha = verify_prompt(args.run_dir, args.prompt)
     agent = call_of(run)[0]
     sent = review_prompt(args, agent)
+    ctx.sent_evidence = area_evidence_sent(sent, ctx.receipt, args.prompt)      # R5: what the reviewer was sent
     # A5: the DECISIONS block sent, bound to the journal's decision: lines before this call (review.md §8); the
     # REQUEST and SPEC sent, bound to the same prefix of the same journal (a journal of another task does not fit)
     decisions = sent.get("DECISIONS")
@@ -1496,8 +1627,7 @@ def run_check(args):
     substantive = bool(out["blocking_yes"] or out["P0"] or out["P1"] or out["upheld"] or score_fail)
     signature_problems = []
     out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems, wanted)
-    # A3: a passing answer cites one line of every changed production file (review.md §7)
-    required = files_to_look_at(read(args.diff, "numbered diff"), ctx.plan)
+    # A3: a passing answer cites one line of every changed production file (review.md §7; `required`, above)
     seen = looked_at(ctx, blocks[0], required)
     out["files_to_look_at"] = [path for path, _ in required]
     out["not_looked_at"] = [path for path, names in required if not names & seen]
@@ -1527,9 +1657,16 @@ def run_check(args):
     final = first is not None
     out["inconclusive"] = problems
     kind = "P0" if out["P0"] else "P1" if (out["P1"] or out["blocking_yes"] or out["upheld"]) else "SCORE" if score_fail else None
+    if out["effort"] == LOW_EFFORT and not substantive:
+        # A3: an answer produced at low effort is transport, never a seat: it cannot pass, and it is not asked again
+        out["verdict"], out["class"], out["reject_kind"] = "TRANSPORT", "low_effort", None
+        out["inconclusive"] = problems + [low_effort_note(agent)]
+        return out, 1
     if not problems:
         out["verdict"], out["class"], out["reject_kind"] = ("REJECT" if substantive else "PASS"), "well_formed", kind
         return out, 0
+    if out["effort"] == LOW_EFFORT:
+        final = True              # A3: never re-asked at low effort; its blocking findings stand (fail closed)
     if not final:
         out["verdict"], out["class"] = "INCONCLUSIVE", "ask_again"
         out["reask"] = ("Your answer could not be accepted as it stands:\n- " + "\n- ".join(problems) +
@@ -1614,6 +1751,12 @@ def load_seat(path):
     if (seat["agent"], seat["provider"]) != (agent, AGENT_CLI[agent][1]):
         raise BadInput(f"{path} names {seat['agent']}/{seat['provider']}, but its recorded call is {agent}'s: "
                        "the agent and provider are those of the run")
+    # A3: the effort is the run's; a low-effort answer is never a passing or pending seat
+    if effort_of([str(arg) for arg in seat["run_cmdline"]]) == LOW_EFFORT and seat["effort"] != LOW_EFFORT:
+        raise BadInput(f"{path} records effort {seat['effort']!r}, but its recorded call ran at low effort")
+    if seat["effort"] == LOW_EFFORT and seat["verdict"] in ("PASS", "INCONCLUSIVE", "NO_RESULT"):
+        raise BadInput(f"{path} is a {seat['verdict']} at low effort: a low-effort answer is transport, never a seat "
+                       "(review.md §8): check it again with this check_review.py")
     return seat
 
 
@@ -1628,8 +1771,11 @@ def author_providers(journal):
         sys.path.insert(0, here)
     try:
         import done_check
-        text = read(journal, "journal")
-        entries = [(m.group(1), m.group(2).strip()) for m in map(done_check.LINE.match, text.splitlines()) if m]
+        text = journal_text(journal)
+        if hasattr(done_check, "journal_of"):           # R8: done_check's own reader (_journal.journal_entries)
+            entries = done_check.journal_of(text)
+        else:
+            entries = [(m.group(1), m.group(2).strip()) for m in map(done_check.LINE.match, text.split("\n")) if m]
         specs = [body for prefix, body in entries if prefix == "spec"]
         ev = (journal[:-3] if journal.endswith(".md") else journal) + ".evidence"
         providers, why = done_check.authors(entries, specs, ev)
@@ -1740,6 +1886,20 @@ def run_merge(args):
         stale = stale_seat(args.journal, seat)
         if stale:
             raise BadInput(f"{path}: {stale}")
+    # R1: on a bug fix (the newest spec says bugfix=y, or the journal holds a root_cause: entry) every seat was asked
+    # ROOT-CAUSE; a check file made without it (an older check_review.py) is checked again
+    spec_of = getattr(builder(), "spec_block", None)
+    if spec_of is None:
+        raise BadInput("build_prompt.py has no spec_block: the journal's spec cannot be read (review.md §8)")
+    try:
+        newest_spec = spec_of(journal_text(args.journal))
+    except (ValueError, TypeError):
+        newest_spec = ""                   # no spec: line: the root_cause: rule still holds
+    if bugfix_flag(newest_spec, "the journal's newest spec: line") or journal_root_cause(args.journal):
+        for seat, path in zip(seats, [args.a, args.b]):
+            if "ROOT-CAUSE" not in set(map(str, seat.get("ids_asked") or [])):
+                raise BadInput(f"{path}: this task is a bug fix (bugfix=y or a root_cause: line) and that seat was not "
+                               "asked ROOT-CAUSE: check it again with this check_review.py")
     for seat, path in zip(seats, [args.a, args.b]):
         # a seat of an author's provider is a stand-in, whatever its check says (reviewers.md, The stand-in)
         if seat["provider"] in providers and not seat.get("stand_in"):
@@ -1803,8 +1963,10 @@ def run_merge(args):
                 prompt = getattr(args, f"{flag}_prompt")
                 bound_prompts[name] = verify_prompt(run_dir, prompt)
                 prompts[flag] = (prompt, rebuilt_prompt(prompt, run_dir, f"--{flag}-prompt", flag, call_of(cmdline)[0]))
-                # a run that did not exit 0 gave no answer: every finding it would have removed survives
-                answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {}) if code == 0 else {})
+                # a run that did not exit 0, or ran at low effort (A3: transport, never an answer), gave no answer:
+                # every finding it would have removed survives
+                answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {})
+                                 if code == 0 and extra_effort[flag] != LOW_EFFORT else {})
     stand_in = any(seat.get("stand_in") for seat in seats)
     result, note, rework, score_of, adjudicate, stand_in_pass = None, "", [], None, [], None
     by = {seat.get("agent") or f"seat {i + 1}": seat for i, seat in enumerate(seats)}
@@ -1815,13 +1977,19 @@ def run_merge(args):
     def no_answer(seat):
         return seat["verdict"] in ("TRANSPORT", "NO_RESULT")
 
+    def pending(seat):
+        """The note for a seat with no result: a low-effort answer (A3) says what to do instead."""
+        if seat.get("class") == "low_effort":
+            return low_effort_note(seat.get("agent") or "the reviewer")
+        return f"{seat['verdict']}: handle by reviewers.md"
+
     if tier in ("S", "XS"):
         if b is not None or args.one_independent is not None:
             raise BadInput(f"a tier {tier} receipt takes one reviewer (--a only, without --one-independent)")
         if tier == "XS" and a.get("stand_in"):
             raise BadInput("tier XS takes an independent reviewer, not a stand-in")
         result = f"PASS (tier {tier}, one reviewer)" if a["verdict"] == "PASS" else "No result yet" if a["verdict"] != "REJECT" else "REWORK"
-        note = "" if result != "No result yet" else f"{a['verdict']}: handle by reviewers.md"
+        note = "" if result != "No result yet" else pending(a)
     elif args.one_independent is not None:
         if b is not None:
             raise BadInput("--one-independent takes one reviewer (--a only)")
@@ -1837,7 +2005,7 @@ def run_merge(args):
         elif a["verdict"] == "INCONCLUSIVE":
             result, note = "No result yet", "ask the reviewer once more (its `reask` text), then check with --first"
         else:
-            result, note = "No result yet", f"{a['verdict']}: handle by reviewers.md"
+            result, note = "No result yet", pending(a)
     elif b is None:
         raise BadInput("a full review needs two seats: pass --b (or --one-independent REASON when policy leaves one "
                        "reviewer); only a tier S or XS receipt takes one seat")
@@ -1850,7 +2018,9 @@ def run_merge(args):
         if other and rejected(other[0]) and (other[0]["P0"] or other[0]["P1"] or other[0]["blocking_yes"] or other[0]["upheld"]):
             result, note = "REWORK", "one reviewer gave no result, the other has a P0/P1"
         else:
-            result, note = "No result yet", "a reviewer gave no result: handle it by reviewers.md"
+            low = [seat for seat in seats if seat.get("class") == "low_effort"]
+            result, note = "No result yet", (pending(low[0]) if low else
+                                             "a reviewer gave no result: handle it by reviewers.md")
     elif a["provider"] == b["provider"]:                  # derived from each run (load_seat), never from a flag
         result, note = "No result yet", "the two seats are not from two different providers"
     elif all(seat["verdict"] == "PASS" for seat in seats) and stand_in:
@@ -1866,6 +2036,9 @@ def run_merge(args):
         score_of = min(seats, key=lambda seat: seat["llm_avg"] if seat["llm_avg"] is not None else 0)
     elif stand_in:
         result, note = "REWORK", "a stand-in is seated: no adjudication"
+    elif any(rejected(seat) and seat.get("effort") == LOW_EFFORT for seat in seats):
+        # A3: a low-effort answer is never a seat: its rejection is not argued away by an adjudication
+        result, note = "REWORK", "a rejection at low effort: its findings are not adjudicated"
     elif all(rejected(seat) for seat in seats) or any(seat["P0"] for seat in seats):
         result, note = "REWORK", "a P0, or both reviewers reject"
     else:
@@ -2209,10 +2382,66 @@ def file_changes(text):
     return [(path, names, count) for path, names, count in out if path]
 
 
+REF_FIELD = re.compile(r"(?<![\w.-])request_ref=([^\s|;,]*)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
+AREA_LOG = re.compile(r"\bprod-[A-Z]+-(?:\d+|unavailable)\.log\b")
+
+
+def request_refs_given(args):
+    """R4 (E2E D2, H2): when the SPEC (--spec, bound to the journal's spec: line) carries `request_ref=<file>
+    sha256=<hash>`, the reviewer had to be sent that reference: each one needs its own --request-ref, a file whose
+    sha256 is the spec's or a copy with the same file name (the redacted copy under $W/io/). None given, a reference
+    with no file name or sha256, or one with no matching --request-ref, is exit 2."""
+    refs = REF_FIELD.findall(read(args.spec, "spec"))
+    if not refs:
+        return
+    bad = [name or "(no file name)" for name, digest in refs if not name or not digest]
+    if bad:
+        raise BadInput(f"--spec {args.spec}: request_ref={bad[0]} without a file name and `sha256=<64 hex>`: fix the "
+                       "spec: line (SKILL.md, station 0)")
+    given = list(args.request_ref or [])
+    if not given:
+        raise BadInput(f"the spec names {len(refs)} request_ref= file(s) ({', '.join(n for n, _ in refs)}) and the check "
+                       "has no --request-ref: build the prompt with `--block REQUEST_REF=<file>` for each, call again, "
+                       "and check with `--request-ref <file>` (review.md §3, §8)")
+    left = [(os.path.basename(path), hashlib.sha256(read_bytes(path, "request reference")).hexdigest()) for path in given]
+    for name, digest in refs:
+        match = next((i for i, (base, sha) in enumerate(left) if sha == digest.lower()), None)
+        if match is None:
+            match = next((i for i, (base, _) in enumerate(left) if base == os.path.basename(name)), None)
+        if match is None:
+            raise BadInput(f"the spec's request_ref={name} has no --request-ref (a file with sha256 {digest.lower()[:12]}… "
+                           "or a copy named " + os.path.basename(name) + "): the reviewer must be sent every reference "
+                           "the spec names (review.md §3)")
+        left.pop(match)
+
+
+def names_file(text, name):
+    """True when `text` names the file `name` as a whole word (`prod-PERF-1.log`, not `prod-PERF-11.log`)."""
+    return re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)", str(text or "")) is not None
+
+
+def area_evidence_sent(blocks, receipt, prompt):
+    """R5 (E2E H1): the text of the prompt's AREA_EVIDENCE[_<n>] block(s) (inline or spilled, as rebuilt_prompt
+    read them); "" when it has none. Each prod-<AREA>-*.log the receipt's `area evidence:` line lists (the whole
+    receipt when it has no such line) must be named there (reviewers.md, the block table), else exit 2: a reviewer
+    is never held to, nor credited with, evidence it was not sent."""
+    sent = "\n".join(body for name, body in sorted(blocks.items())
+                     if re.fullmatch(r"AREA_EVIDENCE(?:_\d+)?", name) and body is not None)
+    line = next((l for l in str(receipt or "").splitlines() if l.strip().startswith("area evidence:")), None)
+    listed = sorted(set(AREA_LOG.findall(line if line is not None else str(receipt or ""))))
+    absent = [name for name in listed if not names_file(sent, name)]
+    if absent:
+        raise BadInput(f"--prompt {prompt}: the receipt lists {', '.join(absent)} and the prompt's AREA_EVIDENCE block "
+                       f"{'does not name it' if sent else 'is missing'}: build the prompt with `--block "
+                       "AREA_EVIDENCE=<file>` (reviewers.md, the block table) and call again")
+    return sent
+
+
 def files_to_look_at(diff_text, plan_text):
     """review.md §7: the changed production files a passing answer must cite (gate_receipt.is_production with the
-    plan's `production_paths`; a file with no added or removed line cannot be cited and is left out); over 20, the 20
-    with the most changed lines (ties by path). [(path, {its names})]."""
+    plan's `production_paths`; a file with no added or removed line cannot be cited and is left out), every one of
+    them. A2: more than 20 is exit 2, `diff_too_large: split the change` (review.md §3): no file is dropped from what
+    a reviewer must look at. [(path, {its names})]."""
     blocks = PLAN_BLOCK.findall(plan_text or "")
     try:
         contract = json.loads(blocks[0]) if len(blocks) == 1 else {}
@@ -2223,10 +2452,14 @@ def files_to_look_at(diff_text, plan_text):
     gate = sibling("gate_receipt")
     if not hasattr(gate, "is_production"):
         raise BadInput("gate_receipt.py has no is_production: the changed production files cannot be told")
+    # SA m15: the old path counts too: a production file renamed (with edits) into tests/ or docs/ is still looked at
     prod = [(path, names, count) for path, names, count in file_changes(diff_text)
-            if count and gate.is_production(path, declared)]
+            if count and any(gate.is_production(name, declared) for name in sorted(set(names) | {path}))]
     if len(prod) > LOOK_CAP:
-        prod = sorted(prod, key=lambda item: (-item[2], item[0]))[:LOOK_CAP]
+        raise BadInput(f"diff_too_large: split the change — it changes {len(prod)} production files, more than the "
+                       f"{LOOK_CAP} a reviewer can be held to look at (review.md §3, §7): write "
+                       "`unblock[T4] stuck digest=<digest>: diff_too_large — split the change` and split the task "
+                       "(unblock.md)")
     return [(path, names) for path, names, _ in sorted(prod, key=lambda item: item[0])]
 
 
@@ -2259,6 +2492,27 @@ def looked_at(ctx, block, required):
     return seen
 
 
+def journal_lines(path):
+    """R8: the journal's lines as every script counts them (_journal.lines_of: split on LF only, a CRLF's CR dropped),
+    so a line index of build_prompt.call_index is an index here. Exit 2 when _journal.py has no lines_of."""
+    lines_of = getattr(sibling("_journal"), "lines_of", None)
+    if lines_of is None:
+        raise BadInput("_journal.py has no lines_of: the journal cannot be split as the other scripts split it")
+    return lines_of(journal_text(path))
+
+
+def journal_text(path):
+    """R8: the journal file's text as stored (_journal.read_journal, newline="": a lone CR is no line break). Exit 2
+    when it cannot be read."""
+    reader = getattr(sibling("_journal"), "read_journal", None)
+    if reader is None:
+        raise BadInput("_journal.py has no read_journal: the journal cannot be read as the other scripts read it")
+    text = reader(path)
+    if text is None:
+        raise BadInput(f"cannot read journal {path}")
+    return text
+
+
 def journal_expected(args):
     """--journal (required): the REQUEST, SPEC and DECISIONS blocks this seat had to be sent, built by build_prompt.py
     from the journal's lines before this seat's newest `call:` line (build_prompt.call_index; all of them before it
@@ -2271,7 +2525,7 @@ def journal_expected(args):
     if missing:
         raise BadInput(f"build_prompt.py has no {', '.join(missing)}: the blocks sent cannot be bound to the journal "
                        "(review.md §8)")
-    lines = read(args.journal, "journal").splitlines()
+    lines = journal_lines(args.journal)
     until = helpers["call_index"](lines, run=args.run_dir, answer=args.answer)   # the seat's NEWEST call: line
     out = {}
     for name, helper in (("REQUEST", "request_block"), ("SPEC", "spec_block"), ("DECISIONS", "decisions_block")):
@@ -2285,24 +2539,39 @@ def journal_expected(args):
 
 def stale_seat(journal, seat):
     """E2E-2 (review.md §8, merge): why this seat no longer reviews the task's request, or None. Its newest `call:`
-    line (build_prompt.call_index by its run directory or answer file) must be in the journal, and no line after it
+    line (build_prompt.call_index by its run directory or answer file) must be in the journal, and no entry after it
     may change the request (build_prompt.request_changing: a `request:`, a `steer:` other than `steer: land=merge|pr`,
-    an `unblocked:` that is no approval or resume) or be a newer `spec:` or `narrowed:` line."""
+    an `unblocked:` that is no approval or resume) or be a newer `spec:` or `narrowed:` entry. A1: the journal is read
+    as whole entries (build_prompt.journal_entries): a line that continues an entry is read with it, so an approval
+    followed by a continuation line is a change of the request, as done_check.py and next_step.py read it.
+    R1 (SA m16): a `root_cause:` entry after the seat's `call:` line makes the seat stale too: it was not reviewed
+    as the bug fix it is (ROOT-CAUSE)."""
     bp = builder()
-    index, changing, entry = (getattr(bp, name, None) for name in ("call_index", "request_changing", "entry_of"))
-    if index is None or changing is None or entry is None:
-        raise BadInput("build_prompt.py has no call_index, request_changing or entry_of: a seat cannot be bound to the "
-                       "journal (review.md §8)")
-    lines = read(journal, "journal").splitlines()
+    index, changing, entry, entries = (getattr(bp, name, None) for name in
+                                       ("call_index", "request_changing", "entry_of", "journal_entries"))
+    if index is None or changing is None or entry is None or entries is None:
+        raise BadInput("build_prompt.py has no call_index, request_changing, entry_of or journal_entries: a seat cannot "
+                       "be bound to the journal (review.md §8)")
+    lines = journal_lines(journal)
     at = index(lines, run=seat.get("run_dir"), answer=seat.get("answer_file"))
     if at is None:
         return (f"no `call:` line of the journal names its run directory or answer file "
                 f"({seat.get('answer_file')}): write the seat's `call:` line before the merge")
-    for k in range(at + 1, len(lines)):
-        prefix, _ = entry(lines[k])
-        if prefix in ("spec", "narrowed") or changing(lines[k]):
-            return (f"journal line {k + 1} (`{prefix}:`) changes the request after this seat's `call:` line "
+    # the entries from the seat's `call:` line on; that line's own entry (with its continuation lines) is skipped
+    opens = [k for k in range(at, len(lines)) if entries(lines[k])]      # a line that opens an entry by itself
+    after = entries("\n".join(lines[at:]))
+    skip = 1 if opens and opens[0] == at else 0
+    starts = opens[skip:] if len(opens) == len(after) else [None] * (len(after) - skip)
+    for k, (prefix, text) in zip(starts, after[skip:]):
+        if prefix in ("spec", "narrowed") or changing((prefix, text)) or (prefix is None and changing(text)):
+            where = f"journal line {k + 1}" if k is not None else "a journal entry"
+            return (f"{where} (`{prefix}:`) changes the request after this seat's `call:` line "
                     f"(line {at + 1}): review again (station 5) with prompts built from the journal as it is now")
+        if prefix == "root_cause":
+            where = f"journal line {k + 1}" if k is not None else "a journal entry"
+            return (f"{where} (`root_cause:`) is written after this seat's `call:` line (line {at + 1}): the seat did "
+                    "not review the change as the bug fix it is (ROOT-CAUSE, review.md §5); `root_cause:` is written "
+                    "before the review call: review again (station 5) and check the new answer")
     return None
 
 
@@ -2438,6 +2707,8 @@ def plan_lists_text(plan_path, diff_path, signatures_path=None, derived_path=Non
 
 
 def run_plan_lists(args):
+    # A2: the 20-production-file limit is checked before any call (review.md §3), here as in `check`
+    files_to_look_at(read(args.diff, "numbered diff"), read(args.plan, "plan"))
     return plan_lists_text(args.plan, args.diff, args.signatures, args.derived_signatures), 0
 
 
@@ -2657,7 +2928,7 @@ def main(argv):
     check.add_argument("--base", metavar="SHA")
     check.add_argument("--head", metavar="SHA", help="the reviewed head, for `head:` citations (default: HEAD of --repo)")
     check.add_argument("--mobile", action="store_true",
-                       help="ask the four STORE items (implied when the receipt's `store:` line is not `not applicable`)")
+                       help="ask the six STORE items (implied when the receipt's `store:` line is not `not applicable`)")
     check.add_argument("--first", metavar="FILE",
                        help="the check output of the first answer; required for, and only for, a `-retry` answer")
     check.add_argument("--agent", help="optional: must equal the agent of the run's `preflight.py wrap --agent`")

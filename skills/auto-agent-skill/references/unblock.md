@@ -22,7 +22,7 @@ Check in order and take the **first** row that matches.
 | 10 | The gate is `BLOCKED`, or `UNVERIFIED` for another reason (oracle inconclusive, an oracle or mutation run that hit its 3600 s cap and shows as `timeout`…), and the case is neither a direct exit (the list below: a disputed `SEC-001` or `SEC-002` hit, a pre-existing store `Critical`, proof that needs a device this machine lacks, …) nor one of the three under "Gate results that are not ladder cases" below | `gate_failed` (copy the gate's reason, ≤ 200 characters) |
 | 11 | The rework loop of `review.md` §11 is exhausted or stopped early | `audit_rejected` |
 | 12 | The work run timed out | `stuck: agent run timed out` |
-| 13 | The diff is too large to review, by exactly the limits of `review.md` §3: the whole diff over 400 KB; or, leaving out dependency lock files, over 200 KB or over 3,000 changed lines (added plus removed) | `stuck: diff_too_large` |
+| 13 | The diff is too large to review, by exactly the limits of `review.md` §3: the whole diff over 400 KB; or, leaving out dependency lock files, over 200 KB or over 3,000 changed lines (added plus removed); or more than 20 changed production files (`check_review.py plan-lists` or `check` exits 2 with `diff_too_large: split the change`); or, at station 1, a plan whose `files_to_change` holds more than 20 production files (`check_plan.py selfcheck` exits 2 with `diff_too_large`) | `stuck: diff_too_large` |
 | 14 | The work run ended cleanly without changing anything | `stuck: no_change` |
 | 15 | `budget.py … --gate-dir` exits 3: the same failure digest 3 times in a row | `stuck: same failure 3 times in a row` |
 | 16 | Anything else | `stuck: unclassified failure` |
@@ -60,7 +60,7 @@ Evidence that **could** be produced here and was not is different: the gate is `
 
 `quota` is not `blocked`: the session stops and a later session resumes the task in the state it was in. Every other failure climbs the ladder.
 
-**Failure digest:** computed, never written by hand. `budget.py` (section "Budget of a root task") with `--gate-dir "$G"` for a red gate, or `--log <the failing command's output file>` for any other failure, prints `digest: <12 hex>`: the sha256 of the receipt's reasons and the failing commands' last 20 lines, with paths, hex strings and digits normalised. Copy it onto the `unblock[T#]` line. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
+**Failure digest:** computed, never written by hand. `budget.py` (section "Budget of a root task") with `--gate-dir "$G"` for a red gate, or `--log <the failing command's output file>` for any other failure, prints `digest: <12 hex>`: the sha256 of the receipt's reasons and the last 20 lines of each failing gate run (`cmd-<n>`, `scan-<tool>`, `sast-<tool>`, `dependants`, `char-<n>`, `oracle`, `mutation-auto`, `mutation-AC-<n>`, the newest `-r<k>` of each), with paths, hex strings and digits normalised. Copy it onto the `unblock[T#]` line. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
 
 ## T2 to T5 — the next step by class
 
@@ -70,7 +70,7 @@ Each step writes one line to the task journal:
 unblock[T3] <class> digest=<digest>: <what was done, ≤ 300 characters>
 ```
 
-`<class>` is the class of T1 (`gate_failed`, `infra`, `flaky_test`, …); `budget.py` counts the steps by it.
+`<class>` is the class of T1, one word (`gate_failed`, `infra`, `flaky_test`, …): a `stuck: <why>` class is written `stuck`, and `<why>` opens the text, `unblock[T4] stuck digest=<digest>: diff_too_large — split the change`. `budget.py` counts the steps by it, and `next_step.py do journal` checks this form.
 
 "Already tried" looks only at lines **after** the latest `unblocked:` line that carries the user's words, or the latest `ladder reset:` line. When the gate has just been `CLEAR` (or `BLOCKED` with only waiting reasons, `gate.md`, "How the result is computed") and the new failure is a red gate not caused by a conflict, write `ladder reset: gate cleared after the last unblock step` and count from the start again.
 
@@ -123,12 +123,12 @@ After T3, go **straight to T5** when either holds:
 
 ### T4 — Split
 
-Split into at most 4 subtasks by the rules of `plan.md` §9: the subtasks have **disjoint** file sets; if the task cannot be divided that way, do not split. Write one `split:` line per subtask in the root journal, and start each subtask's journal with `request: subtask of <root slug> — <title>` (`SKILL.md`, journal table). In addition:
+Split into at most 4 subtasks by the rules of `plan.md` §9: the subtasks have **disjoint** file sets; if the task cannot be divided that way, do not split. Write one `split:` line per subtask in the root journal, and start each subtask's journal with `request: subtask of <root slug> — <title>` (`SKILL.md`, journal table). Then write `state: <current> → split — <n> subtasks` in the root journal: the root waits in `split`, and `next_step.py` drives the first subtask that is not `done`, each through every station. The root moves `state: split → done — <n> subtasks done` only when every subtask is `done`; from `split` it goes nowhere else but `blocked` (T5) or `ready` (re-plan). In addition:
 
 - No subtask that "only writes the red test".
 - Each subtask must pass its own gate and review. An independent subtask starts from a clean branch of the base; a dependent subtask starts from its prerequisite's head, with a stacked PR (`plan.md` §9).
 
-Go to T5 when: the task was already split and still fails (`decomposition did not fix this failure`); the task is itself a subtask (`subtask depth limit reached`); or no valid split plan can be made.
+Go to T5 when: the task was already split and still fails (`decomposition did not fix this failure`); the task is itself a subtask (`subtask depth limit reached`: `unblock[T5] stuck digest=<digest>: diff_too_large — subtask depth limit reached` for a diff too large); or no valid split plan can be made.
 
 ### T5 — The final decision, then the end
 
@@ -161,7 +161,7 @@ Tried: <the relevant unblock[T#] lines>
 
 The eight stop reasons, with exactly these names: `dependency`, `merge_conflict`, `stuck`, `gate_failed`, `budget_exceeded`, `needs_human`, `infra`, `audit_rejected`. `quota` is not among them (the session stops, the task is not `blocked`), and neither are `flaky_test` and `timeout` (a flake is fixed or ends as `needs_human`; a timeout ends as `needs_human` at once).
 
-Later the user comes back with instructions → write `unblocked: N<k>[, N<k>…] — <their words>`, naming the ids of the `needs_human:` lines those words answer (`SKILL.md`, journal table). An approval, or a human's word that handed-over work is done (an area run done elsewhere, a consumer confirmed, a post-merge watch ended), is written in the approval form `unblocked: N<k> — approved by <human>` instead, nothing after the name; only an answer to a question keeps the user's words. The line resets the ladder and the budget, and opens a new plan wave if the words changed direction (`plan.md` §7).
+Later the user comes back with instructions → write `unblocked: N<k>[, N<k>…] — <their words>`, then `state: blocked → ready — unblocked: <their words>`, naming the ids of the `needs_human:` lines those words answer (`SKILL.md`, journal table). An approval, or a human's word that handed-over work is done (an area run done elsewhere, a consumer confirmed, a post-merge watch ended), is written in the approval form `unblocked: N<k> — approved by <human>` instead, nothing after the name; only an answer to a question keeps the user's words. The line resets the ladder and the budget, and opens a new plan wave if the words changed direction (`plan.md` §7).
 
 ## Resolving conflicts
 
@@ -185,13 +185,13 @@ Two identical `no_change` lines in a row → do not run a third time on that run
 ## Budget of a root task
 
 - **10 unblock steps.** Each T2, T3 or T4 step counts 1; `quota`, `infra` and T5 do not count.
-- **3 hours of active session time**: the time between each `session: start` and its `session: end`, minus the waits for other agents (parallel calls count once) and minus the wall time of the gate's own registered runs — every `cmd-<n>`, `scan-<tool>`, `dependants`, `char-<n>`, `oracle`, `mutation-auto` and `mutation-AC-<n>` run directory under a `$G` whose `receipt.json` holds its `receipt.txt`'s sha256 and lists that run's `started` and `exit` files, and whose head a `gate:` line names, from its `started` file to its `exit` file, each capped at its own limit (`gate_total_minutes` for `cmd-<n>`, 3600 s for the rest) and cut at the first journal line written inside it. Any other run, a run with no `exit` file, or a directory that is gone, takes nothing off. Time between sessions is not counted. Because the journal is your own writing, `budget.py` also computes it from the run register: every run of yours extends the active time, and a call's wait is read from the run directory its `call:` line names (`run=`); the larger of the two counts.
+- **Active session time by tier: XS and S 2 hours, M 3 hours, L 6 hours** (a tier not known yet counts as M; `budget.py` reads it from the newest plan self-check and the newest verified receipt, the higher of the two): the time between each `session: start` and its `session: end`, minus the waits for other agents (parallel calls count once) and minus the wall time of the gate's own registered runs — every `cmd-<n>`, `scan-<tool>`, `dependants`, `char-<n>`, `oracle`, `mutation-auto` and `mutation-AC-<n>` run directory under a `$G` whose `receipt.json` holds its `receipt.txt`'s sha256 and lists that run's `started` and `exit` files, and whose head a `gate:` line names, from its `started` file to its `exit` file, each capped at its own limit (`gate_total_minutes` for `cmd-<n>`, 3600 s for the rest) and cut at the first journal line written inside it. Any other run, a run with no `exit` file, or a directory that is gone, takes nothing off. Time between sessions is not counted. Because the journal is your own writing, `budget.py` also computes it from the run register: every run of yours extends the active time, and a call's wait is read from the run directory its `call:` line names (`run=`); the larger of the two counts.
 - **24 hours of wall-clock time**, waits and the time between sessions included, from the journal's first line; `task_wall_hours: <n>` in `.aas/config` can only lower it. A task past it is spent whatever its steps and minutes: `budget.py` prints `needs_human: task open over <n> h wall-clock`.
-- All three count from the `request:` line (the wall clock from the journal's first line), or from the latest `unblocked:` line that carries the user's words.
+- All three count from the `request:` line (the wall clock from the journal's first line), or from the latest `unblocked:` line that carries the user's words. An approval or a resume (`SKILL.md`, journal table, `unblocked:`) never resets the budget or the ladder, nor does a line that opens like a resume but is not exactly its form.
 - **1 level** of subtasks.
 - A task with n subtasks: the session time is multiplied by `1 + min(n−1, 3)/2`, that is from 1 to 2.5 times. The number of unblock steps is not multiplied. The subtasks spend the root's budget: their unblock steps and active minutes are added to the root's.
 
-You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`). For a subtask, run it on the **root** task's journal: it reads each subtask journal a `split:` line names (or `--subtask-journal <file>`, repeatable), counts their steps and minutes with the root's, and takes n from the subtask journals that exist. It prints the failure's `digest:`. Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min)` with the numbers of its last line, and the `needs_human: task open over <n> h wall-clock` line when it printed one, and go to T5. Exit 3 → T1 row 15.
+You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`). For a subtask, run it on the **root** task's journal: it reads each subtask journal a `split:` line names (or `--subtask-journal <file>`, repeatable), counts their steps and minutes with the root's, and takes n from the subtask journals that exist. It prints the failure's `digest:` and `remaining: steps <k>, active <m> min, wall <h> h` (`next_step.py` shows the same). Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min, wall <h>/<n> h)` with the numbers of its last line, and the `needs_human: task open over <n> h wall-clock` line when it printed one, and go to T5. Exit 3 → T1 row 15.
 
 ## Freezing the whole repo
 

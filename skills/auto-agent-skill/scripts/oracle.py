@@ -112,7 +112,11 @@ For each test the script:
   1. runs `cmd` on the reverted tree: it must FAIL, by name, for the stated reason.
      A run that exits non-zero with a build or import error (SyntaxError,
      ImportError, error[E…], cannot find symbol…) is compile_red, even when
-     the runner then reports 0 tests; a run that exits 0 after running a test
+     the runner then reports 0 tests — except a SyntaxError raised inside a
+     test (JSON.parse, ast.parse): when tests ran, a line names this test as
+     failed, no other build sign is present and nothing says a test file
+     failed to load (`Test suite failed to run`, `ERROR collecting` …), it is
+     an ordinary red (`mutate` reads it as a kill the same way); a run that exits 0 after running a test
      is a vacuous test, whatever else its output says. Otherwise a line of
      the output must name the test as failed (the kill rule of `mutate`
      below): a line that names it as passed is a vacuous test too (another
@@ -120,8 +124,40 @@ For each test the script:
   2. runs it there once more: a pass, a failure without red_signal, or the
      test named as passed means the test is flaky; again a line must name it
      as failed;
-  3. runs the same `cmd` on the head tree: it must PASS, by name, and must
-     have executed at least one test.
+  3. runs the same `cmd` on the head tree twice: each run must PASS, by
+     name, and must have executed at least one test. A test green on the
+     first run and not on the second is flaky on HEAD: UNVERIFIED
+     (`… is flaky on HEAD — green once, then <why> on the rerun`). The
+     second run must execute the test, never replay a cached result: it
+     runs with `-count=1` added to GOFLAGS (Go's test cache off); a command
+     whose build tool keeps a test cache that only its command line turns
+     off (gradle without `--rerun-tasks`/`--no-build-cache`, bazel without
+     `--nocache_test_results`) is UNVERIFIED before the rerun (`the HEAD
+     rerun may be a cache replay; give the test command <flag>`), and a rerun
+     whose output shows a cached result (`ok <pkg> (cached)`, `(cached)
+     PASSED`, a gradle test task `UP-TO-DATE`/`FROM-CACHE`, `N actionable
+     tasks:` with none executed) is UNVERIFIED (`the HEAD rerun was a cache
+     replay, not a run`).
+A compile_red is the one red the plan's red_signal cannot state; it stays
+`--compile-red` (block by default) except in one case, proven instead of
+assumed: every compiler diagnostic of the reverted run (an `error:`/`error[E…]`/
+`error TS…`/`error CS…`/`Error:`/`e:` line, a Go `<file>.go:<l>:<c>:` line, a
+Maven `[ERROR] <file>:[l,c]` line; summaries such as `could not compile`
+aside) names an unknown symbol (cannot find function `x`, `undefined: X`,
+`cannot find symbol` + `symbol: method x`, `Unresolved reference x`,
+`cannot find 'x' in scope`, `has no exported member 'x'`, `The name 'x' does
+not exist`, `use of undeclared identifier 'x'`, `Method not found: 'x'` …),
+the test file and each symbol's file are of a compiled language (Go, Rust,
+Java, Kotlin, Scala, Swift, C#, F#, C, C++, Objective-C, Dart, TypeScript),
+and every such symbol is a public top-level declaration this diff adds
+(gate_receipt.py's SIGNATURES, the rule of $EV/signatures-derived.txt; a
+name a removed line declares does not count). Then, after the HEAD runs,
+the test must kill a mechanical mutant of `mutate --auto` (at most 12 per
+file, picked as there) in each file that declares one of its symbols, on
+the HEAD tree, and pass again on the unmutated tree. Proven, it prints
+`oracle: red: compile (new symbols: <names>) — <test>, killed mutant(s)
+<file>:<line> <op>` and counts as red (the result line names it); not
+proven, it is a compile_red like any other.
 "By name" means the test's whole title, after colour codes are removed: the
 name not preceded by a letter, digit, `_` or `-`, and followed by the end of
 the line, by a mark such as `(`, `[`, `:` or `)`, or by spaces and then a mark
@@ -129,7 +165,8 @@ or a status word (FAIL, PASS, ERROR, ok, skip, `with data set`). So `adds` is
 not named by the title `adds negative numbers`.
 
 Result line and exit code:
-  oracle: red_green=proven                         0
+  oracle: red_green=proven                         0  (`; red: compile (new symbols) for <tests>` added
+                                                       when a new-symbol compile red was proven)
   oracle: skipped (no production changes)          0  (and the spec lists no test)
   warning: oracle: compile_red; behavioral_red_unproven   0 (only with --compile-red warn; block is the default)
   BLOCKED: oracle: ...                             2  (vacuous test (also: the named test
@@ -142,7 +179,9 @@ Result line and exit code:
                                                        a new Rust module's tests cannot be kept)
   UNVERIFIED: oracle: inconclusive (...)           3  (timeout or kill, 0 tests ran, setup failed,
                                                        name not found, a red run with no line
-                                                       naming the test as failed, not green on HEAD,
+                                                       naming the test as failed, not green on HEAD
+                                                       (either of its two runs: flaky on HEAD), a HEAD
+                                                       rerun that may be or was a cache replay,
                                                        a test file whose tests are not read)
 Usage error, bad spec, a refused --pass-env, git error or interruption by a
 signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
@@ -227,6 +266,11 @@ comments is never mutated), one operator each:
     negate` (`!(<expr>)`, a comparison, `&&` or `||` at the expression's top
     level, no `?:`, one value): the same seven languages, also instead of
     null;
+    `return string -> empty` also in Python, Ruby, Lua, JavaScript,
+    TypeScript, PHP, Dart and Groovy (r9): a return of one non-empty
+    single- or double-quoted literal (in JS/TS also a template literal with
+    no `${`), its quotes emptied (`return 'home'` -> `return ''`), instead
+    of null;
     `return nil -> error`: Go's last `nil` of a `return` in a top-level func
     whose one-line signature ends in an `error` result (as many values as
     results), replaced by `errors.New("aas mutant")`, or `fmt.Errorf(…)`,
@@ -326,6 +370,65 @@ COMPILE_RED = [
     r"SyntaxError", r"ImportError", r"ModuleNotFoundError", r"Cannot find module", r"undefined: \w+",
     r"unresolved (import|reference)", r"does not exist in the current context",
 ]
+# SA m19 (r9): a SyntaxError a test raises while it runs (JSON.parse of an empty string, ast.parse) is a test failure,
+# not a build that failed. Read so only when a test ran and failed by name, no other COMPILE_RED sign is present and
+# nothing says the test file failed to load (runtime_syntax_error).
+LOAD_ERROR = [
+    r"Test suite failed to run", r"ERROR collecting", r"\[(?:build|setup) failed\]", r"ImportError while",
+    r"Error while loading", r"Failed to load", r"failed to load", r"SyntaxError while", r"Unable to load",
+    r"unittest\.loader", r"_FailedTest", r"Error: Cannot find", r"while importing",
+]
+# H3 (r9): a compile_red that names only public symbols this diff adds, in a compiled language, is the one
+# compile_red the oracle can still prove: the tests of a new API cannot build against the base. It counts as a red
+# only when the test then kills a mechanical mutant in each file that declares one of those symbols (new_symbol_red).
+COMPILED_EXT = (".go", ".rs", ".java", ".kt", ".kts", ".scala", ".swift", ".cs", ".fs", ".c", ".h", ".cc", ".cpp",
+                ".cxx", ".hpp", ".hh", ".m", ".mm", ".dart", ".ts", ".tsx", ".mts", ".cts")
+# A compiler diagnostic line (an error, never a warning). Each one must name an unknown symbol (UNKNOWN_SYMBOL), or
+# be a summary line (COMPILE_SUMMARY); any other diagnostic keeps the compile_red as it is.
+COMPILE_DIAG = [
+    re.compile(r"\berror(?:\[E\d+\])?:\s"), re.compile(r"\berror (?:TS|CS)\d+\b"), re.compile(r"^e: "),
+    re.compile(r"\bError: "), re.compile(r"^(?:vet: )?\S+\.go:\d+(?::\d+)?: "),
+    re.compile(r"^\[ERROR\] \S+:\[\d+,\d+\] "), re.compile(r"^\[error\] \S+\.scala:\d+"),
+]
+COMPILE_SUMMARY = [
+    re.compile(r"^error: could not compile\b"), re.compile(r"^error: aborting due to\b"),
+    re.compile(r"Compilation failed\b"), re.compile(r"^\[ERROR\] COMPILATION ERROR"),
+    re.compile(r"^\S+\.go:\d+(?::\d+)?: too many errors$"), re.compile(r"^\d+ errors? generated\.?$"),
+    re.compile(r"^error: \S+ command failed with exit code \d+"),
+]
+UNKNOWN_SYMBOL = [
+    # Rust
+    re.compile(r"cannot find (?:function|value|type|struct|trait|macro|module|crate|attribute macro|derive macro|"
+               r"tuple struct or tuple variant|struct, variant or union type|unit struct, unit variant or constant) "
+               r"`(?:[\w:]+::)?(\w+)!?`"),
+    re.compile(r"unresolved import `(?:[\w:]+::)?(\w+)`"),
+    re.compile(r"failed to resolve: (?:use of undeclared (?:type|crate or module) `(\w+)`|could not find `(\w+)` in)"),
+    re.compile(r"no (?:method|function|associated item|variant or associated item) named `(\w+)` found"),
+    # Go
+    re.compile(r"has no field or method (\w+)"), re.compile(r"\bundefined: (?:\w+\.)?(\w+)\s*$"),
+    # Kotlin, Scala
+    re.compile(r"Unresolved reference:?\s*['`]?(\w+)"), re.compile(r"not found: (?:value|type|object|method) (\w+)"),
+    re.compile(r"value (\w+) is not a member of"),
+    # Swift
+    re.compile(r"cannot find (?:type )?'(\w+)' in scope"), re.compile(r"has no member(?: named)? '(\w+)'"),
+    # TypeScript, JavaScript modules
+    re.compile(r"Cannot find name '(\w+)'"), re.compile(r"has no exported member(?: named)? '(\w+)'"),
+    re.compile(r"Property '(\w+)' does not exist on type"), re.compile(r"does not provide an export named '(\w+)'"),
+    # C#
+    re.compile(r"The name '(\w+)' does not exist in the current context"),
+    re.compile(r"does not contain a definition for '(\w+)'"),
+    re.compile(r"The type or namespace name '(\w+)' could not be found"),
+    # C, C++, Objective-C
+    re.compile(r"use of undeclared identifier '(\w+)'"), re.compile(r"call to undeclared function '(\w+)'"),
+    re.compile(r"'(\w+)' was not declared in this scope"), re.compile(r"no member named '(\w+)' in"),
+    re.compile(r"implicit declaration of function '(\w+)'"),
+    # Dart
+    re.compile(r"(?:Method|Getter|Setter) not found: '(\w+)'"), re.compile(r"Undefined name '(\w+)'"),
+    re.compile(r"The (?:method|getter|setter|function) '(\w+)' isn't defined"), re.compile(r"Type '(\w+)' not found"),
+]
+JAVA_CANNOT_FIND = re.compile(r"cannot find symbol")
+JAVA_SYMBOL_LINE = re.compile(r"^\s*(?:\[ERROR\]\s*)?symbol:\s+(?:(?:static\s+)?(?:method|variable|class|interface|enum|"
+                              r"record|constructor)\s+)?(\w+)")
 # Signs that the command executed nothing ...
 NO_TESTS = [
     r"\b0 passed; 0 failed\b", r"\brunning 0 tests\b", r"\bno tests ran\b", r"\bNO TESTS RAN\b",
@@ -1161,6 +1264,164 @@ def blob(root, commit, path):
     return done.stdout.decode().strip() if done.returncode == 0 else None
 
 
+def compile_symbols(out):
+    """The unknown symbols a compile_red output names, in order; None when a compiler diagnostic of it names no
+    unknown symbol (a type error, a syntax error, a missing file or package: not a new API) or none is named."""
+    lines, names = plain_lines(out), []
+    for i, line in enumerate(lines):
+        if not (any(rx.search(line) for rx in COMPILE_DIAG) or matches(COMPILE_RED, line)):
+            continue
+        if any(rx.search(line) for rx in COMPILE_SUMMARY):
+            continue
+        found = None
+        for rx in UNKNOWN_SYMBOL:
+            m = rx.search(line)
+            if m:
+                found = next(g for g in m.groups() if g)
+                break
+        if found is None and JAVA_CANNOT_FIND.search(line):
+            for later in lines[i + 1:i + 5]:                  # javac: the source line, the caret, then `symbol:`
+                m = JAVA_SYMBOL_LINE.match(later)
+                if m:
+                    found = m.group(1)
+                    break
+        if found is None:
+            return None
+        names.append(found)
+    return names or None
+
+
+def added_symbols(root, base, head, files):
+    """{name: path}: the top-level public declarations (gate_receipt.py's SIGNATURES, the rule of
+    $EV/signatures-derived.txt) on the lines this diff adds to `files`, less every name a removed line of those files
+    declares (a moved or changed declaration is not new). {} when gate_receipt.py does not import."""
+    try:
+        import gate_receipt  # noqa: E402  (imported here only: it imports this module on its own use)
+        signatures = gate_receipt.SIGNATURES
+    except Exception:  # noqa: BLE001 — no derivation, no exemption (the compile_red stays as it is)
+        return {}
+    added, removed = {}, set()
+    for path in sorted(files):
+        diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, head, "--",
+                   path, cwd=root)
+        for line in diff.split("\n"):
+            if line.startswith(("+++", "---")) or not line[:1] in ("+", "-"):
+                continue
+            text = line[1:]
+            for pattern, top in signatures:
+                m = pattern.match(text)
+                if m and not (top and text[:1].isspace()):
+                    name = next(g for g in m.groups() if g)
+                    if line[0] == "+":
+                        added.setdefault(name, path)
+                    else:
+                        removed.add(name)
+                    break
+    return {name: path for name, path in added.items() if name not in removed}
+
+
+def new_symbol_red(test, out, added):
+    """{name: path} when the reverted-tree output of `test` is a compile_red caused only by symbols this diff adds
+    (`added`, from added_symbols) to files of a compiled language, and the test itself is in one; else None."""
+    if not test["test_path"].endswith(COMPILED_EXT):
+        return None
+    names = compile_symbols(out)
+    if not names or any(n not in added or not added[n].endswith(COMPILED_EXT) for n in names):
+        return None
+    return {n: added[n] for n in names}
+
+
+def new_symbol_proof(test, files, candidates, tree, base, head, clean, timeout, env):
+    """The mutation proof of a new-symbol compile red, on the HEAD tree (set up, `clean` its state after setup): in
+    each of `files`, a mechanical mutant (mutate --auto's, at most AUTO_MAX per file, picked as there) that this
+    test kills, and that it passes again on the unmutated tree. Return ([`<path>:<line> <op>`, …], None) or
+    (None, why not)."""
+    ac = test.get("ac_ref") or "red"
+    by_ac, proofs = {ac: [test]}, []
+    for path in sorted(files):
+        mine = candidates.get(path) or []
+        if not mine:
+            return None, f"no mechanical mutant in {path}"
+        chosen = pick_mutants({path: mine}, AUTO_MAX)
+        hit = None
+        for i, mutant in enumerate(chosen, 1):
+            label = f"{test['name']}: new-symbol mutant {i}/{len(chosen)} {path}:{mutant['line']} {mutant['op']}"
+            entry = {"file": path, "line": mutant["line"], "op": mutant["op"], "killed_by": [],
+                     "result": "inconclusive"}
+            try:
+                kills = auto_one(entry, mutant, tree, base, by_ac, [ac], timeout, env, label,
+                                 lambda: restore_state(tree, head, clean, keep=path))
+                problem = put_back(tree, head, mutant, clean)
+            except Unclean as err:
+                return None, str(err)
+            if kills and not problem:
+                problem = recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label)
+            if problem:
+                return None, problem
+            say(f"  {label}: " + ("killed" if entry["result"] == "killed" else entry["result"]))
+            if entry["result"] == "killed":
+                hit = mutant
+                break
+        if hit is None:
+            return None, f"{test['name']} killed none of the {len(chosen)} mutant(s) tried in {path}"
+        proofs.append(f"{path}:{hit['line']} {hit['op']}")
+    return proofs, None
+
+
+# SA M3 (r9): a test result a build tool replayed from its cache instead of running the test (go test, bazel, gradle).
+CACHE_REPLAY = [
+    re.compile(r"^ok\s+\S+\s+\(cached\)"),                                  # go test
+    re.compile(r"\(cached\)\s+PASSED\b"),                                     # bazel test
+    re.compile(r"^> Task \S*test\S* (?:UP-TO-DATE|FROM-CACHE)\s*$", re.I),       # gradle, a test task
+    re.compile(r"^\d+ actionable tasks?: (?!.*\bexecuted\b)"),                 # gradle, no task executed
+]
+
+
+def rerun_env(env):
+    """The environment of the second HEAD run: Go's test cache off (`-count=1` in GOFLAGS; a `-count` on the
+    command line still wins, and a go command that has no such flag ignores it)."""
+    env = dict(os.environ if env is None else env)
+    env["GOFLAGS"] = (env.get("GOFLAGS", "") + " -count=1").strip()
+    return env
+
+
+def cache_replay(out):
+    """The first output line that shows a cached test result rather than a run, or None."""
+    for line in plain_lines(out):
+        if any(rx.search(line.strip()) for rx in CACHE_REPLAY):
+            return line.strip()
+    return None
+
+
+def runtime_syntax_error(name, out):
+    """True when the only COMPILE_RED sign of a failed run is a SyntaxError raised inside a test that ran and failed
+    by name (SA m19): a test failure, not a build or load error."""
+    return (re.search(r"SyntaxError", out) is not None
+            and not matches([p for p in COMPILE_RED if p != r"SyntaxError"], out)
+            and not matches(LOAD_ERROR, out) and not ran_no_tests(out)
+            and (matches(SOME_TESTS, out) or re.search(r"(?m)^\s*(?:#|ℹ)\s*(?:tests|fail) [1-9]\d*\s*$", out))
+            and failure_line(name, out) is not None)
+
+
+def build_failed_run(name, code, out):
+    """A run that exits non-zero with a build or import error (compile red / the mutant does not build)."""
+    return code != 0 and matches(COMPILE_RED, out) and not runtime_syntax_error(name, out)
+
+
+def head_problem(name, code, out):
+    """Why one run of `name` on the HEAD tree is not green, as (detail, reason); None when it is green by name."""
+    if code is None or killed(code):
+        why = "timeout" if code is None else f"killed by a signal, exit {code}"
+        return f"not green on HEAD ({why})", f"is not green on HEAD: {why}"
+    if ran_no_tests(out):
+        return f"the command ran no test on HEAD (exit {code})", "0 tests ran"
+    if code != 0:
+        return f"not green on HEAD (exit {code})", f"is not green on HEAD: exit {code}"
+    if not named(name, out):
+        return "exit 0 on HEAD but the runner output does not name this test", "not found in the runner output"
+    return None
+
+
 def oracle(args, timeout, setup, tests, guards, production_paths, root, work, env):
     reverted_tree, head_tree = os.path.join(work, "reverted"), os.path.join(work, "head")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
@@ -1239,6 +1500,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     if set_up("reverted", reverted_tree):
         return 3
     compile_red = False
+    new_symbols, added = {}, None   # H3: test name -> {symbol: file} of a compile_red caused only by new symbols
     for test in tests:
         name, cmd, red_signal = test["name"], test["cmd"], test["red_signal"]
 
@@ -1253,7 +1515,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
             return 3
         # A failed build or import is compile red even when the runner then reports 0 tests collected.
         # A command that exits 0 is never compile red, whatever its output says.
-        build_failed = code != 0 and matches(COMPILE_RED, out)
+        build_failed = build_failed_run(name, code, out)
         if not build_failed and ran_no_tests(out):
             print(f"  {name}: the command ran no test on the reverted tree (exit {code})\n{tail(out)}")
             print(f"UNVERIFIED: oracle: inconclusive (0 tests ran for {name})")
@@ -1263,8 +1525,16 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
             print(f"BLOCKED: oracle: vacuous test — {name} still passes after reverting production changes")
             return 2
         if build_failed:
-            compile_red = True
             print(f"  {name}: compile_red on the reverted tree (exit {code})")
+            if added is None:
+                added = added_symbols(root, base, head, [p for p in reverted if p.endswith(COMPILED_EXT)])
+            symbols = new_symbol_red(test, out, added)
+            if symbols:
+                new_symbols[name] = symbols
+                print(f"  {name}: the build fails only on symbols this diff adds: "
+                      + ", ".join(f"{n} ({p})" for n, p in symbols.items()))
+            else:
+                compile_red = True
         else:
             if red_signal not in out:
                 print(f"  {name}: red (exit {code}) but the output lacks the planned red_signal\n{tail(out)}")
@@ -1297,27 +1567,60 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
 
     if set_up("HEAD", head_tree):
         return 3
+    head_clean = tree_state(head_tree) if new_symbols and not compile_red else None
     for test in tests:
         name, cmd = test["name"], test["cmd"]
-        code3, out3 = run(cmd, head_tree, timeout, f"{name}: run on the HEAD tree", env)
-        if code3 is None or killed(code3):
-            why = "timeout" if code3 is None else f"killed by a signal, exit {code3}"
-            print(f"  {name}: not green on HEAD ({why})\n{tail(out3)}")
-            print(f"UNVERIFIED: oracle: inconclusive ({name} is not green on HEAD: {why})")
-            return 3
-        if ran_no_tests(out3):
-            print(f"  {name}: the command ran no test on HEAD (exit {code3})\n{tail(out3)}")
-            print(f"UNVERIFIED: oracle: inconclusive (0 tests ran for {name})")
-            return 3
-        if code3 != 0:
-            print(f"  {name}: not green on HEAD (exit {code3})\n{tail(out3)}")
-            print(f"UNVERIFIED: oracle: inconclusive ({name} is not green on HEAD: exit {code3})")
-            return 3
-        if not named(name, out3):
-            print(f"  {name}: exit 0 on HEAD but the runner output does not name this test\n{tail(out3)}")
-            print(f"UNVERIFIED: oracle: inconclusive ({name} not found in the runner output)")
-            return 3
-        print(f"  {name}: green on HEAD")
+        # H2 (r9): two runs on HEAD; a test that is not green either time is not proven green.
+        for attempt in (1, 2):
+            which = "run on the HEAD tree" if attempt == 1 else "run 2 on the HEAD tree"
+            if attempt == 2:
+                # SA M3 (r9): the rerun must execute the test. Go's test cache is turned off through GOFLAGS; a
+                # build tool whose cache only the command line can turn off must carry its flag.
+                flag = cache_flag(cmd)
+                if flag:
+                    print(f"  {name}: green on the first HEAD run; the rerun could replay that cached result "
+                          f"(the command lacks {flag})")
+                    print(f"UNVERIFIED: oracle: inconclusive ({name}: the HEAD rerun may be a cache replay; give "
+                          f"the test command {flag})")
+                    return 3
+            code3, out3 = run(cmd, head_tree, timeout, f"{name}: {which}", env if attempt == 1 else rerun_env(env))
+            problem = head_problem(name, code3, out3)
+            replay = cache_replay(out3) if attempt == 2 and not problem else None
+            if replay:
+                print(f"  {name}: the second HEAD run replayed a cached result: {replay}\n{tail(out3)}")
+                print(f"UNVERIFIED: oracle: inconclusive ({name}: the HEAD rerun was a cache replay, not a run; "
+                      "give the test command a flag that turns the test cache off)")
+                return 3
+            if problem and attempt == 1:
+                print(f"  {name}: {problem[0]}\n{tail(out3)}")
+                why = f"0 tests ran for {name}" if problem[1] == "0 tests ran" else f"{name} {problem[1]}"
+                print(f"UNVERIFIED: oracle: inconclusive ({why})")
+                return 3
+            if problem:
+                print(f"  {name}: green on the first HEAD run, then {problem[0]} on the second\n{tail(out3)}")
+                print(f"UNVERIFIED: oracle: inconclusive ({name} is flaky on HEAD — green once, then "
+                      f"{problem[1]} on the rerun)")
+                return 3
+        print(f"  {name}: green on HEAD (twice)")
+
+    proven_new = []
+    if new_symbols and not compile_red:
+        # H3: each new-symbol compile red is proven by a kill in every file that declares one of its symbols.
+        problem = restore_state(head_tree, head, head_clean)
+        candidates = auto_candidates(root, base, head, production_paths) if not problem else {}
+        for test in tests:
+            symbols = new_symbols.get(test["name"])
+            if not symbols:
+                continue
+            proofs, why = (None, problem) if problem else new_symbol_proof(
+                test, set(symbols.values()), candidates, head_tree, base, head, head_clean, timeout, env)
+            if not proofs:
+                print(f"  {test['name']}: the build fails only on new symbols, but no mutation proof: {why}")
+                compile_red = True
+                break
+            proven_new.append(test["name"])
+            say(f"oracle: red: compile (new symbols: {', '.join(symbols)}) — {test['name']}, killed mutant(s) "
+                f"{'; '.join(proofs)}")
 
     if compile_red:
         if args.compile_red == "block":
@@ -1325,7 +1628,8 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
             return 2
         print("warning: oracle: compile_red; behavioral_red_unproven")
         return 0
-    print(f"oracle: red_green=proven ({len(tests)} test(s), each red without the change and green with it)")
+    print(f"oracle: red_green=proven ({len(tests)} test(s), each red without the change and green with it"
+          + (f"; red: compile (new symbols) for {', '.join(proven_new)}" if proven_new else "") + ")")
     return 0
 
 
@@ -1837,6 +2141,25 @@ def return_spans(path, text, bare, strings=False):
 
 
 STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)+"')
+# r9 (X2): in the null languages where both quote kinds make a string (and JS/TS template literals with no `${`), a
+# return of one non-empty string literal gets `return string -> empty` (its own quotes, emptied) instead of
+# `return -> <null>`, which these returns never got (`return 'home'` had no mutant at all). C# and Scala are left
+# out: their `'x'` is a char, and `''` would not build.
+QUOTED_STRING_RETURN = (".py", ".pyi", ".rb", ".lua", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+                        ".php", ".dart", ".groovy")
+QUOTED_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)+"|\'(?:[^\'\\\n]|\\.)+\'')
+TEMPLATE_LITERAL = re.compile(r"`(?:[^`\\$\n]|\\.|\$(?!\{))+`")
+TEMPLATE_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def quoted_string_return(path, expr):
+    """True when `expr` is one non-empty string literal in a QUOTED_STRING_RETURN language: single or double quotes
+    (no triple quote, no prefix such as f or r), or in JS/TS a template literal with no `${…}`."""
+    if not path.endswith(QUOTED_STRING_RETURN):
+        return False
+    return bool(QUOTED_LITERAL.fullmatch(expr) or (path.endswith(TEMPLATE_EXT) and TEMPLATE_LITERAL.fullmatch(expr)))
+
+
 BOOL_TOP = re.compile(CMP + r"|&&|\|\|")
 
 
@@ -1873,8 +2196,12 @@ def return_mutants(path, text, bare):
     its value_mutants instead (null does not build against a primitive or a non-null result)."""
     null = next((word for exts, word in NULL_OF if path.endswith(exts)), None)
     found = []
-    for start, end, code in return_spans(path, text, bare, strings=path.endswith(LITERAL_RETURN)):
+    quoted = path.endswith(QUOTED_STRING_RETURN)
+    for start, end, code in return_spans(path, text, bare, strings=path.endswith(LITERAL_RETURN) or quoted):
         expr = text[start:end].strip()
+        if quoted and quoted_string_return(path, expr):
+            found.append((start, "return string -> empty", start, end, expr[0] * 2))
+            continue
         if not code[:1].strip() and not STRING_LITERAL.fullmatch(expr):
             continue                                   # starts with a string but is more than one literal
         value = value_mutants(path, expr, code.strip(), start, end)
@@ -2088,7 +2415,7 @@ def run_ac(ac, ac_tests, tree, timeout, env, label, between=None):
             raise Unclean(problem)
         if code is None or killed(code):
             unclear.append(f"{name}: {'timeout' if code is None else f'killed, exit {code}'}")
-        elif code != 0 and matches(COMPILE_RED, out):
+        elif build_failed_run(name, code, out):
             unclear.append(f"{name}: the mutant does not build")
         elif code != 0 and failure_line(name, out):
             return "killed", name

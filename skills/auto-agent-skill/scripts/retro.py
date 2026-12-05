@@ -36,8 +36,10 @@ Output: markdown (or JSON with --json): a first line
 minutes and calls by kind and by the skill file or script an item names,
 then the top 10 items by cost, each with the task slugs it occurred in.
 Every output line passes through the credential list of _secrets.py and
-the SEC-002 rule (memory.secret_spans: the value a secret-like name is given,
-quoted or not); a hit becomes `[REDACTED]`, and absolute paths become `<path>`.
+the SEC-002 rule (_secrets.secret_spans: the value a secret-like name is given,
+quoted or not); a hit becomes `[REDACTED]` (a text _secrets.has_secret_value
+flags with no value span to cut out becomes `[REDACTED]` whole), and absolute
+paths become `<path>`.
 Tier XS writes no retro at station 7 (SKILL.md, the tier table); its
 journal is still read when the user runs this over `.aas/tasks/`. Nothing is sent
 anywhere: --out writes FILE (and prints the first line), otherwise the
@@ -45,7 +47,8 @@ retro goes to standard output.
 
 Exit codes: 0 written; 2 bad input (no journal, an unreadable or unknown
 path, a named journal with no `request:` line, a journal line that carries
-a journal prefix but no readable time (budget.py's parser: it is never
+a journal prefix but no readable time, or a timed prefix line that does
+not start at column 0 (budget.py's parser, _journal's reader: it is never
 dropped silently), a bad --since, an unwritable --out).
 """
 import json
@@ -59,7 +62,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import budget  # noqa: E402  (journal parsing: one parser for both scripts)
 from _secrets import CREDENTIALS  # noqa: E402
-from memory import secret_spans  # noqa: E402  (SEC-002 values, one rule with memory.py)
+from memory import has_secret_value, secret_spans  # noqa: E402  (_secrets.py's free-text SEC-002 rule, G2)
 
 KINDS = ("tool", "rule", "reviewer", "env", "wait")
 DASH = r"\s+(?:—|--|-)\s+"
@@ -96,8 +99,16 @@ def redact_sec002(text):
     return text
 
 
+def values_left(text):
+    return [(a, b) for a, b in secret_spans(text) if text[a:b] != "[REDACTED]"]
+
+
 def clean(text):
-    return ABS_PATH.sub("<path>", redact_sec002(SECRET.sub("[REDACTED]", text)))
+    uncut = has_secret_value(text) and not secret_spans(text)    # flagged, but with no value span to cut out
+    text = redact_sec002(SECRET.sub("[REDACTED]", text))
+    if uncut or values_left(text):       # fail closed: the whole text goes
+        return "[REDACTED]"
+    return ABS_PATH.sub("<path>", text)
 
 
 def deep_clean(value):
@@ -181,11 +192,10 @@ def derived_items(slug, entries):
 
 
 def journal_items(path, required):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError as err:
-        raise BadInput(f"cannot read {path}: {err.strerror}")
+    try:        # R8: split on "\n" only, as every other reader of the journal does
+        lines = budget.read_journal(path)
+    except budget.BadInput as err:
+        raise BadInput(f"{path}: {err}")
     if not required and not any((m := budget.LINE.match(line)) and m.group(2).startswith("request:")
                                 for line in lines):
         return None

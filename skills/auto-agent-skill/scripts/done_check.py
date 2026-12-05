@@ -3,15 +3,20 @@
 `merge_blockers` list that decides whether `land: merge` may merge.
 
 Usage:
-  done_check.py --journal FILE --merged FILE --receipt FILE --ev DIR
+  done_check.py --journal FILE [--merged FILE] --receipt FILE --ev DIR
                 --head SHA --fingerprint SHA256
                 (--ci-file FILE --pr-file FILE | --no-forge REASON) [--repo DIR]
                 [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
                 [--verdict $EV/merge-verdict-r<k>.json]...
   done_check.py pii-scan PATH...     (B9: the personal-data scan of the evidence)
+  done_check.py report-check REPORT --done-check FILE --receipt FILE [--journal FILE] [--repo DIR]
+                                     (r9 B3: $EV/report.md against its tier and line 1)
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
-  --merged         $EV/review-merged.json, as `check_review.py merge` printed it
+  --merged         $EV/review-merged.json, as `check_review.py merge` printed it;
+                   left out only when the task has none (blocked or stopped
+                   before its review ended): the item `no review result`, and
+                   no review result is claimed (E2E minor 3)
   --receipt        the gate receipt of the head being reported ($G/receipt.txt);
                    receipt.json beside it must hold its sha256
                    (`gate_receipt.py`), or an item is added
@@ -26,8 +31,9 @@ Usage:
                    `running` (one has not finished), `none` (no check ran;
                    an empty file is `none`)
   --pr-file        $EV/pr-view.json: `gh pr view <n> --json
-                   state,headRefOid,reviews,mergeable`. Its `headRefOid` must
-                   be --head. The latest APPROVED, CHANGES_REQUESTED or
+                   state,headRefOid,reviews,mergeable,body`. Its `headRefOid`
+                   must be --head; its `body` must be $EV/pr-body.md,
+                   whitespace normalised (r9 B3; no `body`: an item). The latest APPROVED, CHANGES_REQUESTED or
                    DISMISSED review of each author decides; each latest
                    CHANGES_REQUESTED adds an item
   --ignore-review  LOGIN=REASON: an account whose feedback does not count
@@ -59,8 +65,8 @@ Usage:
                    the journal's .aas/) is read: when it has a remote, an
                    item is added unless a `needs_human: open the pull
                    request …` line exists
-  --bug            the task fixes a bug (also assumed when the journal has
-                   a `root_cause:` line)
+  --bug            the task fixes a bug (also assumed with `bugfix=y` on the
+                   newest spec: line, or a `root_cause:` line)
   --add ITEM       an item only you can see. Items can be added, never removed.
   --verdict FILE   the independent merge verdict, `check_review.py verdict`'s
                    output saved as $EV/merge-verdict-r<k>.json (repeatable;
@@ -181,12 +187,38 @@ relative to --ev, or absolute) must still have its sha256, or `evidence
 changed after the gate: <file>` is an item; the journal only grows, so its
 recorded hash must be that of a prefix of the current journal.
 
+Bug fix (R1, round 9). The newest spec line carries `bugfix=y|n` exactly once
+(else the item `spec: add bugfix=y|n`); `bugfix=n` while a `request:` line or a
+REQUEST_REF file of its `request_ref=` holds a bug word (BUG_WORDS: fix, bug,
+crash, error, broken, regression, does not work, lỗi, sửa lỗi, hỏng, không
+chạy) is an item unless a `decision:` line names `bugfix`. A bug fix needs
+repro.txt or `repro: not run — <reason>`.
+
+REQUEST_REF (R4). Each seat's `request_ref_sha256` must be, once each, the sha256
+of the block body (build_prompt.prompt_block) of every file the spec line in
+force at its `call:` line names as `request_ref=<file> sha256=<hash>` (saved in
+$EV with that sha256), and nothing else; a copy with a credential redacted
+counts when that `call:` line names each redacted line.
+
 continuous_deploy. The newest spec line must say `continuous_deploy=no
 (<file>|none)`; with --repo the cited file must exist in the receipt's base,
-and no CI definition there may run on a push to the base branch (`base=` of
-the spec line) while it deploys, publishes or releases. Otherwise the merge
-blocker `continuous_deploy unconfirmed: <why>` (`yes` is `the base deploys
-continuously`).
+and no CI definition there that deploys, publishes or releases may run
+unattended on the base branch (`base=` of the spec line): on a `push` to it
+(branch filters read), `merge_group`, `workflow_run` (unless its `branches`
+filter leaves the base out), `schedule` or `repository_dispatch` (r9 B1), or with
+an `on:` or branch filter in a form not read here (SA m8: it runs). Deploys:
+DEPLOY_WORDS (deploy words, and commands that ship without one: s3 sync,
+kubectl apply, docker push, gh-pages, …), or a reusable workflow it calls that
+does (`./.github/workflows/<file>` followed; another repository's: cannot
+tell; SA m9). A deployer with no workflow on the base (a PaaS file: vercel.json,
+netlify.toml, wrangler.toml, fly.toml, render.yaml, app.yaml, heroku.yml,
+railway.*, amplify.yml…; a Procfile with app.json, runtime.txt, .buildpacks
+or project.toml beside it, or with a `web:` or `release:` process; an Argo CD or
+Flux manifest) is `continuous_deploy: cannot tell`, unless the human-written
+.aas/config holds `continuous_deploy: no`. R11: that line, and
+`trusted_authors:`, count only when .aas/config is the file preflight.py read
+(its sha256 is `config_sha256` of $EV/preflight.json) and is not in the diff. Otherwise the merge blocker `continuous_deploy unconfirmed: <why>` (`yes`
+is `the base deploys continuously`).
 
 Tiers. The receipt's `diff:` line gives the tier. On `tier: S` or `tier: XS`
 the merged result `PASS (tier S, one reviewer)` or `PASS (tier XS, one
@@ -220,13 +252,27 @@ external consumer of a published contract, plan.md) is a merge blocker.
 
 Post-merge watch. When the receipt's risk areas include OBS or ROLLOUT, the
 journal must hold `needs_human: post-merge watch of <signals> for
-<duration>`. That line is the hand-over of the watch: it need not be closed
-for DONE, and it is always a merge blocker.
+<duration> — abort when <metric> <threshold>` (r9, F5: a watch line with no
+`— abort when` threshold is an item). That line is the hand-over of the
+watch: it need not be closed for DONE, and it is always a merge blocker; a
+`state: … → done` line while it is open is an item (r9 B6).
 
 Other merge blockers: an area DATA, API or ROLLOUT that the receipt's `tier
 reasons:` line says the plan promoted; a receipt line `PERF: indicative`; a
-seat of the merged result whose `effort` is `low` (the one Grok retry), or a
-merged result that records no `effort`.
+seat of the merged result whose `effort` is `low` (the one Grok retry; r9 A3:
+an item too, a transport failure and not a seat, until a human's `review the
+diff — …` line is approved after the newest review: line), or a merged result
+that records no `effort`; a `decision:` line whose `user_visible=` or
+`changes_ac=` is not exactly `n` (r9 B2); with `--verdict` (closing step 5.3,
+after the report), `report: <problem>` for each part of its tier that
+$EV/report.md lacks (report_problems: line 1 as report_first_line, `— XONG` …
+under vi; line 2's same_account badge after a stand-in; line 3's gate:, CI:,
+independence: and a next step of the list that fits line 1; the sections as
+`## <n>. <title>` headings outside code fences (SA m14), in order, titled in
+the report language — vi under report_lang vi or auto with a Vietnamese
+request, en under en; a blocked task's `[blocked]` and `Tried:` lines;
+Merged result: above XS; Evidence:, naming the bundle and the evidence branch
+above XS, whose aas-evidence/<slug> @ <sha> commit must be in the checkout).
 
 The receipt is never rewritten after the review (gate.md step 4). A receipt
 that says `GATE BLOCKED` with the line `lock is the only blocking reason`
@@ -254,11 +300,16 @@ except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
 for <AREA>` line, `run a dependency audit …` for DEP, written after the
 newest `gate:` line shows the run was done elsewhere; it stays a merge
 blocker); `PERF`
-needs a `load test:` line in $EV/pr-body.md (section 5); `UI` needs the
+needs a `load test:` line in $EV/pr-body.md (section 5) and a `needs_human:
+run load test <what> — <where>` line (r9 B5: an item without it; the merge
+blocker `load test not run` until it is closed in the approval form after the
+newest `gate:` line); `UI` needs the
 receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok keyboard=ok`
-(gate_receipt.py checks the logs; any other value is an item). ROLLOUT or OBS
+(gate_receipt.py checks the logs; any other value is an item), and `text-scale=ok`
+and `rtl=ok` when the line names them (r9: the repo ships localisation or RTL files). ROLLOUT or OBS
 needs the non-empty lines `rollout stages:` and `abort when:`, DATA `engine:`
-and `replica lag:`, in the `## Operations` section of $EV/pr-body.md; a
+and `replica lag:`, PERF, RELY or ROLLOUT `slo:` and `abort when:` (r9, F5), in
+the `## Operations` section of $EV/pr-body.md; a
 placeholder value (none, n/a, TBD, -, ?, <…>) is no value (an item); a DATA
 value `unknown`/`not known`/`unsure`, or a placeholder, is the merge blocker
 `merge risk DATA: cannot tell` (B8).
@@ -267,10 +318,33 @@ Adopted PRs (task `pr-<n>`, B7): the run_logged.py run directory pr-<n>.run/
 (`gh pr view <n> --json …,number,…,author`, exit 0, in $EV or the newest
 $ROOT/.aas/tasks/land-*.evidence/) gives the author, never a bare JSON file;
 unless it is the gh user (run directory gh-user.run/ of `gh api user`) or a bot
-(`is_bot`) listed in .aas/config `trusted_authors:`, an `unblocked: run code of
-PR #<n> by <author> — approved by <human>` line, or a `needs_human: run code of
-PR #<n> by <author> …` closed in that approval form, must come before the first
-`gate:` or `red_seen:` line; else, or without that file, an item.
+(`is_bot`) listed in .aas/config `trusted_authors:`, both an `unblocked: run code
+of PR #<n> by <author> — approved by <human>` line and a `needs_human: run code
+of PR #<n> by <author> …` closed in that approval form must come before the
+first `gate:` or `red_seen:` line and, by their time stamps, before the first
+run directory of the task started after pr-<n>.run/ (TA m11: in $EV, the gate
+directory or $RUNS; a gh command and an agent call aside); else, or without
+that file, an item.
+
+Commits (r9 B4, SA m13): every commit of `git log <receipt base>..--head` in the
+checkout, merge commits and both parents included (an adopted PR: minus the
+commits of its taken-over head, `headRefOid` of pr-<n>.run/; minus what
+origin/<base> holds) carries `Task: <slug>` (the
+journal's name) in its last paragraph, and no subject starts WIP, fixup!,
+squash! or amend!; else an item per commit, and an item when they cannot be
+read.
+
+Store demo account (r9 B7): when the receipt's `store:` line is not `not
+applicable` and the diff base..head touches sign-in (SIGN_IN_PATH on a
+changed path, SIGN_IN_CODE on an added line), a `needs_human: provide a store
+demo account — …` line is needed (an item without it, the merge blocker
+`store demo account not provided` until it is closed in the approval form after
+the newest `gate:` line: R2, SA m12).
+
+Evidence bundle (E2E H3): above tier XS, $EV/bundle/ holds pieces 1, 2, 4, 5
+and 8 (`<nn>-<name>.md`), 7 above tier S, 3 when a big decision was voted, 6
+with proof images; each missing one is an item. `tier S` is a merge blocker as
+`tier XS` is.
 
 Tier XS (B9, B11): every `call: review` answer with text needs its check
 file $EV/<answer stem>.check.json; a check file that is not JSON, or one of a
@@ -315,7 +389,11 @@ a reading of the spec, request, requirement or issue. Its votes:
     order and counts for the first vote round; every later call is not.
 A vote is one JSON object {"question": "Q<n>", "vote": <n>, "most_conservative":
 <n>, …} (`option` is read as `vote`); a vote of 0, or not among the line's
-options, is missing, and its file is the recorded reason. The winner: an option with 2 votes; otherwise the
+options, is missing, and its file is the recorded reason. With one other
+agent's vote counted, the third is excused only by a recorded reason: a
+failed vote call, a vote file with no valid vote, or a `reviewer_down:` line
+of that agent with no `reviewer_up:` of it before the newest call of the
+deciding round (r9 B2). The winner: an option with 2 votes; otherwise the
 `most_conservative` named by 2 voters; otherwise undecided, which needs a
 `needs_human: decide Q<n> …` line. The decision's `chosen: (<n>)` must be the
 winner, and its `votes:` must show each counted voter's option.
@@ -323,9 +401,17 @@ winner, and its `votes:` must show each counted voter's option.
 `red_signal_amended:` lines count only after the newest `plan_approved:`;
 two for the same test is an item.
 
+Journal entries (R8, round 9): read by scripts/_journal.py alone
+(read_journal, journal_entries; split on LF only): an entry opens only at
+column 0, with nothing but an optional time stamp before a known prefix; any
+other line continues the entry above it, so a continuation line never forges
+an approval, and an entry written over several lines is read whole (an
+approval or a resume must still be one line).
+
 Prints one JSON object: `report` (DONE or NOT DONE), `report_first_line`
 (the report's line 1: NOT DONE, DONE, or DONE WITH WATCH when every open
-needs_human line is a `post-merge watch` line), `missing`,
+needs_human line is a `post-merge watch` line), `handover_token` (the
+`handover:` line's token: DONE, DONE_WITH_WATCH or NOT DONE; r9 B6), `missing`,
 `merge_blockers`, `merge_verdict`, `merge_ok`, every needs_human line with
 its id, and what was read.
 Save it as `$EV/done-check.json`.
@@ -335,6 +421,7 @@ DONE); 2 usage error, or a file that cannot be read or parsed.
 """
 import argparse
 import contextlib
+import datetime
 import fnmatch
 import glob
 import gzip
@@ -347,15 +434,42 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 sys.dont_write_bytecode = True                   # imports beside this script never leave a __pycache__ in the skill
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import locked_files  # noqa: E402  (the CI definition list, one place)
 
-LINE = re.compile(r"^(?:\S+\s+)?(state|needs_human|unblocked|narrowed|review|vote_self|decision|repro|root_cause|"
-                  r"red_signal_amended|plan_approved|handover|CI|call|reviewer_down|spec|session|tmp|merge_verdict|gate|"
-                  r"red_seen)"
-                  r":\s*(.*)$")
+OWN_PREFIXES = ("state", "needs_human", "unblocked", "narrowed", "review", "vote_self", "decision", "repro",
+                "root_cause", "red_signal_amended", "plan_approved", "handover", "CI", "call", "reviewer_down",
+                "reviewer_up", "spec", "session", "tmp", "merge_verdict", "gate", "red_seen", "request", "plan_round")
+import _journal  # noqa: E402  (R8: the one entry reader of the scripts; no reader of done_check's own)
+
+
+def read_journal(path):
+    """The journal's text as stored (R8: `_journal.read_journal`, newline="": a lone CR stays inside its line)."""
+    text = _journal.read_journal(path)
+    if text is None:
+        raise BadInput(f"cannot read journal {path}")
+    return text
+
+
+def journal_of(text):
+    """[(prefix, text)] of done_check's own prefixes, each entry whole: `_journal.journal_entries` (R8, round 9), the
+    one reader every script uses. An entry opens only at column 0 with nothing but an optional time stamp before a
+    known prefix; any other line, a line that holds `unblocked:` after other words included, continues the entry
+    above it. Lines are split on LF only. So a continuation line never forges an approval, a `needs_human:` or a
+    `call:` line, and an approval or a resume must still be one line (is_approval reads the whole entry)."""
+    return [(prefix, body) for prefix, body in _journal.journal_entries(text) if prefix in OWN_PREFIXES]
+
+
+def journal_lines(text):
+    """The journal's physical lines with their line ends, split on LF only (R8), in the order and number
+    `_journal.lines_of` counts them, so an index of `journal_entries(…, with_index=True)` is an index here."""
+    parts = re.split(r"(?<=\n)", text)
+    return parts[:-1] if parts and parts[-1] == "" else parts
+
+
 PASSING = ("Consensus PASS", "PASS after adjudication")
 TIER_S = "PASS (tier S, one reviewer)"
 TIER_XS = "PASS (tier XS, one reviewer)"
@@ -380,7 +494,7 @@ def s1_predicate(name):
 # The needs_human: line each resume form ends, and no other.
 OWN_STOP = {"quota": re.compile(r"^quota exhausted\b", re.I), "infra": re.compile(r"^restore\s+\S", re.I),
             "t3": re.compile(r"^T3 needs a fresh session\b", re.I)}
-BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+(\S.*)$")
+BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+(\S.*)$", re.S)     # B8: an entry may span lines
 # The needs_human: lines that carry a human approval.
 APPROVAL = {"human_only": r"approve the diff of\s", "hard_lock": r"approve the locked-file diff\s",
             "one_reviewer": r"review the diff [—–-]+ only\s", "callers": r"audit the callers\s",
@@ -412,8 +526,17 @@ NO_VERDICT = "no independent merge verdict on this head"
 # Agent -> provider; the agents are preflight.py's (its AGENTS table), `agy` is antigravity's CLI name.
 PROVIDER_OF = {"claude": "anthropic", "grok": "xai", "antigravity": "google"}
 AGENT_ALIAS = {"agy": "antigravity"}
-DEPLOY_WORDS = re.compile(r"(?i)\b(?:deploy|publish|release)\w*")
+DEPLOY_WORDS = re.compile(
+    r"(?i)\b(?:deploy|publish|release)\w*"
+    # SA m9: commands that ship with no deploy word in them
+    r"|\b(?:aws\s+s3\s+(?:sync|cp|mv)|gsutil\s+(?:-m\s+)?(?:cp|rsync)|az\s+storage\s+blob\s+(?:upload|sync)"
+    r"|kubectl\s+(?:apply|replace|set\s+image|rollout)|helm\s+(?:upgrade|install)|terraform\s+apply|pulumi\s+up"
+    r"|docker\s+(?:push|buildx\s+build\b[^\n]*--push)|gh-pages|ghp-import|twine\s+upload|vercel\s+[^\n]*--prod"
+    r"|git\s+push\s+(?:heroku|dokku|production|prod)\b|rsync\s|scp\s|eb\s+(?:create|use|swap)|cap\s+production)")
 UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md section 3, required items (C9)
+# r9 (C, E): items gate_receipt.py adds to the `ui measures:` line when the HEAD tree ships localisation files
+# (text-scale) or an RTL locale (rtl); when the line names one, it is held to the same rule as the five above
+UI_MEASURES_OPTIONAL = ("text-scale", "rtl")
 XS_ASKED = ("PLAN-TEST", "PLAN-COMPLETENESS")    # check_review.py's XS_ITEMS: the tier XS seat's plan items
 CI_GREEN, CI_NEUTRAL = {"SUCCESS"}, {"SKIPPED", "NEUTRAL"}
 CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"}
@@ -664,7 +787,7 @@ def yaml_value(raw):
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
         body = raw[1:-1]
         return body.replace("''", "'") if raw[0] == "'" else body.replace('\\"', '"')
-    return re.split(r"\s+#", raw, 1)[0].strip()
+    return re.split(r"\s+#", raw, maxsplit=1)[0].strip()
 
 
 def child_block(lines, at):
@@ -977,13 +1100,44 @@ def journal_checkout(journal_path):
     return root if found.returncode == 0 else None
 
 
-def config_of(journal_path, repo):
-    """The keys of $ROOT/.aas/config that decide who may receive the source: ($ROOT from the journal's
-    <root>/.aas/tasks/<slug>.md, else --repo). No file: the defaults."""
+def config_path(journal_path, repo):
+    """$ROOT/.aas/config ($ROOT from the journal's <root>/.aas/tasks/<slug>.md, else --repo), or None."""
     tasks = os.path.dirname(os.path.abspath(journal_path))
     aas = os.path.dirname(tasks)
     root = os.path.dirname(aas) if os.path.basename(tasks) == "tasks" and os.path.basename(aas) == ".aas" else repo
-    keys, path = {}, os.path.join(root, ".aas", "config") if root else None
+    return os.path.join(root, ".aas", "config") if root else None
+
+
+def config_trust(journal_path, repo, ev, checkout, base, head):
+    """None when the trust keys of .aas/config (`continuous_deploy: no`, `trusted_authors:`) may be honoured, else
+    why not (R11, SA m10): the file must be the one preflight.py read at station 0 — its sha256 equal to
+    `config_sha256` of $EV/preflight.json (null there: no file then, so none may exist now) — and it must not be
+    in the diff base..head. Agents never edit .aas/config; a line written after the preflight is not a human's
+    as far as the files show."""
+    path = config_path(journal_path, repo)
+    try:
+        pre = json.loads(read(os.path.join(ev, "preflight.json"), "preflight.json"))
+    except (BadInput, ValueError):
+        return "no readable $EV/preflight.json records the sha256 of .aas/config (preflight.py check, station 0)"
+    if not isinstance(pre, dict) or "config_sha256" not in pre:
+        return "$EV/preflight.json records no `config_sha256` (run preflight.py check of this version)"
+    now = sha256(path) if path and os.path.isfile(path) else None
+    if now != pre.get("config_sha256"):
+        return ".aas/config is not the file preflight.py read at station 0 (its sha256 differs from preflight.json's " \
+               "`config_sha256`): a human re-runs preflight.py check after editing it"
+    if base and head:
+        changed, why = git_out(checkout, "diff", "--name-only", base, head, "--", ".aas/config")
+        if changed is None:
+            return f"whether the diff touches .aas/config cannot be read ({why})"
+        if changed.strip():
+            return ".aas/config is in the diff"
+    return None
+
+
+def config_of(journal_path, repo):
+    """The keys of $ROOT/.aas/config that decide who may receive the source: ($ROOT from the journal's
+    <root>/.aas/tasks/<slug>.md, else --repo). No file: the defaults."""
+    keys, path = {}, config_path(journal_path, repo)
     if path and os.path.isfile(path):
         for line in read(path, ".aas/config").splitlines():
             found = re.match(r"\s*([a-z_]+)\s*:\s*(.*?)\s*$", line)
@@ -1353,8 +1507,8 @@ class Recheck:
         self.plan_path, self.plan_digest = plan_facts[1], plan_facts[2]
         self.items, self.tmp = [], tempfile.mkdtemp(prefix="done-check-recheck-")
         self.diff = None
-        self.text = read(args.journal, "journal")
-        self.lines = self.text.splitlines(keepends=True)
+        self.text = read_journal(args.journal)
+        self.lines = journal_lines(self.text)           # R8: LF only, as _journal counts the entries' indices
         try:
             self.cr, self.bp = review_tools()
         except Exception as err:            # noqa: BLE001  (fail closed: no re-check, no seat counts)
@@ -1386,11 +1540,11 @@ class Recheck:
         self.base, self.head = base, head
 
     def call_at(self, answer):
-        """The index, in the journal's physical lines, of the newest `call:` line naming the answer file, or None."""
+        """The index, in the journal's physical lines, of the newest `call:` entry naming the answer file, or None
+        (R8: the entries of `_journal.journal_entries`, never a line read on its own)."""
         found = None
-        for i, line in enumerate(self.lines):
-            m = LINE.match(line.rstrip("\r\n"))
-            if m and m.group(1) == "call" and answer and names(answer, m.group(2)):
+        for i, prefix, text in _journal.journal_entries(self.text, with_index=True):
+            if prefix == "call" and answer and names(answer, text):
                 found = i
         return found
 
@@ -1408,6 +1562,65 @@ class Recheck:
                 out[name] = None
                 items.append(f"the {name} block cannot be built from the journal before its `call:` line: {err}")
         return out, items
+
+    def request_refs_sent(self, check, at, who):
+        """R4 (round 9, E2E H2): items where the seat's `request_ref_sha256` is not the REQUEST_REF blocks the spec in
+        force at its `call:` line names (`request_ref=<file> sha256=<hash>`): each saved file in $EV with that
+        sha256, its block body (build_prompt.prompt_block) sent once, nothing else sent; a copy with a credential
+        redacted counts when its `call:` line names each redacted line (reviewers.md)."""
+        entries = _journal.journal_entries(self.text, with_index=True)
+        specs = [text for i, prefix, text in entries if prefix == "spec" and i < at]
+        note = next((text for i, prefix, text in entries if i == at), "")
+        refs = request_refs(specs[-1]) if specs else []
+        got = check.get("request_ref_sha256")
+        if not refs and not got:
+            return []
+        if not isinstance(got, list) or not all(isinstance(g, str) for g in got):
+            return [f"{RECHECK}the check of {who} records no `request_ref_sha256` list, and the spec names "
+                    f"request_ref= {', '.join(n for n, _ in refs)}: check it with --request-ref"]
+        items, left = [], list(got)
+        copies = [v for k, v in enumerate(check.get("argv") or []) if k and (check["argv"][k - 1] == "--request-ref")] \
+            + [a.split("=", 1)[1] for a in check.get("argv") or [] if str(a).startswith("--request-ref=")]
+        root = journal_checkout(self.args.journal) or self.checkout
+        for name, digest in refs:
+            path = ref_path(name, self.args.ev, root)
+            if not path:
+                items.append(f"{RECHECK}the spec's request_ref={name} is not saved in $EV: the REQUEST_REF the seat "
+                             f"of {who} had to be sent cannot be told")
+                continue
+            data = raw(path)
+            if digest and hashlib.sha256(data).hexdigest() != digest:
+                items.append(f"{RECHECK}{os.path.basename(path)} is not the file the spec's request_ref={name} "
+                             "sha256= names: it changed after station 0")
+                continue
+            text = data.decode("utf-8", "replace")
+            try:
+                body = self.bp.prompt_block("REQUEST_REF", text)[0]
+            except Exception:                  # noqa: BLE001  (a credential in it: only a redacted copy was sendable)
+                body = None
+            want = hashlib.sha256(body.encode("utf-8")).hexdigest() if body is not None else None
+            if want in left:
+                left.remove(want)
+                continue
+            copy = next((c for c in copies if os.path.isfile(c) and redacted_copy(
+                text, raw(c).decode("utf-8", "replace"), note)), None)
+            sent = None
+            if copy:
+                try:
+                    sent = hashlib.sha256(self.bp.prompt_block("REQUEST_REF", raw(copy).decode(
+                        "utf-8", "replace"))[0].encode("utf-8")).hexdigest()
+                except Exception:              # noqa: BLE001
+                    sent = None
+            if sent in left:
+                left.remove(sent)
+                continue
+            items.append(f"{RECHECK}the check of {who} was not sent the REQUEST_REF of the spec's request_ref={name} "
+                         "(`request_ref_sha256` holds no sha256 of its block body): build and check again with "
+                         f"--block REQUEST_REF=… and --request-ref {os.path.basename(path)}")
+        if left:
+            items.append(f"{RECHECK}the check of {who} was sent {len(left)} REQUEST_REF block(s) the spec's "
+                         "request_ref= fields do not name")
+        return items
 
     def changed_after(self, checks):
         """Items for every line that changes the request written after the earliest seat's `call:` line (S1): a `spec:`
@@ -1523,6 +1736,7 @@ class Recheck:
                              "`call:` line)")
             if name != "DECISIONS":
                 pinned[f"--{name.lower()}"] = self.write(f"{name.lower()}.txt", body + "\n")
+        items += self.request_refs_sent(check, at, who)
         if "--journal" in (check.get("argv") or []):
             # A5: check_review.py check --journal reads the journal before the seat's `call:` line; the replay gets
             # the journal up to that line, so lines written after it (approvals, resumes, the handover) change nothing
@@ -1754,60 +1968,180 @@ def sources_changed(sources, ev, journal):
     return items
 
 
-def push_to_base(path, text, base):
-    """True unless the CI definition provably runs on no push to the base branch (fail closed)."""
-    if not path.startswith(".github/workflows/"):
-        # A composite action runs only when a workflow calls it; any other CI system runs on push by default.
-        return not (path.startswith(".github/") or os.path.basename(path) in ("action.yml", "action.yaml"))
+# B1 (agy C7): the events that run a workflow on the base with no human in between. `push` honours its branch
+# filters; `workflow_run` its `branches`/`branches-ignore` (of the run that triggers it); `merge_group` (the merge
+# queue of the base), `schedule` and `repository_dispatch` (both run on the default branch, which the base may be)
+# always count.
+BASE_EVENTS = ("push", "merge_group", "workflow_run", "schedule", "repository_dispatch")
+# B1: an auto-deployer that needs no CI workflow: a PaaS that builds from the repo, or a GitOps controller.
+PAAS_FILES = {"vercel.json": "Vercel", "netlify.toml": "Netlify", "wrangler.toml": "Cloudflare",
+              "wrangler.json": "Cloudflare", "wrangler.jsonc": "Cloudflare", "fly.toml": "Fly.io",
+              "render.yaml": "Render", "app.yaml": "App Engine", "app.yml": "App Engine", "heroku.yml": "Heroku",
+              "railway.json": "Railway", "railway.toml": "Railway", "amplify.yml": "AWS Amplify",
+              ".platform.app.yaml": "Platform.sh", "now.json": "Vercel"}
+PROCFILE_PLATFORM = ("app.json", "runtime.txt", ".buildpacks", "project.toml", "heroku.yml", "manifest.yml")
+
+
+UNREAD_ON = "on: (a form not read here)"     # SA m8: an `on:` whose events cannot be read is taken to run (fail closed)
+
+
+def on_events(text):
+    """{event: [lines of its block]} of a GitHub workflow's `on:` (an inline `on: push` or `on: [a, b]` gives each
+    event an empty block; a flow mapping `on: {…}` gives every event word it names an empty block); None when the
+    workflow has no `on:` key. SA m8: a YAML form not read here (a scalar or flow list on the next line, a sequence
+    at the key's own column, an alias, a block that names no event) gives {UNREAD_ON: [None]}: it runs, never
+    "no trigger"."""
     lines = text.splitlines()
     on = next((i for i, l in enumerate(lines) if re.match(r"""^['"]?on['"]?\s*:""", l)), None)
     if on is None:
-        return False                                  # a workflow with no trigger runs on nothing
+        return None
     inline = lines[on].split(":", 1)[1].split("#", 1)[0].strip()
     if inline:
-        return bool(re.search(r"\bpush\b", inline))      # `on: push`, `on: [push, …]`, a flow mapping: not read here
+        if inline.startswith(("&", "*", "!", "|", ">")) or (inline.startswith("[") and not inline.endswith("]")) \
+                or (inline.startswith("{") and not inline.endswith("}")):
+            return {UNREAD_ON: [None]}
+        return {w: [] for w in re.findall(r"[A-Za-z_]+", inline)} or {UNREAD_ON: [None]}
     block = []
     for l in lines[on + 1:]:
-        if l.strip() and not l.startswith((" ", "\t", "#")):
+        if l.strip() and not l.startswith((" ", "\t", "#", "-")):
             break
         block.append(l)
-    push = next((i for i, l in enumerate(block) if re.match(r"""^(\s+)['"]?push['"]?\s*:""", l)), None)
-    if push is None:
-        return False
-    own = len(block[push]) - len(block[push].lstrip())
-    rest = block[push].split(":", 1)[1].split("#", 1)[0].strip()
-    if rest and rest not in ("{}", "null", "~"):
-        return True                                   # a flow mapping: not read here, so it counts as a push
-    body = []
-    for l in block[push + 1:]:
-        if l.strip() and not l.strip().startswith("#") and len(l) - len(l.lstrip()) <= own:
-            break
-        body.append(l)
-    filters = {}
-    key = None
+    events, current, own = {}, None, None
+    for l in block:
+        if not l.strip() or l.strip().startswith("#"):
+            continue
+        indent = len(l) - len(l.lstrip())
+        key = re.match(r"""^\s*['"]?([A-Za-z_]+)['"]?\s*:(.*)$""", l) or \
+            re.match(r"""^\s*-\s*['"]?([A-Za-z_]+)['"]?\s*(?:#.*)?$""", l)
+        if key and (own is None or indent <= own):
+            own, current = indent, key.group(1)
+            events[current] = []
+            rest = key.group(2).split("#", 1)[0].strip() if key.re.groups > 1 else ""
+            if rest and rest not in ("{}", "null", "~"):
+                events[current].append(None)          # a flow mapping, an alias: not read here (counts)
+        elif current is not None and indent > own:
+            events[current].append(l)
+        else:
+            return {UNREAD_ON: [None]}               # `  [push]`, `  push`, anything else: not read here
+    return events or {UNREAD_ON: [None]}
+
+
+def branch_filters(body):
+    """{branches|branches-ignore|tags|tags-ignore|paths|paths-ignore: [patterns]} of an event's block; None when a
+    filter is written in a form not read here (SA m8: a flow list over several lines, an alias, a tag)."""
+    filters, key = {}, None
     for l in body:
         found = re.match(r"""^\s+['"]?(branches|branches-ignore|tags|tags-ignore|paths|paths-ignore)['"]?\s*:\s*(.*)$""", l)
         if found:
             key = found.group(1)
             value = found.group(2).split("#", 1)[0].strip()
+            if value and (value.startswith(("&", "*", "!", "|", ">", "{")) or value.startswith("[") != value.endswith("]")):
+                return None
             filters[key] = [v.strip(" '\"") for v in value.strip("[]").split(",") if v.strip(" '\"")] if value else []
             continue
         item = re.match(r"""^\s+-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$""", l)
         if item and key:
+            if item.group(1).strip().startswith(("*", "&", "!")):
+                return None
             filters[key].append(item.group(1).strip())
-    if base is None:
+        elif l.strip() and not l.strip().startswith("#") and not re.match(r"""^\s+['"]?[A-Za-z_-]+['"]?\s*:""", l):
+            return None                               # a continuation line of a flow list, or another form
+    return filters
+
+
+def base_triggers(path, text, base):
+    """The events by which the CI definition runs on the base with no human in between (fail closed): `push` to the
+    base (branch filters read), `merge_group`, `workflow_run` (unless its `branches` filter leaves the base out),
+    `schedule`, `repository_dispatch`; an `on:` that cannot be read (UNREAD_ON). A CI definition other than a
+    GitHub workflow runs on push by default."""
+    if not path.startswith(".github/workflows/"):
+        # A composite action runs only when a workflow calls it; any other CI system runs on push by default.
+        return [] if (path.startswith(".github/") or os.path.basename(path) in ("action.yml", "action.yaml")) \
+            else ["push"]
+    events = on_events(text)
+    if events is None:
+        return []                                     # a workflow with no `on:` key is no workflow GitHub runs
+    found = [UNREAD_ON] if UNREAD_ON in events else []
+    for event in BASE_EVENTS:
+        if event not in events:
+            continue
+        body = events[event]
+        filters = branch_filters(body) if None not in body and base is not None else None
+        if filters is None:
+            found.append(event)                       # a flow mapping, a filter not read, no base branch: counts
+            continue
+
+        def hit(patterns):
+            return any(fnmatch.fnmatchcase(base, p.replace("**", "*")) for p in patterns)
+        if event in ("push", "workflow_run") and "branches" in filters:
+            runs = hit(filters["branches"])
+        elif event in ("push", "workflow_run") and "branches-ignore" in filters:
+            runs = not hit(filters["branches-ignore"])
+        elif event == "push":
+            runs = not ("tags" in filters or "tags-ignore" in filters)   # only a tags filter: no branch push runs it
+        else:
+            runs = True
+        if runs:
+            found.append(event)
+    return found
+
+
+def push_to_base(path, text, base):
+    """True unless the CI definition provably runs on no push to the base branch, nor on another event that runs on
+    the base unattended (base_triggers; fail closed)."""
+    return bool(base_triggers(path, text, base))
+
+
+def deploy_markers(repo, base, paths):
+    """[(path, platform)] of the base's files that deploy it with no CI workflow (B1): a PaaS file, a Procfile with
+    a platform file beside it, an Argo CD or Flux manifest."""
+    found, names = [], set(paths)
+    for path in paths:
+        name = os.path.basename(path)
+        if name in PAAS_FILES:
+            found.append((path, PAAS_FILES[name]))
+        elif name == "Procfile":
+            near = [os.path.join(os.path.dirname(path), n) for n in PROCFILE_PLATFORM]
+            beside = next((n for n in near if n in names), None)
+            if beside:
+                found.append((path, f"Procfile with {os.path.basename(beside)}"))
+            elif re.search(r"^(?:web|release)\s*:", subprocess.run(
+                    ["git", "-C", repo, "show", f"{base}:{path}"], capture_output=True, text=True,
+                    errors="replace").stdout, re.M):
+                found.append((path, "Procfile with a web or release process (Heroku-style: cannot tell)"))   # SA m9
+    grep = subprocess.run(["git", "-C", repo, "grep", "-l", "-I", "-E",
+                           r"^[[:space:]]*apiVersion:[[:space:]]*['\"]?([a-z.]*toolkit\.fluxcd\.io/|argoproj\.io/)", base, "--",
+                           "*.yaml", "*.yml"], capture_output=True, text=True, errors="replace")
+    if grep.returncode not in (0, 1):
+        found.append(("(git grep)", f"the manifests of the base cannot be read: {grep.stderr.strip()[:80]}"))
+    for line in grep.stdout.splitlines():
+        path = line.split(":", 1)[1] if line.startswith(base + ":") else line
+        found.append((path, "GitOps (Argo CD or Flux)"))
+    return found
+
+
+REUSABLE = re.compile(r"""^\s*(?:-\s*)?uses:\s*['"]?(\S+?/\.github/workflows/[^\s'"@]+\.ya?ml)(?:@\S*)?['"]?""", re.M)
+
+
+def ships_from(path, text, base, paths, git, seen=None):
+    """True when the CI definition deploys, publishes or releases (DEPLOY_WORDS), or calls a reusable workflow of the
+    base that does (SA m9: `uses: ./.github/workflows/<file>`, followed); a string (`cannot tell …`) when it calls one
+    that cannot be read here (another repository's); False otherwise."""
+    if DEPLOY_WORDS.search(text):
         return True
+    seen = (seen or set()) | {path}
+    for target in REUSABLE.findall(text):
+        local = target[2:] if target.startswith("./") else None
+        if local is None or local not in paths:
+            return f"calls the reusable workflow {target[:80]}, which cannot be read here: cannot tell"
+        if local not in seen:
+            called = ships_from(local, git("show", f"{base}:{local}").stdout, base, paths, git, seen)
+            if called:
+                return called
+    return False
 
-    def hit(patterns):
-        return any(fnmatch.fnmatchcase(base, p.replace("**", "*")) for p in patterns)
-    if "branches" in filters:
-        return hit(filters["branches"])
-    if "branches-ignore" in filters:
-        return not hit(filters["branches-ignore"])
-    return not (("tags" in filters or "tags-ignore" in filters))   # only a tags filter: no branch push runs it
 
-
-def deploy_unconfirmed(spec, receipt, repo):
+def deploy_unconfirmed(spec, receipt, repo, config=None, config_why="not compared with the preflight record"):
     """None when `continuous_deploy=no (<file>|none)` holds against the base, otherwise why not."""
     cited = re.search(r"\bcontinuous_deploy=no\s*\(\s*([^()\s]+)\s*\)", spec)
     if not cited:
@@ -1824,12 +2158,26 @@ def deploy_unconfirmed(spec, receipt, repo):
     listed = git("ls-tree", "-r", "--name-only", base)
     if listed.returncode != 0:
         return f"the base {base[:12]} is not in --repo {repo}"
-    for path in listed.stdout.splitlines():
+    paths = listed.stdout.splitlines()
+    for path in paths:
         if not locked_files.matches(path, getattr(locked_files, "CI", [])):
             continue
         text = git("show", f"{base}:{path}").stdout
-        if DEPLOY_WORDS.search(text) and push_to_base(path, text, branch.group(1) if branch else None):
-            return f"{path} on the base runs on a push to the base and deploys, publishes or releases"
+        ships = ships_from(path, text, base, paths, git)
+        events = base_triggers(path, text, branch.group(1) if branch else None) if ships else []
+        if events:
+            return (f"{path} on the base runs on " + ("a push to the base" if events == ["push"] else
+                                                      "`" + "`, `".join(events) + "`")
+                    + (" and deploys, publishes or releases" if ships is True else f" and {ships}"))
+    # B1: a PaaS or GitOps deployer needs no workflow; only the human-written `.aas/config` line rules it out
+    markers = deploy_markers(repo, base, paths)
+    said_no = str((config or {}).get("continuous_deploy", "")).strip().lower() == "no"
+    if markers and not (said_no and config_why is None):
+        return ("continuous_deploy: cannot tell (" + "; ".join(f"{p}: {w}" for p, w in markers[:3])
+                + (f"; {len(markers) - 3} more" if len(markers) > 3 else "")
+                + "): a human merges, unless a human writes `continuous_deploy: no` in .aas/config"
+                # R11: the line counts only in the .aas/config preflight.py read at station 0, unchanged since
+                + (f" (its `continuous_deploy: no` does not count: {config_why})" if said_no else ""))
     return None
 
 
@@ -2077,6 +2425,8 @@ def merge_verdict(args, journal, specs):
 
 OPS_ROLLOUT = ("rollout stages", "abort when")       # B8: ROLLOUT or OBS active
 OPS_DATA = ("engine", "replica lag")                # B8: DATA active; `unknown` is merge risk `cannot tell`
+OPS_SLO = ("slo", "abort when")                       # r9 (F5, Claude C7): PERF, RELY or ROLLOUT active
+WATCH_ABORT = re.compile(r"[—–-]\s*abort when\s+\S", re.I)  # r9 (F5): the watch line carries the abort threshold
 # A label value that says nothing: an item (and, on a DATA label, merge risk `cannot tell`)
 OPS_PLACEHOLDER = re.compile(r"^(?:none|n/?a|tbd|tbc|todo|fixme|tba|-+|—|–|\?+|\.+|<[^>]*>|\[[^\]]*\]|x+)\W*$", re.I)
 # A value that says the writer cannot tell: on a DATA label merge risk `cannot tell`, elsewhere an item
@@ -2141,13 +2491,117 @@ def gh_run(run_dir, wanted, what):
     return out, None
 
 
-def adopted_pr(journal_path, journal, ev, config, root):
+REQUEST_REF = re.compile(r"(?<![\w-])request_ref=([^\s|;,]+)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
+# R1 (round 9): the words of a request that reports a bug; `bugfix=n` beside one needs a `decision:` line on it
+BUG_WORDS = re.compile(r"(?i)\b(?:fix(?:es|ed|ing)?|bug(?:s|gy)?|crash(?:es|ed|ing)?|errors?|broken|regressions?"
+                       r"|does\s+not\s+work|doesn['’]t\s+work)\b"
+                       r"|(?<!\w)(?:sửa\s+)?lỗi(?!\w)|(?<!\w)hỏng(?!\w)|(?<!\w)không\s+chạy(?!\w)")
+
+
+def request_refs(spec):
+    """[(file, sha256 or None)] of the `request_ref=<file> sha256=<hash>` fields of a `spec:` line's text."""
+    return [(m.group(1), (m.group(2) or "").lower() or None) for m in REQUEST_REF.finditer(spec or "")]
+
+
+def ref_path(name, ev, root):
+    """The saved REQUEST_REF file a `request_ref=` names: in $EV (as named, or its base name), else under $ROOT."""
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
+    for path in [os.path.join(ev, name), os.path.join(ev, os.path.basename(name))] + (
+            [os.path.join(root, name)] if root else []):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def bug_word(texts):
+    """The first bug word (BUG_WORDS) of the texts, NFC-normalised, or None."""
+    for text in texts:
+        found = BUG_WORDS.search(unicodedata.normalize("NFC", str(text or "")))
+        if found:
+            return found.group(0)
+    return None
+
+
+def redacted_copy(original, copy, note):
+    """True when `copy` is `original` with only some lines replaced by text holding `[REDACTED]`, each such line
+    named on the call's line (`note`) as `redacted a credential in block REQUEST_REF… line <n>` (reviewers.md,
+    "any other block"): the copy a seat was sent instead of a REQUEST_REF that held a credential."""
+    a, b = original.rstrip("\n").split("\n"), copy.rstrip("\n").split("\n")
+    if len(a) != len(b) or a == b:
+        return False
+    return all(x == y or ("[REDACTED]" in y and re.search(
+        rf"redacted a credential in block REQUEST_REF\S* line {k}\b", note or "")) for k, (x, y) in enumerate(zip(a, b), 1))
+
+
+def stamp_of(line):
+    """The epoch seconds of a journal line's leading UTC time stamp (`2026-12-05T10:00Z`, `…T10:00:00+00:00`, a
+    stamp with no zone is UTC), or None."""
+    found = re.match(r"^(\d{4}-\d{2}-\d{2}T\S*)\s", str(line))
+    if not found:
+        return None
+    text = found.group(1)
+    text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        when = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def run_started(run_dir):
+    """The `started` epoch run_logged.py start wrote in a run directory, or None."""
+    try:
+        return float(read(os.path.join(run_dir, "started"), "started").strip())
+    except (BadInput, ValueError):
+        return None
+
+
+def first_run_after(since, places, register, skip):
+    """(started, run directory) of the earliest run_logged.py run started after `since` (TA m11: the install, the
+    gate, the oracle, any command of this task), or None. Read from every run directory (a `started` and a
+    `cmdline` file) at most two levels under each of `places` and from each directory of the register file; a run
+    of `gh` (it runs no code of the PR), an agent's call through `preflight.py wrap` (sandboxed) and the run
+    directories named in `skip` are not counted."""
+    dirs = set()
+    for place in places:
+        if not place or not os.path.isdir(place):
+            continue
+        for d, subdirs, _ in os.walk(place):
+            depth = os.path.relpath(d, place).count(os.sep) + (0 if d == place else 1)
+            if depth >= 2:
+                subdirs[:] = []
+            dirs.add(os.path.abspath(d))
+    if register and os.path.isfile(register):
+        for line in read(register, "run register").splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                dirs.add(os.path.abspath(parts[1]))
+    found = []
+    for d in dirs:
+        if os.path.basename(d) in skip or not os.path.isfile(os.path.join(d, "cmdline")):
+            continue
+        started = run_started(d)
+        if started is None or (since is not None and started <= since):
+            continue
+        args = read(os.path.join(d, "cmdline"), "cmdline").splitlines()
+        if not args or os.path.basename(args[0]) == "gh" or any(
+                os.path.basename(a) == "preflight.py" and args[k + 1:k + 2] == ["wrap"] for k, a in enumerate(args)):
+            continue
+        found.append((started, d))
+    return min(found) if found else None
+
+
+def adopted_pr(journal_path, journal, ev, config, root, gate_dir=None):
     """Items for an adopted PR (task `pr-<n>`, handover.md "Landing open PRs"): its code runs here only when its
-    author is the gh user, a bot listed in `.aas/config` `trusted_authors:`, or an `unblocked: run code of PR #<n> by
-    <author> — approved by <human>` line, or a `needs_human: run code of PR #<n> by <author> …` line closed in the
-    approval form, comes before the first `gate:` or `red_seen:` line. The author is read from the run_logged.py run
-    directory `pr-<n>.run/` (`cmdline` `gh pr view <n> … --json …,number,…,author…`, `exit` 0, `out.log` its JSON)
-    in $EV, else in the newest queue evidence directory $ROOT/.aas/tasks/land-*.evidence/; the gh user from the run
+    author is the gh user or a bot listed in `.aas/config` `trusted_authors:` (honoured only in the .aas/config
+    preflight.py read, R11), or when a human approved it with BOTH lines (round 9, the stricter ruling): the
+    `needs_human: run code of PR #<n> by <author> …` line closed in the approval form, and the line `unblocked: run
+    code of PR #<n> by <author> — approved by <human>`. Both come before the first `gate:` or `red_seen:` line and
+    (TA m11) carry time stamps before the start of the first run directory of the task after pr-<n>.run/ (the
+    install, the gate, the oracle: first_run_after). The author is read from the run_logged.py run directory
+    `pr-<n>.run/` (`cmdline` `gh pr view <n> … --json …,number,…,author…`, `exit` 0, `out.log` its JSON) in $EV,
+    else in the newest queue evidence directory $ROOT/.aas/tasks/land-*.evidence/; the gh user from the run
     directory `gh-user.run/` (`gh api user`) beside it. A JSON file with no run behind it is never read (audit r8:
     a hand-written gh-user.json skipped the approval)."""
     adopted = re.fullmatch(r"pr-(\d+)\.md", os.path.basename(journal_path))
@@ -2177,17 +2631,364 @@ def adopted_pr(journal_path, journal, ev, config, root):
     if author.get("is_bot") is True and bot_name(login) in trusted:
         return []
     first_run = min([i for i, (prefix, _) in enumerate(journal) if prefix in ("gate", "red_seen")], default=len(journal))
+    # the time stamp of each entry of `journal` (the same entries, in the same order: journal_of filters these)
+    text = read_journal(journal_path)
+    raw = _journal.lines_of(text)
+    stamps = [stamp_of(raw[i]) if i < len(raw) else None
+              for i, prefix, _ in _journal.journal_entries(text, with_index=True) if prefix in OWN_PREFIXES]
+    ran = first_run_after(run_started(os.path.join(where, f"pr-{n}.run")), [ev, gate_dir],
+                          re.sub(r"\.md$", ".runs", os.path.abspath(journal_path)), {f"pr-{n}.run", "gh-user.run"})
+
+    def in_time(at):
+        """The entry `at` comes before the first gate:/red_seen: line and, when a run of the task exists, carries a
+        time stamp before that run's start."""
+        if at >= first_run:
+            return False
+        if ran is None:
+            return True
+        when = stamps[at] if at < len(stamps) else None
+        return when is not None and when < ran[0]
+
     form = re.compile(rf"^run code of PR #{n} by {re.escape(login)} — ", re.I)
     approval = s1_predicate("is_approval")        # the whole line exactly an approval form (G, part d)
-    if any(prefix == "unblocked" and form.match(text) and approval(text) for prefix, text in journal[:first_run]):
-        return []
+    direct = any(prefix == "unblocked" and form.match(text) and approval(text) and in_time(at)
+                 for at, (prefix, text) in enumerate(journal))
     asked = re.compile(rf"^run code of PR #{n} by {re.escape(login)}(?:\s|$)", re.I)
-    if any(at < first_run and asked.match(line["text"]) and approval(closing)
-           for line in needs_human_lines(journal)[0] for at, closing in line["closings"]):
+    by_id = any(asked.match(line["text"]) and approval(closing) and in_time(at)
+                for line in needs_human_lines(journal)[0] for at, closing in line["closings"])
+    if direct and by_id:
         return []
-    return [f"adopted PR #{n} by {login}: its code ran here (gate, oracle, install) without `unblocked: run code of "
-            f"PR #{n} by {login} — approved by <human>` before the first `gate:` line (the author is not the gh user "
-            "nor a bot of `trusted_authors:`)"]
+    lacking = [what for what, held in ((f"`needs_human: run code of PR #{n} by {login} — …` closed in the approval "
+                                        "form (`unblocked: N<k> — approved by <human>`)", by_id),
+                                       (f"`unblocked: run code of PR #{n} by {login} — approved by <human>`", direct))
+               if not held]
+    return [f"adopted PR #{n} by {login}: its code ran here (gate, oracle, install) without " + " and ".join(lacking)
+            + " before the first `gate:` or `red_seen:` line"
+            + (f" and before its first run ({os.path.basename(ran[1])}, by the lines' time stamps)" if ran else "")
+            + " (the author is not the gh user nor a bot of `trusted_authors:`; both lines are needed)"]
+
+
+# B7 (Grok C8): a store build whose diff touches sign-in needs a demo account for the store's reviewer, which only a
+# human can set up (it lives in the store console, never in the diff): `needs_human: provide a store demo account …`
+SIGN_IN_PATH = re.compile(r"(?i)sign[-_ ]?(?:in|up)|log[-_ ]?(?:in|on)|o?auth(?!or)|(?<![a-z])sso(?![a-z])|passkey"
+                          r"|credential")
+SIGN_IN_CODE = re.compile(r"GoogleSignIn|GIDSignIn|ASAuthorization|SignInWithApple|sign_in_with_apple|FirebaseAuth"
+                          r"|firebase/auth|firebase_auth|signInWith|AuthenticationServices|LoginManager|AppAuth"
+                          r"|androidx\.credentials|CredentialManager|Auth0|supabase\.auth|google[-_]sign[-_]?in"
+                          r"|expo-auth-session|expo-apple-authentication|(?i:\b(?:sign[-_ ]?in|log[-_ ]?in)\s*\()")
+DEMO_ASKED = re.compile(r"^provide a store demo account\b", re.I)
+LOAD_TEST_ASKED = re.compile(r"^run load test\s+\S", re.I)          # B5 (Grok C7)
+# B4 (agy C3): a commit subject that is not finished work
+UNFINISHED_SUBJECT = re.compile(r"^\s*(?:fixup!|squash!|amend!|\[?wip\]?(?![\w-]))", re.I)
+
+
+def git_out(repo, *args):
+    """(stdout, None) of `git -C repo …`, or (None, why not)."""
+    if not repo:
+        return None, "no checkout (--repo, or the checkout that holds the journal's .aas/)"
+    done = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True, errors="replace")
+    if done.returncode != 0:
+        return None, f"`git {' '.join(args[:3])}` fails in {repo}: {(done.stderr or '').strip()[:100]}"
+    return done.stdout, None
+
+
+def receipt_base(receipt):
+    found = re.search(r"^base:\s*([0-9a-f]{7,64})\b", receipt, re.M)
+    return found.group(1) if found else None
+
+
+def commit_hygiene(repo, base, head, slug, exclude=None, base_branch=None):
+    """Items for the task's own commits, every commit of `git log base..head` (SA m13: both parents of a merge are
+    walked, and the merge commit itself is read too), minus what `exclude` (an adopted PR's head when it was taken
+    over) and `origin/<base_branch>` (the base as this checkout knows it: a merge of the base brings its commits,
+    which are not the task's) already hold: each carries the trailer `Task: <slug>` in its last paragraph, and no
+    subject starts `WIP`, `fixup!`, `squash!` or `amend!` (B4; handover.md, "Commits")."""
+    if not base:
+        return ["commit hygiene: the receipt has no `base: <sha>`, so the task's commits cannot be read"]
+    span = ["log", "--format=%H%x00%B%x1e", f"{base}..{head}"]
+    known = []
+    if base_branch and git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base_branch}")[0]:
+        known.append(f"^refs/remotes/origin/{base_branch}")
+    out, why = git_out(repo, *(span + known + ([f"^{exclude}"] if exclude else [])))
+    if out is None and exclude:            # the adopted PR's old head is not here: every commit is read
+        out, why = git_out(repo, *(span + known))
+    if out is None:
+        return [f"commit hygiene: the task's commits cannot be read ({why})"]
+    items = []
+    trailer = re.compile(rf"^task:[ \t]*{re.escape(slug)}[ \t]*$", re.I | re.M)
+    for record in out.split("\x1e"):
+        sha, _, message = record.strip("\n").partition("\x00")
+        if not sha.strip():
+            continue
+        message = message.strip()
+        subject = message.splitlines()[0] if message else ""
+        paragraphs = re.split(r"\n[ \t]*\n", message) if message else []
+        if UNFINISHED_SUBJECT.match(subject):
+            items.append(f"commit {sha.strip()[:12]} is not finished work (`{subject[:60]}`): a fix is a new, "
+                         "finished commit (handover.md, \"Commits\")")
+        if len(paragraphs) < 2 or not trailer.search(paragraphs[-1]):     # git reads trailers after the subject only
+            items.append(f"commit {sha.strip()[:12]} (`{subject[:60]}`) has no trailer `Task: {slug}` in its last "
+                         "paragraph (handover.md, \"Commits\"; a merge commit too)")
+    return items
+
+
+def touches_sign_in(repo, base, head):
+    """(the first sign-in path or line of the diff base..head, or None; why it cannot be read, or None)."""
+    if not base or not head:
+        return None, "the receipt names no base and head"
+    names, why = git_out(repo, "diff", "--name-only", base, head)
+    if names is None:
+        return None, why
+    hit = next((n for n in names.splitlines() if SIGN_IN_PATH.search(n)), None)
+    if hit:
+        return hit, None
+    patch, why = git_out(repo, "diff", "-U0", base, head)
+    if patch is None:
+        return None, why
+    current = None
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else line[4:]
+        elif line.startswith("+") and SIGN_IN_CODE.search(line):
+            return f"{current}: {line[1:].strip()[:60]}", None
+    return None, None
+
+
+def one_challenger(journal_text):
+    """The reason of the newest converged `plan_round:` line when it says `(one challenger) challengers=1 — <reason>`
+    (D4, check_plan.py merge --single), else None."""
+    rounds = [text for prefix, text in _journal.journal_entries(journal_text)
+              if prefix == "plan_round" and "result=CONVERGED" in text]
+    if not rounds or "(one challenger)" not in rounds[-1]:
+        return None
+    return rounds[-1].split("challengers=1", 1)[-1].lstrip(" —–-") or "one challenger"
+
+
+REPORT_TITLES = {
+    "en": {1: "What was done", 2: "Old bugs kept out", 3: "New-bug risk", 4: "Source safety",
+           5: "Open gaps / not verified", 6: "Questions and decisions", 7: "Needs a human"},
+    "vi": {1: "Đã làm gì", 2: "Chặn lỗi cũ", 3: "Rủi ro lỗi mới", 4: "An toàn mã nguồn", 5: "Khoảng hở / chưa kiểm",
+           6: "Câu hỏi và quyết định", 7: "Cần người"}}
+REPORT_FIRST_VI = {"DONE": "XONG", "DONE WITH WATCH": "XONG, CÒN THEO DÕI", "NOT DONE": "CHƯA XONG"}
+NEXT_STEP = {"en": ("next step:", ("Handed over (done)", "Ready to merge"), ("Needs fixing:", "Needs a human:")),
+             "vi": ("bước tiếp:", ("Đã bàn giao (done)", "Sẵn sàng merge"), ("Cần sửa:", "Cần người:"))}
+VI_ACCENTED = set("àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ")
+SAME_ACCOUNT = "same_account — no independent auditor yet"
+
+
+def vietnamese(texts):
+    """True when the request is written in Vietnamese (E2E minor 9): at least two of its words carry a Vietnamese
+    letter with a mark, and one of those letters lies outside Latin-1 (so `café résumé` is not Vietnamese)."""
+    text = unicodedata.normalize("NFC", " ".join(str(t or "") for t in texts)).lower()
+    words = [w for w in re.findall(r"[^\W\d_]+", text) if any(ch in VI_ACCENTED for ch in w)]
+    return len(words) >= 2 and any(ord(ch) > 0xff for w in words for ch in w)
+
+
+def report_language(config, journal):
+    """`vi` or `en` when the report's titles are fixed (handover.md, "Report language": `report_lang: vi|en`, or
+    `auto` — the default — with a request in Vietnamese); None when any language may be used (auto, another)."""
+    key = str((config or {}).get("report_lang", "auto")).strip().lower() or "auto"
+    if key in ("vi", "en"):
+        return key
+    requests = [text for prefix, text in journal if prefix == "request"]
+    return "vi" if key == "auto" and vietnamese(requests) else None
+
+
+def outside_fences(lines):
+    """[(index, line)] of the lines that are not inside a ``` or ~~~ fenced block (the fence lines left out)."""
+    out, fence = [], None
+    for i, line in enumerate(lines):
+        mark = re.match(r"^\s*(```+|~~~+)", line)
+        if mark:
+            if fence is None:
+                fence = mark.group(1)[0] * 3
+            elif mark.group(1).startswith(fence):
+                fence = None
+            continue
+        if fence is None:
+            out.append((i, line))
+    return out
+
+
+def report_problems(path, tier, first_line=None, one_seat=None, lang=None, blocked=False, standin=False,
+                    slug=None, repo=None):
+    """What $EV/report.md lacks of the handover report of its tier (B3; handover.md, "Report template"): line 1
+    `DONE`, `DONE WITH WATCH` or `NOT DONE` (`— <translation>` allowed; under `vi` the template's), equal to
+    `first_line` when given; line 2 with the `same_account` badge when a stand-in sat (`standin`); line 3 with
+    `gate:`, `CI:`, `independence:` and the next step (`next step:`, `bước tiếp:` under `vi`) in a form of the list
+    that fits line 1; the sections as `## <n>. <title>` headings outside code fences (SA m14), in order (tier XS: 5,
+    6, 7; every other tier: 1 to 7), with the template's titles under `lang` en or vi (E2E minor 9); a blocked
+    task's section 5 starting with `[blocked] …` and `Tried: …` (minor 10); the `Merged result:` line (not on XS)
+    and the `Evidence:` line (`Kết quả gộp:`, `Bằng chứng:` under vi), which above tier XS names the bundle and the
+    evidence branch (H3; `aas-evidence/<slug> @ <sha>` must be a commit of `repo` when it is given)."""
+    if not os.path.isfile(path):
+        return [f"{os.path.basename(path)} is not in the evidence directory (closing step 3 writes it)"]
+    try:
+        text = read(path, "report")
+    except BadInput as err:
+        return [str(err)]
+    lines = [unicodedata.normalize("NFC", line) for line in text.splitlines()]
+    free = outside_fences(lines)
+    body = "\n".join(line for _, line in free)
+    problems = []
+    head = re.match(r"^\s*(DONE WITH WATCH|NOT DONE|DONE)(?:\s+[—–-]\s+(\S.*?))?\s*$", lines[0] if lines else "")
+    if not head:
+        problems.append("line 1 is not `DONE`, `DONE WITH WATCH` or `NOT DONE`")
+    else:
+        if first_line and head.group(1) != first_line:
+            problems.append(f"line 1 says `{head.group(1)}`, and done_check gives `{first_line}`: write the report again")
+        if lang == "vi" and (head.group(2) or "") != REPORT_FIRST_VI[head.group(1)]:
+            problems.append(f"line 1 under report_lang vi is `{head.group(1)} — {REPORT_FIRST_VI[head.group(1)]}`")
+    if standin and SAME_ACCOUNT not in (lines[1] if len(lines) > 1 else ""):
+        problems.append(f"line 2 has no badge `{SAME_ACCOUNT}`: a stand-in sat (handover.md, Line 2)")
+    third = lines[2] if len(lines) > 2 else ""
+    for label in ("gate:", "CI:", "independence:"):
+        if label not in third:
+            problems.append(f"line 3 has no `{label}`")
+    forms = [NEXT_STEP[lang]] if lang else list(NEXT_STEP.values())
+    step = next(((form, third.split(form[0], 1)[1].strip()) for form in forms if form[0] in third), None)
+    if step is None:
+        problems.append("line 3 has no next step (`" + "` or `".join(f[0] for f in forms) + " <…>`)")
+    else:
+        form, value = step
+        if not value.startswith(form[1] + form[2]):
+            problems.append(f"line 3: the next step `{value[:40]}` is none of the list (handover.md, Line 3)")
+        elif head and head.group(1) == "NOT DONE" and not value.startswith(form[2]):
+            problems.append(f"line 3: a NOT DONE report's next step is `{form[2][0]} …` or `{form[2][1]} …`")
+        elif head and head.group(1) == "DONE" and not value.startswith(form[1]):
+            problems.append(f"line 3: a DONE report's next step is `{form[1][0]}` or `{form[1][1]} …`")
+    wanted = (5, 6, 7) if tier == "XS" else (1, 2, 3, 4, 5, 6, 7)
+    headings = [(i, re.match(r"^##\s+(\d)\.\s+(\S.*?)\s*$", line)) for i, line in free]
+    headings = [(i, int(m.group(1)), m.group(2)) for i, m in headings if m]
+    at = {}
+    for n in wanted:
+        found = next(((i, title) for i, k, title in headings if k == n), None)
+        if found is None:
+            problems.append(f"section {n} is missing (a heading `## {n}. <title>` outside a code fence)")
+            continue
+        at[n] = found[0]
+        if lang and found[1].casefold() != REPORT_TITLES[lang][n].casefold():
+            problems.append(f"section {n} is titled `{found[1][:40]}`, not `{REPORT_TITLES[lang][n]}` (report_lang "
+                            f"{lang}, handover.md \"Report language\")")
+    shown = [at[n] for n in wanted if n in at]
+    if shown != sorted(shown):
+        problems.append("the numbered sections are not in order")
+    if blocked and 5 in at:
+        after = [line.strip() for i, line in free if i > at[5] and line.strip()][:2]
+        if len(after) < 2 or not after[0].startswith("[blocked] ") or not after[1].startswith("Tried:"):
+            problems.append("section 5 of a blocked task starts with `[blocked] <task title>: …` and `Tried: …` "
+                            "(unblock.md)")
+    merged_label = {"en": ("Merged result",), "vi": ("Kết quả gộp",)}.get(lang, ("Merged result", "Kết quả gộp"))
+    evidence_label = {"en": ("Evidence",), "vi": ("Bằng chứng",)}.get(lang, ("Evidence", "Bằng chứng"))
+    if tier != "XS" and not re.search(rf"^\s*(?:{'|'.join(merged_label)}):", body, re.M):
+        problems.append(f"no `{merged_label[0]}:` line (the dual-review record)")
+    evidence = re.search(rf"^\s*(?:{'|'.join(evidence_label)}):(.*)$", body, re.M)
+    if not evidence:
+        problems.append(f"no `{evidence_label[0]}:` line")
+    elif tier != "XS":
+        # H3: above tier XS the bundle and the evidence branch are pieces of the tier (SKILL.md, Runbook per tier)
+        said = evidence.group(1)
+        bundle = re.search(r"(?:bundle|gói bằng chứng):\s*([^·]*)", said)
+        branch = re.search(r"evidence branch:\s*([^·]*)", said)
+        if not bundle or not bundle.group(1).strip() or bundle.group(1).strip().startswith("none"):
+            problems.append("the Evidence line names no bundle (`bundle: posted to PR #<n> (<k> comments)` or "
+                            "`bundle: saved at <path> — not posted (<reason>)`): the bundle is a piece of the tier")
+        elif lang != "vi" and not re.match(r"(?:posted to PR #\d+|saved at \S)", bundle.group(1).strip()):
+            problems.append("the Evidence line's bundle is neither `posted to PR #<n> …` nor `saved at <path> …`")
+        value = branch.group(1).strip() if branch else ""
+        pushed = re.match(r"aas-evidence/(\S+)\s+@\s+([0-9a-f]{7,64})\b", value)
+        if not branch or not (pushed or re.match(r"not pushed\s*\(\S", value)):
+            problems.append("the Evidence line names no evidence branch (`evidence branch: aas-evidence/<slug> @ "
+                            "<sha>` or `evidence branch: not pushed (<reason>)`): it is a piece of the tier")
+        elif pushed and slug and pushed.group(1) != slug:
+            problems.append(f"the evidence branch aas-evidence/{pushed.group(1)} is not this task's (aas-evidence/{slug})")
+        elif pushed and repo and subprocess.run(["git", "-C", repo, "cat-file", "-e", pushed.group(2) + "^{commit}"],
+                                                capture_output=True).returncode != 0:
+            problems.append(f"the evidence commit {pushed.group(2)[:12]} is not in the checkout: the bundle was not "
+                            "committed with its temporary index (handover.md, \"The evidence branch\")")
+    if one_seat and not re.search(r"plan checked by one challenger", text, re.I):
+        problems.append(f"the plan converged with one challenger ({one_seat[:60]}), and no line `plan: plan checked "
+                        "by one challenger — <reason>` says so (D4)")
+    return problems
+
+
+BUNDLE_PIECES = ((1, "the gate receipt"), (2, "the merged review result"), (3, "the votes of every big decision"),
+                 (4, "the plan contract"), (5, "the journal tail"), (6, "the proof images"), (7, "the oracle"),
+                 (8, "the raw reviewer answers"))
+
+
+def bundle_missing(ev, tier, votes, images):
+    """H3 (E2E): the pieces 1 to 8 of the evidence bundle a tier above XS has in $EV/bundle/ (`<nn>-<name>.md`,
+    handover.md "Evidence bundle") by closing step 1: always 1, 2, 4, 5 and 8; 7 (the oracle) above tier S; 3 when a
+    big decision was voted (`votes`); 6 when there are proof images (`images`)."""
+    if tier == "XS":
+        return []
+    items = []
+    for n, what in BUNDLE_PIECES:
+        if (n == 3 and not votes) or (n == 6 and not images) or (n == 7 and tier == "S"):
+            continue
+        if not glob.glob(os.path.join(glob.escape(ev), "bundle", f"{n:02d}-*")):
+            items.append(f"evidence bundle: piece {n} ({what}) is not in $EV/bundle/ as {n:02d}-<name>.md "
+                         "(handover.md, \"Evidence bundle\"; SKILL.md, Runbook per tier: all pieces)")
+    return items
+
+
+def report_check(argv):
+    """`done_check.py report-check REPORT --done-check FILE` (B3; closing step 3, before the handover: line): the
+    report against the tier and line 1 of the done-check output; prints one JSON object; exit 0 when it has
+    everything, 1 otherwise, 2 on a usage error."""
+    parser = argparse.ArgumentParser(prog="done_check.py report-check")
+    parser.add_argument("report")
+    parser.add_argument("--done-check", required=True)
+    parser.add_argument("--receipt", required=True)
+    parser.add_argument("--journal", help="the task journal: a plan that converged with one challenger is stated, "
+                        "the report language (report_lang, the request) and a blocked task are read from it")
+    parser.add_argument("--repo", help="the checkout that holds the evidence commit the Evidence line names")
+    args = parser.parse_args(argv)
+    try:
+        dc = load_json(args.done_check, "done-check output")
+        tier = re.search(r"^diff:.*\btier:\s*([A-Za-z]+)", read(args.receipt, "receipt"), re.M)
+        text = read_journal(args.journal) if args.journal else None
+        single = one_challenger(text) if text is not None else None
+        journal = journal_of(text) if text is not None else []
+        lang = report_language(config_of(args.journal, args.repo), journal) if text is not None else None
+    except BadInput as err:
+        print(f"done_check.py report-check: {err}", file=sys.stderr)
+        return 2
+    first = dc.get("report_first_line") if isinstance(dc, dict) else None
+    if first not in ("DONE", "DONE WITH WATCH", "NOT DONE"):
+        print("done_check.py report-check: the done-check output has no report_first_line", file=sys.stderr)
+        return 2
+    states = [re.search(r"(?:→|->)\s*([a-z_]+)", t) for p, t in journal if p == "state"]
+    blocked = bool(states and states[-1] and states[-1].group(1) == "blocked")
+    standin = any(str(b).startswith(("a stand-in was seated", "one reviewer: PASS (one independent reviewer) (a stand-in"))
+                  for b in dc.get("merge_blockers") or [])
+    slug = re.sub(r"\.md$", "", os.path.basename(args.journal)) if args.journal else None
+    problems = report_problems(args.report, tier.group(1) if tier else None, first, single, lang, blocked, standin,
+                               slug, args.repo or (journal_checkout(args.journal) if args.journal else None))
+    print(json.dumps({"report": args.report, "tier": tier.group(1) if tier else None, "first_line": first,
+                      "problems": problems, "ok": not problems}, indent=2))
+    return 0 if not problems else 1
+
+
+def same_body(a, b):
+    """The PR body on the forge and $EV/pr-body.md say the same, whitespace normalised (B3)."""
+    return " ".join(str(a).replace("\r\n", "\n").split()) == " ".join(str(b).replace("\r\n", "\n").split())
+
+
+def adopted_head(journal_path, ev, root):
+    """The head of an adopted PR (task `pr-<n>`) when it was taken over: `headRefOid` of the run directory
+    pr-<n>.run/ (handover.md, "PR → task"); its commits are the PR author's, not the task's (B4). None otherwise."""
+    adopted = re.fullmatch(r"pr-(\d+)\.md", os.path.basename(journal_path))
+    if not adopted:
+        return None
+    n = adopted.group(1)
+    dirs = [ev] + (sorted(glob.glob(os.path.join(root, ".aas", "tasks", "land-*.evidence")), reverse=True) if root else [])
+    where = next((d for d in dirs if os.path.isdir(os.path.join(d, f"pr-{n}.run"))), None)
+    data, _ = gh_run(os.path.join(where, f"pr-{n}.run") if where else None,
+                     lambda a: a[1:4] == ["pr", "view", n], f"gh pr view {n}")
+    oid = data.get("headRefOid") if isinstance(data, dict) else None
+    return oid if isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{7,64}", oid) else None
 
 
 def winner(votes):
@@ -2203,12 +3004,22 @@ def winner(votes):
 def build(args):
     missing = list(args.add)
     blockers = []
-    journal = [(m.group(1), m.group(2).strip()) for m in map(LINE.match, read(args.journal, "journal").splitlines()) if m]
+    journal_text = read_journal(args.journal)
+    journal = journal_of(journal_text)                 # R8: _journal.journal_entries, continuation lines included
     receipt = read(args.receipt, "receipt")
-    merged = load_json(args.merged, "merged review result")
-    if not isinstance(merged, dict) or "result" not in merged or "reviewers" not in merged:
-        raise BadInput(f"{args.merged} is not the output of `check_review.py merge`")
-    check_shape(merged, args.merged)
+    reviewed = args.merged is not None
+    if reviewed:
+        merged = load_json(args.merged, "merged review result")
+        if not isinstance(merged, dict) or "result" not in merged or "reviewers" not in merged:
+            raise BadInput(f"{args.merged} is not the output of `check_review.py merge`")
+        check_shape(merged, args.merged)
+    else:
+        # E2E minor 3: a task blocked or stopped before its review ended has no review-merged.json; the report is
+        # NOT DONE by this one item, and nothing below claims a review result it does not have
+        merged = {"result": "No result yet", "reviewers": [], "effort": {}, "bound": {}, "needs_human": [],
+                  "scores": {}, "reversible_no": []}
+        missing.append("no review result: done_check.py ran without --merged (no review-merged.json: the task "
+                       "stopped before station 5 ended)")
     if not os.path.isdir(args.ev):
         raise BadInput(f"--ev {args.ev} is not a directory")
     if not re.fullmatch(r"[0-9a-f]{64}", args.fingerprint):
@@ -2236,6 +3047,11 @@ def build(args):
     resolved = args.repo or journal_checkout(args.journal)    # B3: --repo, else the checkout of the journal's .aas/
     config = config_of(args.journal, args.repo)
     args.excluded = allowed_agents(config)            # who may receive the source (B7: antigravity is opt-in)
+    receipt_text = read(args.receipt, "receipt")
+    head_of = re.search(r"\bhead:\s*([0-9a-f]{7,64})", receipt_text)
+    # R11: `continuous_deploy: no` and `trusted_authors:` count only in the .aas/config preflight.py read
+    trust_why = config_trust(args.journal, args.repo, args.ev, resolved, receipt_base(receipt_text),
+                             head_of.group(1) if head_of else args.head)
     specs = [text for prefix, text in journal if prefix == "spec"]
     # the seats' check files, and the seats that are the author's provider: stand-ins whatever they say (agy C5)
     seats = merged.get("reviewers") or []
@@ -2419,6 +3235,16 @@ def build(args):
         changes = open_change_requests(pr, ignore)
         for login in changes:
             missing.append(f"an open `changes requested` review by {login} on the PR")
+        # B3 (agy C10): the body published on the forge is the body kept as evidence
+        body_path = os.path.join(args.ev, "pr-body.md")
+        if not isinstance(pr.get("body"), str):
+            missing.append("PR body on the forge not read: save pr-view.json with `gh pr view <n> --json "
+                           "state,headRefOid,reviews,mergeable,body` (handover.md, \"When DONE may be written\")")
+        elif not os.path.isfile(body_path):
+            missing.append("$EV/pr-body.md is missing: the PR body is kept there (handover.md, \"PR body\")")
+        elif not same_body(pr["body"], read(body_path, "PR body")):
+            missing.append("the PR body on the forge (pr-view.json `body`) differs from $EV/pr-body.md: run `gh pr edit "
+                           "<n> --body-file \"$EV/pr-body.md\"`, save pr-view.json again, run done_check.py again")
     if why_not_shown:
         blockers.append(f"no CI check is shown to run the test suite: {why_not_shown}")
         if mode != "full":
@@ -2428,23 +3254,24 @@ def build(args):
         missing.append(f"CI: {ci}")
 
     # review
-    missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins)
     plan_facts = approved_plan(args.journal, journal)
-    missing += seat_inputs(seat_checks, receipt_tier, plan_facts)
-    missing += seat_runs(seat_checks, journal, args.excluded)
-    missing += bound_runs(merged, journal, args.excluded)
-    # S-M5: every seat's check, and the merged result, re-run in process from the pinned inputs
-    recheck = Recheck(args, journal, plan_facts, receipt_tier, resolved)
-    try:
-        missing += recheck.items
-        if len(seat_checks) != len(merged.get("reviewers") or []):
-            missing.append(f"{RECHECK}a seat of review-merged.json has no readable check file in $EV")
-        for check in seat_checks:
-            missing += recheck.seat(check)
-        missing += recheck.merge(merged, journal)
-        missing += list(dict.fromkeys(recheck.changed_after(seat_checks)))     # S1: the request changed after review
-    finally:
-        recheck.done()
+    if reviewed:
+        missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins)
+        missing += seat_inputs(seat_checks, receipt_tier, plan_facts)
+        missing += seat_runs(seat_checks, journal, args.excluded)
+        missing += bound_runs(merged, journal, args.excluded)
+        # S-M5: every seat's check, and the merged result, re-run in process from the pinned inputs
+        recheck = Recheck(args, journal, plan_facts, receipt_tier, resolved)
+        try:
+            missing += recheck.items
+            if len(seat_checks) != len(merged.get("reviewers") or []):
+                missing.append(f"{RECHECK}a seat of review-merged.json has no readable check file in $EV")
+            for check in seat_checks:
+                missing += recheck.seat(check)
+            missing += recheck.merge(merged, journal)
+            missing += list(dict.fromkeys(recheck.changed_after(seat_checks)))   # S1: the request changed after review
+        finally:
+            recheck.done()
     if merged["result"] == "PASS after adjudication" and len(seat_checks) == 2:
         missing += adjudication_holds(seat_checks, merged, args.ev, receipt)
     # every seat against the author (agy C5): a seat of the author's provider is a stand-in
@@ -2470,7 +3297,18 @@ def build(args):
                else "the author's provider")
         blockers.append(f"one independent provider ({why}): a human clicks merge")
     # B7 (Claude C6): an adopted PR's code ran here only with its author trusted, or a human's approval first
-    missing += adopted_pr(args.journal, journal, args.ev, config, resolved)
+    missing += adopted_pr(args.journal, journal, args.ev, config if trust_why is None else
+                          {k: v for k, v in config.items() if k != "trusted_authors"}, resolved,
+                          os.path.dirname(os.path.abspath(args.receipt)))
+    # B4 (agy C3): the task's own commits carry `Task: <slug>` and none is unfinished work
+    slug = re.sub(r"\.md$", "", os.path.basename(args.journal))
+    spec_branch = re.search(r"\bbase=(\S+)", specs[-1]) if specs else None
+    missing += commit_hygiene(resolved, receipt_base(receipt), args.head, slug,
+                              adopted_head(args.journal, args.ev, journal_checkout(args.journal) or resolved),
+                              spec_branch.group(1) if spec_branch else None)
+    # H3 (E2E): above tier XS the evidence bundle's pieces 1 to 8 are in $EV/bundle/ by closing step 1
+    missing += bundle_missing(args.ev, receipt_tier, glob.glob(os.path.join(glob.escape(args.ev), "vote-Q*")),
+                              glob.glob(os.path.join(glob.escape(args.ev), "proof", "*.png")))
     # plan.md external_consumers: each consumer of a published contract needs its own confirmation line
     consumers = plan_facts[0].get("external_consumers") if isinstance(plan_facts[0], dict) else None
     for entry in consumers if isinstance(consumers, list) else []:
@@ -2525,9 +3363,13 @@ def build(args):
             for prefix, text in journal:
                 if prefix == "decision" and " ".join(text.split()) not in " ".join(body.split()):
                     missing.append(f"tier XS: $EV/pr-body.md does not carry the decision line `decision: {text[:80]}`")
+    if receipt_tier == "S":
+        blockers.append("tier S")                     # E2E minor 18: `Ready to merge — tier S: a human clicks merge`
     if one_seat:
-        blockers.append(f"one reviewer: {one_seat}")
-        if merged["result"] != one_seat and merged["result"] not in PASSING:
+        # E2E minor 3: the entry names the seat's result only when the merged result is that PASS
+        blockers.append(f"one reviewer: {one_seat}" if merged["result"] == one_seat else
+                        f"one reviewer (tier {receipt_tier}): no PASS yet ({merged['result']})")
+        if reviewed and merged["result"] != one_seat and merged["result"] not in PASSING:
             missing.append(f"merged review result is {merged['result']}")
         if receipt_tier == "XS" and merged.get("stand_in"):
             missing.append("tier XS needs one independent reviewer, and a stand-in sat")
@@ -2539,18 +3381,22 @@ def build(args):
                 missing.append(f"only one independent reviewer ({who}) reviewed the diff: a human reviews it on the PR "
                                "and closes `needs_human: review the diff — only …` by its id")
         elif merged["result"] not in PASSING:
-            missing.append(f"merged review result is {merged['result']}")
+            if reviewed:
+                missing.append(f"merged review result is {merged['result']}")
         elif any_standin:                      # F3: a stand-in sat beside one independent reviewer
             blockers.append("one reviewer: " + ONE_INDEPENDENT + " (a stand-in sat)")
             if not approved("one_reviewer"):
                 missing.append("a stand-in sat, so only one independent reviewer reviewed the diff: a human reviews it "
                                "on the PR and closes `needs_human: review the diff — only …` by its id (F3)")
         providers = {str(seat.get("provider") or "").lower() for seat in seats}
-        if merged["result"] != ONE_INDEPENDENT and (len(seats) < 2 or len(providers) < 2 or "" in providers):
+        if reviewed and merged["result"] != ONE_INDEPENDENT and (len(seats) < 2 or len(providers) < 2
+                                                                 or "" in providers):
             missing.append("fewer than 2 review seats, or both seats from the same provider")
         scores = merged.get("scores") or {}
         effective = merged.get("effective")
-        if not isinstance(effective, int) or len(scores) != 7:
+        if not reviewed:
+            pass
+        elif not isinstance(effective, int) or len(scores) != 7:
             missing.append("the score of the merged result is missing")
         elif effective < 95 or min(scores.values()) < 90:
             missing.append(f"score: effective {effective}, lowest standard {min(scores.values())} (needs 95 and 90)")
@@ -2572,10 +3418,18 @@ def build(args):
         for seat, value in sorted(effort.items()):
             if str(value).lower() == "low":
                 blockers.append(f"reviewer effort low (retry): {seat}")
+                # A3 (round 9, Grok C5): an answer at effort low is a transport failure, never a review seat; only
+                # a human's review of the diff (`needs_human: review the diff — …`, approved after the review) ends it
+                if not any(re.match(r"review the diff\b", line["text"], re.I) and line["closed_at"] is not None
+                           and line["closed_at"] > last_review and s1_predicate("is_approval")(line["closed_by"])
+                           for line in nh):
+                    missing.append(f"the review seat {seat} answered at effort low: a transport failure, not a seat; "
+                                   "retry the other provider, else `needs_human: review the diff — grok answered only "
+                                   "at low effort` (reviewers.md)")
     reversible_no = merged.get("reversible_no") or []
     for question in (reversible_no if isinstance(reversible_no, list) else [reversible_no]):
         blockers.append(f"big decision {question} is not reversible (a reviewer's REVERSIBLE yes)")
-    if merged.get("diff") != args.fingerprint or not same_commit(merged.get("head"), args.head):
+    if reviewed and (merged.get("diff") != args.fingerprint or not same_commit(merged.get("head"), args.head)):
         missing.append("the merged review result is not bound to the current head and diff fingerprint")
     newest = {}
     for prefix, text in journal:
@@ -2613,7 +3467,9 @@ def build(args):
         if name not in bound:
             missing.append(f"the adjudication or rebuttal answer {name} is not bound to its run (`bound` of the merged result)")
     mech_path = os.path.join(args.ev, "mech-score.json")
-    if not os.path.isfile(mech_path):
+    if not reviewed:
+        pass
+    elif not os.path.isfile(mech_path):
         missing.append("mech-score.json (the mech_score.py output) is not in the evidence directory")
     else:
         try:
@@ -2665,6 +3521,12 @@ def build(args):
         blockers.append(f'for the human: "{sentence[:80]}": a human merges')
     if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
         blockers.append("PERF: indicative (production.md §5)")
+    watches = [line for line in nh if WATCH.match(line["text"]) and line["closed_by"] is None]   # the open hand-over
+    if set(areas) & set(WATCH_AREAS) and watches and not any(WATCH_ABORT.search(line["text"]) for line in watches):
+        # r9 (F5): the watch is handed over with the threshold that stops it (production.md §5)
+        missing.append(f"the post-merge watch line ({', '.join(line['id'] for line in watches)}) names no threshold: "
+                       "write it as `needs_human: post-merge watch of <signals> for <duration> — abort when <metric> "
+                       "<threshold>`, the threshold of `abort when:` in the PR body's `## Operations` section")
     if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
         missing.append(f"area {' and '.join(sorted(set(areas) & set(WATCH_AREAS)))}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
@@ -2681,12 +3543,27 @@ def build(args):
         if not os.path.isfile(body) or not re.search(r"^\W*load test:\s*\S", read(body, "PR body"), re.M | re.I):
             missing.append("area PERF: section 5 of $EV/pr-body.md has no `load test: <what> — <where>` line naming "
                            "the production-like load test still to run")
+        # B5 (Grok C7): the load test is a human's to run before the merge; the PR's sentence never clears it
+        asked = [line for line in nh if LOAD_TEST_ASKED.match(line["text"])]
+        after_gate = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
+        approval = s1_predicate("is_approval")
+        ran = [line for line in asked if line["closed_at"] is not None and line["closed_at"] > after_gate
+               and approval(line["closed_by"])]
+        if not asked:
+            missing.append("area PERF: no `needs_human: run load test <what> — <where>` line: the production-like "
+                           "load test is a human's to run (production.md §5)")
+        if not ran:
+            blockers.append("load test not run" + (f" ({', '.join(line['id'] for line in asked)}: closed in the "
+                                                   "approval form after the newest `gate:` line ends it)"
+                                                   if asked else ""))
     # B8 (Claude C7): the labelled lines of the PR body's `## Operations` section; an `unknown` DATA value is a
     # merge risk nobody can tell, so a human merges
     labels = {}
-    for area, wanted in (("ROLLOUT", OPS_ROLLOUT), ("OBS", OPS_ROLLOUT), ("DATA", OPS_DATA)):
+    for area, wanted in (("ROLLOUT", OPS_ROLLOUT), ("OBS", OPS_ROLLOUT), ("DATA", OPS_DATA), ("PERF", OPS_SLO),
+                         ("RELY", OPS_SLO), ("ROLLOUT", OPS_SLO)):
         for label in wanted if area in areas else ():
-            labels.setdefault(label, []).append(area)
+            if area not in labels.setdefault(label, []):
+                labels[label].append(area)
     if labels:
         body = os.path.join(args.ev, "pr-body.md")
         ops = operations_section(read(body, "PR body")) if os.path.isfile(body) else None
@@ -2703,18 +3580,43 @@ def build(args):
                 blockers.append(f"merge risk DATA: cannot tell ({label}: {said[:80]}): a human merges")
     if "UI" in areas:
         measured = re.search(r"^ui measures:(.*)$", receipt, re.M)
-        values = dict(re.findall(r"([a-z-]+)=(\S+)", measured.group(1))) if measured else {}
-        for item in UI_MEASURES:
+        named = re.findall(r"([a-z-]+)=(\S*)", measured.group(1)) if measured else []
+        values = dict(named)
+        for item in UI_MEASURES + UI_MEASURES_OPTIONAL:
+            if sum(1 for key, _ in named if key == item) > 1:
+                values[item] = "(given twice)"
+        for item in UI_MEASURES + tuple(i for i in UI_MEASURES_OPTIONAL if i in values):
             if values.get(item) != "ok" and not (approved("ui_measure", re.escape(item)) or approved("ui_measures")):
                 missing.append(f"area UI: the receipt's `ui measures:` line gives {item}="
                                f"{values.get(item, '(absent)')}, not ok (ui.md §3), and no closed "
                                f"`needs_human: measure {item} …` or `needs_human: UI measures for …`")
+    # B7 (Grok C8): a store build whose diff touches sign-in needs the store reviewer's demo account (a human's)
+    store = re.search(r"^store:\s*(.*)$", receipt, re.M)
+    if store and not store.group(1).strip().lower().startswith("not applicable"):
+        base_sha, head_sha = receipt_base(receipt), (receipt_head.group(1) if receipt_head else args.head)
+        sign_in, unreadable = touches_sign_in(resolved, base_sha, head_sha)
+        demo = [line for line in nh if DEMO_ASKED.match(line["text"])]
+        if unreadable:
+            missing.append(f"store: whether the diff touches sign-in cannot be read ({unreadable})")
+        elif sign_in and not demo:
+            missing.append(f"store: the diff touches sign-in ({sign_in}) and no `needs_human: provide a store demo "
+                           "account — <where the store reviewer finds it>` line (store.md; the account lives in the "
+                           "store console, never in the diff)")
+        # R2 + SA m12: only a human's approval clears it, as B5's load test: a demo line closed in the approval
+        # form (build_prompt.is_approval) after the newest `gate:` line; the agent's own words never do
+        gate_at = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
+        given = s1_predicate("is_approval")
+        if (sign_in or unreadable) and not any(at > gate_at and given(closing)
+                                               for line in demo for at, closing in line["closings"]):
+            blockers.append("store demo account not provided" + (f" ({', '.join(l['id'] for l in demo)}: closed in "
+                                                                  "the approval form after the newest `gate:` line "
+                                                                  "ends it)" if demo else ""))
     deploy = re.search(r"\bcontinuous_deploy=(yes|no)\b", specs[-1]) if specs else None
     if not deploy or deploy.group(1) == "yes":
         blockers.append("the base deploys continuously" if deploy else
                         "continuous_deploy is not recorded on the newest spec: line (undecided counts as yes)")
     else:
-        why = deploy_unconfirmed(specs[-1], receipt, checkout)
+        why = deploy_unconfirmed(specs[-1], receipt, checkout, config, trust_why)
         if why:
             blockers.append(f"continuous_deploy unconfirmed: {why}")
 
@@ -2766,6 +3668,14 @@ def build(args):
         fields = text.split("|")
         if re.search(r"reversible:\s*no\b", text, re.I):
             blockers.append(f"an irreversible decision: {fields[0].strip()}")
+        # B2 (agy C11): a decision that changes what the user sees or an AC is the human's to merge, voted or not;
+        # a field that is missing, given twice or not exactly y|n cannot be told from y (fail closed)
+        for field in ("user_visible", "changes_ac"):
+            values = [v.rstrip(",;").lower() for v in re.findall(rf"(?<![\w-]){field}=([^\s|]*)", text)]
+            if values != ["n"]:
+                blockers.append(f"a decision with {field}=" + (values[0] if len(values) == 1 else
+                                                               "missing" if not values else "given twice")
+                                + f": {fields[0].strip()[:80]}: a human merges")
         reasons = big_reasons(text)
         reads_big = [why for why in reasons if why != "class big"]
         if not reasons:
@@ -2833,8 +3743,22 @@ def build(args):
                     failed.add(agent)
         others = set(counted) - {author}
         if len(others) == 1:
-            down = any(p == "reviewer_down" and j < at and t.split() and t.split()[0].lower() not in others | {author}
-                       for j, (p, t) in enumerate(journal))
+            # B2 (agy C11): a reviewer_down: line excuses the missing third vote only when no reviewer_up: of that agent
+            # follows it before the vote (the newest call of the deciding round, else the decision line)
+            round_calls = [j for j, (p, t) in enumerate(journal)
+                           if p == "call" and j < at and f"vote-{name}-" in t and f"-r{rnd}-" in t]
+            vote_at = round_calls[-1] if round_calls else at
+
+            def down_still(j, t):
+                agent = agent_of(t.split()[0]) if t.split() else None
+                return agent is not None and not any(
+                    p == "reviewer_up" and j < k < vote_at and u.split() and agent_of(u.split()[0]) == agent
+                    for k, (p, u) in enumerate(journal))
+            # SA m11: the agent is read through agent_of (aliases) before it is compared: `reviewer_down: agy` names
+            # antigravity, and a down line of an agent that voted, or of the author, excuses nothing
+            voted = {agent_of(a) or a for a in others | {author}}
+            down = any(p == "reviewer_down" and j < at and t.split() and agent_of(t.split()[0]) is not None
+                       and agent_of(t.split()[0]) not in voted and down_still(j, t) for j, (p, t) in enumerate(journal))
             call_failed = any(p == "call" and j < at and f"vote-{name}-" in t and "transport_failure" in t
                               for j, (p, t) in enumerate(journal))
             if not (down or call_failed or failed - others - {author}):
@@ -2859,8 +3783,25 @@ def build(args):
         if name not in decided:
             missing.append(f"{name} has a vote_self: line but no big decision: line")
 
+    # R1 (round 9, TA M2): the spec says whether the task fixes a bug, `bugfix=y|n`, exactly once; `n` beside a bug
+    # word of the request or its REQUEST_REF needs a `decision:` line that names bugfix (the reading is recorded)
+    fields = [v.rstrip(",;|").lower() for v in re.findall(r"(?<![\w-])bugfix=([^\s|]*)", specs[-1])] if specs else []
+    if not fields:
+        missing.append("spec: add bugfix=y|n to the spec: line (does the task fix a bug? SKILL.md, the spec: line)")
+    elif fields not in (["y"], ["n"]):
+        missing.append(f"spec: bugfix= must be given once, exactly y or n (it is {', '.join(fields)[:40]})")
+    elif fields == ["n"]:
+        refs = [ref_path(name, args.ev, journal_checkout(args.journal) or resolved)
+                for name, _ in request_refs(specs[-1])]
+        word = bug_word([text for prefix, text in journal if prefix == "request"]
+                        + [raw(path).decode("utf-8", "replace") for path in refs if path])
+        if word and not any(prefix == "decision" and re.search(r"(?<![\w-])bugfix\b", text, re.I)
+                            for prefix, text in journal):
+            missing.append(f"the spec says bugfix=n, but the request or its REQUEST_REF says `{word}`: a bug fix is "
+                           "bugfix=y (repro.txt, the root cause), or a `decision:` line that names bugfix records why "
+                           "it is not one")
     # bug needs an observed failure; a red signal is amended at most once per test, counted in the newest plan wave
-    if args.bug or any(prefix == "root_cause" for prefix, _ in journal):
+    if args.bug or fields == ["y"] or any(prefix == "root_cause" for prefix, _ in journal):
         has_file = os.path.isfile(os.path.join(args.ev, "repro.txt")) and os.path.getsize(os.path.join(args.ev, "repro.txt")) > 0
         if not has_file and not any(prefix == "repro" and text.lower().startswith("not run") for prefix, text in journal):
             missing.append("a bug fix without an observed failure: no repro.txt and no `repro: not run — <reason>` line")
@@ -2874,6 +3815,11 @@ def build(args):
     verdict, verdict_blockers, verdict_facts = merge_verdict(args, journal, specs)
     blockers += verdict_blockers
 
+    # B6 (Grok C10): the state `done` waits for the closing of every needs_human line, the post-merge watch too
+    if state == "done" and any(line["closed_by"] is None and WATCH.match(line["text"]) for line in nh):
+        missing.append("state is done while the post-merge watch is open ("
+                       + ", ".join(line["id"] for line in nh if line["closed_by"] is None and WATCH.match(line["text"]))
+                       + "): a human closes it first (handover.md, station 8)")
     if missing:
         blockers.insert(0, "the report is NOT DONE")
     # The report's first line (Grok C10): an open post-merge watch, the only open line a DONE report can have, is
@@ -2883,7 +3829,17 @@ def build(args):
     watching = bool(still_open) and all(WATCH.match(line["text"]) for line in still_open)
     first_line = ("NOT DONE" if missing or (still_open and not watching) else "DONE WITH WATCH" if watching
                   else "DONE")
+    # B3 (agy C10): closing step 5.3 (`--verdict`) runs after the report is written: a merge needs $EV/report.md
+    # with every part of its tier and line 1 as done_check gives it
+    if args.verdict:
+        for problem in report_problems(os.path.join(args.ev, "report.md"), receipt_tier, first_line,
+                                       one_challenger(journal_text), report_language(config, journal),
+                                       state == "blocked", any_standin, slug, resolved):
+            blockers.append(f"report: {problem}")
     return {"report": "NOT DONE" if missing else "DONE", "report_first_line": first_line,
+            # B6: the `handover:` line's token: DONE_WITH_WATCH keeps a later session from reading a held watch as done
+            "handover_token": "DONE_WITH_WATCH" if first_line == "DONE WITH WATCH" else
+            ("NOT DONE" if missing else "DONE"),
             "missing": missing, "merge_blockers": blockers,
             "merge_verdict": verdict, "merge_ok": not missing and not blockers and verdict == "APPROVE_MERGE",
             "merge_verdict_read": verdict_facts,
@@ -2970,10 +3926,16 @@ def pii_text(data, path, depth=0):
 def main(argv):
     if argv[:1] == ["pii-scan"]:
         return pii_scan(argv[1:])
+    if argv[:1] == ["report-check"]:
+        try:
+            return report_check(argv[1:])
+        except SystemExit as stop:
+            return 0 if stop.code == 0 else 2
     parser = argparse.ArgumentParser(prog="done_check.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    for flag in ("--journal", "--merged", "--receipt"):
+    for flag in ("--journal", "--receipt"):
         parser.add_argument(flag, required=True, metavar="FILE")
+    parser.add_argument("--merged", metavar="FILE")     # E2E minor 3: absent only before a review result exists
     parser.add_argument("--ev", required=True, metavar="DIR")
     parser.add_argument("--head", required=True, metavar="SHA")
     parser.add_argument("--fingerprint", required=True, metavar="SHA256")

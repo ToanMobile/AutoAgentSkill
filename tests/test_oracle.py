@@ -83,12 +83,13 @@ class OraclePhases(unittest.TestCase):
             "… test_adds: run 2 on the reverted tree: started",
             "… setup on the HEAD tree: started",
             "… test_adds: run on the HEAD tree: started",
+            "… test_adds: run 2 on the HEAD tree: started",      # HEAD runs twice: a flaky green is not proven
         ], done.stdout[-3000:])
         # setup ran once per tree, the reverted tree first.
         self.assertEqual(read_lines(self.setup_log), ["reverted", "head"])
         # Both reverted runs read the reverted build from the shared place (2 - 3 = -1): setup(HEAD) had not
-        # overwritten it yet. Only the HEAD run saw HEAD's build.
-        self.assertEqual(read_lines(self.seen_log), ["reverted -1", "reverted -1", "head 5"])
+        # overwritten it yet. Only the HEAD runs saw HEAD's build.
+        self.assertEqual(read_lines(self.seen_log), ["reverted -1", "reverted -1", "head 5", "head 5"])
 
     def test_reverted_failure_never_runs_setup_head(self):
         # The test now fails for another reason than the plan's red_signal: the reverted phase stops there.

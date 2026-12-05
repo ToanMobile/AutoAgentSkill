@@ -32,9 +32,27 @@ approval is valid for exactly these lines.
 Every pattern matches at any depth of the tree and, except for the test
 definition, without regard to letter case. Locked for every status, add
 included: sensitive paths, control files, secret-scanner files, runner
-configuration, manifests (version catalogs `*.versions.toml` included), agent
-configuration, a file that carries an `aaf:allow(` marker on the base or on
-the head, a gate file, a symlink or a submodule; and, human tier like the
+configuration (test selection included: `.mocharc*`, `.rspec`, `*.xctestplan`,
+`bunfig.toml`, `pytest.toml`, `vitest.workspace.*`, `ava.config.*`, `.nycrc*`,
+`.c8rc*`, `cucumber.js`/`.y*ml`/`.json`, `jasmine.json`, `karma*.conf.js`,
+`dart_test.yaml`, `*.runsettings` …), manifests (version catalogs `*.versions.toml`,
+`pnpm-workspace.yaml`, `Directory.Packages.props`, `Directory.Build.props`/
+`.targets`, `Pipfile`, `build.sbt`, `*.gemspec`, `mix.exs`, `constraints*.txt`,
+and the install hooks and settings `.pnpmfile.cjs`, `.yarnrc.yml` included;
+`.npmrc` is a human-tier control file) and
+dependency lockfiles (LOCKFILES: `package-lock.json`, `npm-shrinkwrap.json`,
+`pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock`, `deno.lock`,
+`Cargo.lock`, `go.sum`, `go.work.sum`, `poetry.lock`, `uv.lock`, `pdm.lock`,
+`Pipfile.lock`, `Gemfile.lock`, `composer.lock`, `Podfile.lock`,
+`Package.resolved`, `Cartfile.resolved`, `gradle.lockfile`,
+`buildscript-gradle.lockfile`, `gradle/dependency-locks/*.lockfile`,
+`packages.lock.json`, `pubspec.lock`, `mix.lock`, `flake.lock`, `conan.lock`,
+`.terraform.lock.hcl`, `Brewfile.lock.json`, any other `*.lock`, `*.lock.hcl`,
+`*.lock.json`;
+hard tier like the manifest beside them, reason `dependency lockfile`: a
+lockfile-only edit changes what the build installs), agent configuration, a
+file that carries an `aaf:allow(` marker on the base or on the head, a gate
+file, a symlink or a submodule; and, human tier like the
 secret-scanner files, a SAST configuration or ignore file (`.semgrep.y*ml`,
 `.semgrep/**`, `.semgrepignore`, `.bandit`, `bandit.y*ml`, `.bandit.y*ml`,
 `.gosec*`, `config/brakeman.ignore`, `config/brakeman.yml`): weakening it
@@ -122,12 +140,34 @@ RUNNER = [
     # The toolchain and the build that produce what the tests run against.
     ".cargo/config", ".cargo/config.toml", "rust-toolchain*", "babel.config.*", ".babelrc*", "vite.config.*",
     "webpack.config.*", "rollup.config.*",
+    # r9 (SA M7): what selects the tests a "full" run executes (a narrowed spec/skip list narrows every later run).
+    ".mocharc*", ".rspec", ".rspec-local", "*.xctestplan", "bunfig.toml", "pytest.toml", ".pytest.toml",
+    "vitest.workspace.*", "vitest.projects.*", "ava.config.*", ".nycrc*", ".c8rc*", "cucumber.js", "cucumber.cjs",
+    "cucumber.mjs", "cucumber.json", "cucumber.y*ml", "jasmine.json", "karma.config.*", "karma*.conf.js",
+    "dart_test.yaml", "*.runsettings", ".config/nextest.toml",
+]
+# Dependency lockfiles: the exact versions (and hashes) a build installs. A lockfile-only edit changes the supply chain
+# as much as a manifest edit does, so they are locked like the manifests (hard tier, every status). The one list of
+# the skill: gate_receipt.py's LOCKFILES and is_lockfile() read it from here (DEP area, not production code).
+LOCKFILES = [
+    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock",
+    "deno.lock", "Cargo.lock", "go.sum", "go.work.sum", "poetry.lock", "uv.lock", "pdm.lock", "Pipfile.lock",
+    "Gemfile.lock", "composer.lock", "Podfile.lock", "Package.resolved", "Cartfile.resolved", "gradle.lockfile",
+    "buildscript-gradle.lockfile", "gradle/dependency-locks/*.lockfile", "packages.lock.json", "pubspec.lock",
+    "mix.lock", "flake.lock", "conan.lock", ".terraform.lock.hcl", "Brewfile.lock.json",
+    "*.lock",   # any other `<name>.lock`: gate_receipt.py and static_check.py read it as a lockfile too
+    "*.lock.hcl", "*.lock.json",   # r9 (SA m7): Terraform provider pins, Homebrew bundle pins and the like
 ]
 MANIFEST = [
     "Cargo.toml", "package.json", "build.rs", "build.gradle*", "pyproject.toml", "requirements*.txt",
     "setup.py", "go.mod", "Podfile", "Package.swift", "pom.xml", "Gemfile", "composer.json", "pubspec.yaml",
     "*.csproj", "*.versions.toml",  # version catalogs: gradle/libs.versions.toml and its siblings
-]
+    # r9 (SA m7): more manifests and dependency pins, and the package managers' install hooks and settings
+    # (`.pnpmfile.cjs` runs code on install, `.yarnrc.yml` picks the registry and the yarn binary).
+    "pnpm-workspace.yaml", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets",
+    "*.fsproj", "*.vbproj", "Pipfile", "build.sbt", "*.gemspec", "mix.exs", "constraints*.txt", "Brewfile",
+    "deno.json", "deno.jsonc", ".pnpmfile.cjs", ".yarnrc.yml", ".yarnrc", ".bunfig.toml",
+] + LOCKFILES
 # The one list of files an agent CLI loads as instructions. Locked here; left out of every review checkout
 # (`--print-agent-paths`, reviewers.md).
 AGENT = [
@@ -214,6 +254,11 @@ def marked_objects(specs):
                 marked.add(spec)
             pos += size + 1
     return marked
+
+
+def is_lockfile(path):
+    """True for a dependency lockfile: a LOCKFILES pattern at any depth, any letter case (`*.lock` included)."""
+    return matches(path, LOCKFILES)
 
 
 def under(path, gate_files):
@@ -308,6 +353,8 @@ def classify(old_mode, new_mode, status, old_path, new_path, gate_files, marked,
         if matches(path, HUMAN):
             return "human", "control file"
     for path in paths:
+        if matches(path, LOCKFILES):
+            return "hard", "dependency lockfile"
         if matches(path, RUNNER + MANIFEST + AGENT):
             return "hard", "manifest, runner or agent configuration"
     if any(path in marked for path in paths):

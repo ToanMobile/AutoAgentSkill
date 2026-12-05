@@ -56,7 +56,10 @@ selfcheck  plan.md section 4: every deterministic item, by name. It also
            holding when/if: on XS/S the reviewer quotes each), `foreign_request`
            and `for_human` (a request mostly in another language than English
            or Vietnamese), `red_signals` and `cmd_sources` (where each test's
-           cmd comes from).
+           cmd comes from). Exit 2 with `diff_too_large` (R6): more than 20
+           production files in files_to_change (gate_receipt.is_production
+           with the plan's production_paths); the JSON is still printed, with
+           `"errors": ["diff_too_large: …"]` and `"diff_too_large": true`.
 check      one challenger answer (plan.md section 5), fail closed (exit 2 on
            a repo-root scope without tier L and its decision line). The answer
            file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
@@ -87,7 +90,11 @@ merge      plan.md sections 6 and 7 on one or two check outputs and the
            `not-covered`. --single <reason> when only one challenger sat:
            the policy reason (`not in providers`, `file access not
            confined …`, `web search not accepted (config)`) of a
-           `reviewer_down:` line in force in the journal beside the plan.
+           `reviewer_down:` line in force in the journal beside the plan;
+           its plan_round line ends `(one challenger) challengers=1 —
+           <reason>` and the JSON says `"one_challenger": true`.
+           A decision: line closes a promoted P2 only when its class field
+           is big (`class: big` or `class=big`).
            A seat whose agent .aas/config takes out (not in `providers`,
            antigravity without `web_search_ok: antigravity`) is refused.
            Each seat's provider is derived from its run's command line: a
@@ -151,6 +158,7 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -165,8 +173,10 @@ try:  # one definition of each list: the locked files, the oracle's signals, the
     LOCKFILES, ALWAYS_PROMOTED = {n.lower() for n in GR.LOCKFILES}, set(GR.PROMOTE_L)
     UI_STATES = tuple(GR.UI_STATES)
     STANDARD_MANIFEST, MACHINE_SOURCE = GR.STANDARD_MANIFEST, GR.machine_source   # gate.md step 7 (C6)
+    import _docs as DOCS   # SA m18 (r9): which docs are not safe docs, shared with gate_receipt.py embedded()
+    DOCS.not_safe, DOCS.EMBED_LINES, DOCS.RUN_ALL_LINES, DOCS.NOT_DOCS, GR.is_production
 except (ImportError, AttributeError) as _err:  # fail closed: the lists are the definition
-    sys.stderr.write(f"check_plan.py: cannot load the locked-file, oracle or gate definitions: {_err}\n")
+    sys.stderr.write(f"check_plan.py: cannot load the locked-file, oracle, gate or safe-doc definitions: {_err}\n")
     sys.exit(2)
 
 FIELDS = ["summary", "kind", "tier", "tier_reasons", "files_to_change", "invariants_and_edge_cases", "risk_areas",
@@ -305,6 +315,9 @@ ENGLISH_STOP = frozenset("""the a an and or of to in on at for with from by is a
 those as not no but if when then so we you i they he she my our your their its should must can will would please do
 does did have has had there which what who all any some into out up about after before than also just only""".split())
 VI_ONLY = set(ch for ch in VI_LETTERS if ord(ch) > 0xff)   # Vietnamese letters outside Latin-1 (ả, ạ, ă, đ, ơ, ư, …)
+# SA m17 (r9): common Vietnamese function words as written without their marks (không, được, cho, của, nhưng, với,
+# thêm, sửa, này, như, phải, cũng, nếu, thì, là, và, các, một); mostly_vietnamese counts them against ENGLISH_STOP
+VI_FUNCTION = frozenset("""khong duoc cho cua nhung voi them sua nay nhu phai cung neu thi la va cac mot""".split())
 FOR_HUMAN = re.compile(r"^for the human\b")
 # plan.md section 6: a P2 whose description names user-visible behaviour is P1 (check_review.py imports these too)
 USER_VISIBLE_WORDS = (
@@ -411,7 +424,6 @@ SPEC_FIELDS = ("priority", "kind", "scope", "base")
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NOT_SAFE_DIRS = {"res", "assets", "resources", "raw", "testdata", "fixtures", "golden", "snapshots", "schemas", "test",
                  "tests", "__tests__", "spec", "specs", "templates"}
-EMBED_LINES = r"doctest-glob|testfile\(|include_str!|include_bytes!|go:embed"   # gate_receipt.py embedded()
 RISK_WORDS = {"sandbox", "hook", "hooks", "auth", "security", "migration", "migrations", "schema", "lock"}
 GUARD_CONDITION = "no behaviour change"
 VAGUE_CONDITIONS = {"fails", "fail", "passes", "pass", "red", "green", "works", "it works", "it fails", "broken",
@@ -421,6 +433,7 @@ AFFECTS = re.compile(r"\bAC-(?:\d+|NFR-[A-Z]+)\b|(?i:\boracle\b|\bred_signal\b)"
 ANSWER_NAME = re.compile(r"^plan-w(\d+)-r(\d+)-([A-Za-z0-9_.]+?)(-retry)?\.out$")
 QUESTION = re.compile(r"^\s*(Q\d+):\s*(.+?)\s*((?:\|\s*\(\d+\)\s*[^|]+)+)$", re.S)
 ORDER = {"P0": 0, "P1": 1, "P2": 2}
+LOOK_CAP = 20   # check_review.py LOOK_CAP: the most changed production files one review may be held to (R6)
 
 
 class BadInput(Exception):
@@ -480,20 +493,50 @@ def load_json(path, what):
     return obj
 
 
-JOURNAL_PREFIXES = ("request", "spec", "plan_approved", "plan_round", "guard_pinned", "red_signal_amended", "derived",
-                    "state", "steer", "narrowed", "red_seen", "gate", "decision", "reviewer_down", "reviewer_up",
-                    "session")
+# D5 (r9, agy C1): the journal's one prefix set and entry reader live in _journal.py, shared with build_prompt.py,
+# next_step.py, done_check.py, check_review.py and budget.py, so no two scripts disagree on where an entry ends (an
+# untimed `call:` or `needs_human:` line no longer runs into the `request:` or `decision:` above it). The fallback,
+# for a copy of this script without _journal.py beside it, is the same set and the same reading.
+try:
+    import _journal as _JOURNAL
+    JOURNAL_PREFIXES = tuple(_JOURNAL.JOURNAL_PREFIXES)
+    _JOURNAL.journal_entries, _JOURNAL.known   # the reader this script calls
+except (ImportError, AttributeError):
+    _JOURNAL = None
+    JOURNAL_PREFIXES = (
+        "session", "state", "request", "preflight", "derived", "spec", "plan_round", "plan_approved", "steer",
+        "snapshot", "gate", "review", "call", "vote_self", "repro", "CI", "exited", "worktree_files", "red_seen",
+        "rebased", "guard_pinned", "red_signal_amended", "tmp", "reviewer_down", "reviewer_up", "root_cause",
+        "narrowed", "split", "audit_rework", "gate_diagnostic", "ladder reset", "no_change", "budget_exceeded",
+        "decision", "friction", "needs_human", "unblocked", "merge_verdict", "pr", "handover", "land_queue",
+        "land_item")
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
-ENTRY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?(" + "|".join(JOURNAL_PREFIXES) + r"):\s?(.*)$")
+ENTRY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?(unblock\[T\d+\]|" + "|".join(
+    re.escape(p) for p in sorted(JOURNAL_PREFIXES, key=len, reverse=True)) + r")(?:(?<=\])[ \t]*:?[ \t]?|:\s?)(.*)$")
+
+
+DECISION_CLASS = re.compile(r"(?<!\S)class(?::\s*|=)(big|small)(?![\w])")   # next_step.py's `decision:` check
+
+
+def big_decision(text):
+    """A `decision:` line's text whose first class field is `big` (`class: big` or `class=big`)."""
+    found = DECISION_CLASS.search(text or "")
+    return bool(found) and found.group(1) == "big"
 
 
 def load_journal(path):
-    """Return the entries of the prefixes this script reads, in order: [(index, prefix, text)].
+    """Return the journal's entries of a known prefix, in order: [(index, prefix, text)], the index that of the
+    entry's first line (from 0).
 
-    A line that starts with neither a time stamp nor a known prefix continues the entry above it.
+    A line that starts with neither a time stamp nor a known prefix continues the entry above it; a stamped line of
+    no known prefix is no entry, and the lines that continue it are dropped with it (_journal.journal_entries).
     """
+    text = read_text(path, "the journal")
+    if _JOURNAL is not None:
+        return [tuple(e) for e in _JOURNAL.journal_entries(text, with_index=True)
+                if e[1] is not None and _JOURNAL.known(e[1])]
     entries, current = [], None
-    for number, line in enumerate(read_text(path, "the journal").splitlines()):
+    for number, line in enumerate(text.splitlines()):
         found = ENTRY.match(line)
         if found:
             current = [number, found.group(1), found.group(2)]
@@ -502,7 +545,7 @@ def load_journal(path):
             current = None
         elif current is not None:
             current[2] += "\n" + line
-    return [tuple(e) for e in entries]
+    return [(e[0], e[1], e[2].strip()) for e in entries]
 
 
 def paths_from_journal(journal, repo=None, ev=None):
@@ -556,7 +599,7 @@ NFR_NONE = re.compile(r"^none stated\s*(?:—|--|-)\s*production\.md defaults\.?
 # an `nfr:` target: a comparison, a number and a unit (`p95 under 200 ms`, `error rate <= 0.1 %`), or a named policy
 NFR_TARGET = re.compile(r"(?i)(?:<=?|>=?|≤|≥|=|\bunder\b|\bbelow\b|\bover\b|\babove\b|\bat most\b|\bat least\b|"
                         r"\bwithin\b)\s*\d+(?:[.,]\d+)?\s*(?:ms|µs|us|s|sec|seconds?|min|minutes?|h|%|rps|qps|req/s|"
-                        r"MB|GB|KB|TB|users|rows|items|requests)(?![A-Za-z])")
+                        r"MB|GB|KB|TB|users|rows|items|requests?|calls?|quer(?:y|ies))(?![A-Za-z])")   # E2E minor 23: calls, queries
 
 
 def meta_keys(text):
@@ -702,16 +745,17 @@ class Repo:
             return []
         return [line.split(":", 1)[1] for line in out.decode("utf-8", "replace").splitlines() if ":" in line]
 
-    def embed_patterns(self):
-        """As gate_receipt.py embedded() reads the tree: (the base has a book.toml, the file-name patterns an
-        include_str!/include_bytes!/go:embed/doctest-glob/testfile( line names)."""
-        if not hasattr(self, "_embed"):
+    def doc_facts(self):
+        """What _docs.not_safe reads of this tree (as gate_receipt.py embedded() reads it): (its files, the
+        EMBED_LINES lines, whether a file that is not a doc holds a RUN_ALL_LINES line)."""
+        if not hasattr(self, "_doc_facts"):
             tree = (self.git("ls-tree", "-r", "--name-only", self.sha) or b"").decode("utf-8", "replace").splitlines()
-            book = any(posixpath.basename(p) == "book.toml" for p in tree)
-            hits = (self.git("grep", "-h", "-I", "-E", EMBED_LINES, self.sha, "--") or b"").decode("utf-8", "replace")
-            pats = {posixpath.basename(t) for t in re.findall(r"[\w./*?\-]*[*?][\w./*?\-]*|[\w./\-]+\.\w+", hits)}
-            self._embed = (book, {p for p in pats if p})
-        return self._embed
+            hits = (self.git("grep", "-h", "-I", "-E", DOCS.EMBED_LINES, self.sha, "--") or b"").decode(
+                "utf-8", "replace")
+            run_all = bool((self.git("grep", "-l", "-I", "-E", DOCS.RUN_ALL_LINES, self.sha, "--", ".",
+                                     *DOCS.NOT_DOCS) or b"").strip())
+            self._doc_facts = (tree, hits, run_all)
+        return self._doc_facts
 
 
 def open_repo(args, spec, root):
@@ -929,7 +973,7 @@ def compute_tier(plan, spec, repo, files, adds_only, active, promoted):
             facts["locked"].append(p)
         if p not in test_files:
             facts["production_files"].append(p)
-        if not safe_doc(p, repo):
+        if not safe_doc(p, repo, files):
             facts["unsafe_docs"].append(p)
     reasons = []
     if priority == "P0":
@@ -973,16 +1017,18 @@ def root_scope_problem(spec, tier, entries):
     return None
 
 
-def safe_doc(path, repo):
-    """plan.md section 3, as gate_receipt.py decides it: a doc no code or build step embeds or runs."""
+def safe_doc(path, repo, planned=()):
+    """plan.md section 3, as gate_receipt.py decides it: a doc no code or build step embeds or runs and no agent
+    reads as instructions (_docs.not_safe: SKILL.md, `*.rules.md`, a prompt file, a doc in a skill's directory, a
+    doc a doctest, mdsh, jupytext or MDX build runs). `planned`: the plan's other files (a SKILL.md it adds)."""
     if not is_doc(path) or locked_pattern(path):
         return False
     if any(part.lower() in NOT_SAFE_DIRS for part in path.split("/")[:-1]):
         return False
     name = path.rsplit("/", 1)[-1]
-    for tree in [repo] + list(getattr(repo, "also", [])):   # the base and the head: embedded in either is unsafe
-        book, patterns = tree.embed_patterns()
-        if book or any(fnmatch.fnmatch(name, p) for p in patterns):
+    for tree in [repo] + list(getattr(repo, "also", [])):   # the base and the head: unsafe in either is unsafe
+        paths, hits, run_all = tree.doc_facts()
+        if DOCS.not_safe(path, paths, hits, run_all, planned):
             return False
         if any(not is_doc(hit) for hit in tree.mentions(name) if hit != path):
             return False
@@ -1452,7 +1498,8 @@ def mostly_foreign(text):
     (FOREIGN_FUNCTION; a Latin word with a letter neither ASCII nor Vietnamese, `ñ`, `ß`, `ü`, counts as one, and `por
     favor`, `s'il vous plaît` once more) and fewer English stopwords than those.
     No word: False."""
-    found = SCRIPT_WORD.findall(text or "")
+    text = unicodedata.normalize("NFC", text or "")   # SA m17: NFD letters are Vietnamese letters too
+    found = SCRIPT_WORD.findall(text)
     if not found:
         return False
     ours = sum(1 for w in found if all(ch.isascii() or ch in VI_LETTERS for ch in w))
@@ -1465,6 +1512,40 @@ def mostly_foreign(text):
                and not all(ch.isascii() or ch in VI_LETTERS for ch in w)) \
         + len(FOREIGN_PHRASE.findall(text))
     return hits >= 2 and hits > sum(1 for w in lower if w in ENGLISH_STOP)
+
+
+def mostly_vietnamese(text):
+    """D3 (r9, Grok C1) and SA m17: the sentence is Vietnamese (plan.md section 4). It is read in NFC (an NFD `ứ` is
+    `ứ`); a word is a run of letters (a number is no word). Vietnamese when
+    - at least half of its words carry a Vietnamese letter outside ASCII (`ả`, `ơ`, `đ`, `ê`, `ứ`), and one does; or
+    - its Vietnamese words (those that carry such a letter, plus the unaccented function words of VI_FUNCTION:
+      `khong`, `duoc`, `cho`, `cua`, …) outnumber its English stopwords (no English sentence structure), and it has
+      two or more accented words, two or more such function words, or a letter only Vietnamese uses (VI_ONLY: `ạ`,
+      `ă`, `đ`, `ơ`, `ư`, `ậ`, …): mixed Vietnamese and English (`Trang login load chậm.`) and Vietnamese written
+      without most of its marks (`Cho trang chu tải nhanh.`).
+    In that second test a run of capitalised words holding an accented one is a name and counts as one accented word,
+    so an English sentence naming a Vietnamese person (`Please ask Nguyễn Văn Thành for the logs.`) stays English. Such a sentence is read as a request: the request words of the list cannot tell a
+    Vietnamese requirement from its background."""
+    text = unicodedata.normalize("NFC", text or "")
+    words = [w for w in SCRIPT_WORD.findall(text) if not w.isdigit()]
+    accented = sum(1 for w in words if any(ch in VI_LETTERS for ch in w))
+    if accented and 2 * accented >= len(words):
+        return True
+    lower = [w.lower() for w in words]
+    function = sum(1 for w in lower if w in VI_FUNCTION)
+    english = sum(1 for w in lower if w in ENGLISH_STOP)
+    marked = any(ch in VI_ONLY for ch in text)
+    # a run of capitalised words holding an accented one is a name (`Nguyễn Văn Thành`): it counts as one word
+    names, run = 0, []
+    for w in words + [""]:
+        if w[:1].isupper():
+            run.append(w)
+            continue
+        if len(run) > 1 and any(ch in VI_LETTERS for x in run for ch in x):
+            names += sum(1 for x in run if any(ch in VI_LETTERS for ch in x)) - 1
+        run = []
+    accented -= names
+    return accented + function > english and (accented >= 2 or function >= 2 or marked)
 
 
 SUBTASK = re.compile(r"^\s*subtask of\s+([A-Za-z0-9._-]+)\s+(?:—|--)\s+\S")
@@ -1604,9 +1685,13 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     # plan.md section 3: an adopted PR (task pr-<n>) under a landing request is planned at tier M or higher
     landing = bool(re.fullmatch(r"pr-\d+", os.path.basename(os.path.abspath(journal or ""))[:-3])) and any(
         re.match(r"^\s*land\s*=\s*merge\b", t) for t in steer_texts)
-    if landing and tier in ("XS", "S"):
-        effective = "M"
     docs_s = kind == "docs" and tier == "S"
+    # D2 (r9, agy C2): a docs-only adopted PR (kind docs, every file of its diff a safe doc, so tier S) stays tier S:
+    # no promotion to M, which would ask two challengers for a plan with no AC (build_prompt.py refuses a plan
+    # station without one). A diff that touches code is not tier S and is promoted as before.
+    promote = landing and not docs_s
+    if promote and tier in ("XS", "S"):
+        effective = "M"
     acs = [a["id"] for a in spec["acs"]]
     names = {t.get("name") for t in tests if nonempty(t.get("name"))}
 
@@ -1781,11 +1866,11 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             c.fail("alternatives", "a tier L plan needs at least one alternatives_rejected entry")
     # 13. tier by rule: the plan's tier is the predicted one; only XS may be planned as M (its line count is unknown)
     declared = plan.get("tier")
-    if landing and declared in ("XS", "S"):
+    if promote and declared in ("XS", "S"):
         c.fail("tier", f"tier {declared}: an adopted PR under a landing request (`steer: land=merge`) is planned at "
-               "tier M or higher (plan.md section 3)")
+               "tier M or higher (plan.md section 3; a docs-only one, tier S, stays S)")
     elif declared in TIERS and declared != tier and not (tier in ("XS", "S") and declared == "M" and (
-            tier == "XS" or landing)):
+            tier == "XS" or promote)):
         c.fail("tier", f"tier {declared} is not the predicted tier {tier} ({'; '.join(tier_reasons)})")
     problem = root_scope_problem(spec, tier, entries)
     if problem:
@@ -1866,6 +1951,10 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         unlabelled = norm(LEAD_LABEL.sub("", nc["sentence"], count=1)).rstrip(".!?。！？ ")
         under = (lambda regions: any(bare in r or (unlabelled and unlabelled in r) for r in regions))
         hoped = under(expected)          # under an `Expected …` label: a request, never context
+        in_repro = under(repro)          # under `Steps to reproduce`
+        # D3 (r9): a sentence mostly in Vietnamese, not a reproduction step, is a request on every tier: an AC traces
+        # it, or it is settled as any request (`out of scope per`, a challenger's quote); never `context`
+        viet = not alien and not in_repro and mostly_vietnamese(nc["sentence"])
         if FOR_HUMAN.match(nc["why"]):
             if alien:
                 for_human.append({"sentence": nc["sentence"], "why": nc["why"]})
@@ -1881,8 +1970,10 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                     citations = challenger_citations(ev)
                 key = norm(nc["sentence"]).rstrip(".!?。！？ ").lower()
                 quoted = any(key in text and "context" in text for text in citations)
-            in_repro = under(repro)                                          # under `Steps to reproduce`
             problem = context_problem(nc["sentence"], effective, quoted, repro=in_repro, foreign=alien)
+            if not problem and viet:
+                problem = ("it is mostly Vietnamese and not under a `Steps to reproduce` label: a request on every "
+                           "tier, traced by an AC (or `out of scope per`, or a challenger's quote), never context")
             if not problem and hoped:
                 problem = "it is under an `Expected …` label: what the user expects is a request, never context"
             if not problem and label.group(1) == "conditional" and not cond:
@@ -1898,11 +1989,12 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             continue
         verb = imperative_lead(nc["sentence"])
         obligation = OBLIGATION.search(nc["sentence"]) or REQUEST_WORDS.search(nc["sentence"])
-        if not (obligation or verb or alien or hoped):
+        if not (obligation or verb or alien or hoped or viet):
             continue
         asked = repr(obligation.group(1)) if obligation else (f"the imperative {verb!r}" if verb else
                                                               "a request in another language" if alien else
-                                                              "text under an `Expected …` label")
+                                                              "text under an `Expected …` label" if hoped else
+                                                              "a sentence mostly in Vietnamese")
         per = OUT_OF_SCOPE.match(nc["why"])
         if alien and effective in ("XS", "S"):
             c.fail("not-covered", f"tier {effective}, a request mostly in a language other than English or "
@@ -2228,8 +2320,22 @@ def cmd_selfcheck(args):
     }
     if diff_files is not None:
         out["head_diff_files"] = diff_files
+    # R6 (r9, E2E D4): a plan whose production files_to_change exceed the 20 a reviewer can be held to look at
+    # (check_review.py LOOK_CAP, review.md section 3) is never planned: exit 2 at station 1, the class
+    # `stuck: diff_too_large` (unblock.md, T4: split), before any challenger call
+    production = [p for p in out["files_to_change"] if clean_path(p) and GR.is_production(p, [
+        x for x in as_list(plan.get("production_paths")) if isinstance(x, str)])]
+    too_large = len(set(production)) > LOOK_CAP
+    if too_large:
+        err = (f"diff_too_large: split the change — the plan changes {len(set(production))} production files, more "
+               f"than the {LOOK_CAP} a reviewer can be held to look at (review.md §3, §7): write `stuck: "
+               "diff_too_large` and split the task (unblock.md, T4)")
+        c.fail("diff_too_large", err)
+        out.update({"result": "FAIL", "failed_checks": c.failed, "errors": [err], "diff_too_large": True,
+                    "production_files": sorted(set(production))})
+        sys.stderr.write(f"check_plan.py selfcheck: {err}\n")
     print(json.dumps(out, indent=2, ensure_ascii=False))
-    return 1 if c.failed else 0
+    return 2 if too_large else 1 if c.failed else 0
 
 
 # ---------------------------------------------------------------- check (one challenger answer)
@@ -2763,11 +2869,13 @@ def cmd_merge(args):
     if sc.get("challengers_needed") != 2:
         raise BadInput(f"tier {sc.get('tier')}: no challenge (selfcheck only)")
 
-    # earlier issues; a P2 made P1 (section 6) also closes when a big decision's `decision:` line names its id
+    # earlier issues; a P2 made P1 (section 6) also closes when a big decision's `decision:` line names its id.
+    # D1 (r9, agy C2): only a line whose class field says big, in either form (`class: big`, SKILL.md's, or
+    # `class=big`; next_step.py's regex), and the first class field counts; a small one, or one with no class field,
+    # never closes it, whatever else it says.
     earlier = [i for i in as_list((previous or {}).get("open_issues")) if isinstance(i, dict)]
     still_open, closed = [], []
-    decided = " ".join(e[2] for e in load_journal(journal) if e[1] == "decision"
-                       and not re.search(r"\bclass\s*=\s*small\b", e[2]))
+    decided = " ".join(e[2] for e in load_journal(journal) if e[1] == "decision" and big_decision(e[2]))
     for issue in earlier:
         if issue.get("promoted_from") == "P2" and re.search(r"(?<![\w-])" + re.escape(str(issue.get("id"))) +
                                                             r"(?![\w-])", decided):
@@ -2867,7 +2975,9 @@ def cmd_merge(args):
     if caller == "author_file_only":
         line += " callers=author-file"
     if args.single:
-        line += f" challengers=1 — {args.single.strip()}"
+        # D4 (r9, Claude C2): the round was checked by one challenger, and its line says so in words; the report
+        # states it (handover.md). Every later reader keeps finding `challengers=1 — <reason>` at the end.
+        line += f" (one challenger) challengers=1 — {args.single.strip()}"
     votes = {}
     for s in seats:
         for v in s.get("votes", []):
@@ -2875,6 +2985,7 @@ def cmd_merge(args):
     out = {
         "tool": "check_plan.py merge", "wave": wave, "round": rnd, "contract_sha256": sc.get("contract_sha256"),
         "selfcheck_sha256": sha256(read_bytes(args.selfcheck, "--selfcheck")),
+        "challengers": len(seats), "one_challenger": bool(args.single),
         "seats": [{"agent": s.get("agent"), "verdict": s.get("verdict"), "stand_in": s["_stand_in"], "provider": seat_provider(s),
                    "check_file": s["_file"], "check_sha256": s["_sha256"]} for s in seats],
         "conditions": conditions, "result": result, "deadlock": deadlock, "next": nxt,

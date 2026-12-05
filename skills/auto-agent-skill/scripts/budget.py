@@ -19,8 +19,25 @@ to the root's, each counted from its own origin but never from before the
 root's; spans that overlap across journals count once.
 
 Counts from the `request:` line, or from the newest `unblocked:` line that
-carries the user's words (any `unblocked:` line except the resume forms
-`unblocked: quota|infra|t3 — resumed by …`).
+carries the user's words (SKILL.md, journal table): never from an approval
+(`unblocked: <head> — approved by <human>`) or a resume (`unblocked:
+quota|infra|t3 — resumed by <agent>`), each exactly its form on one line
+(build_prompt.is_approval, is_resume), nor from a line that opens like a
+resume but is not exactly the form. An approval followed by a continuation
+line carries the user's words.
+
+The journal is split into entries by _journal.journal_entries, the reader
+every other script uses (R8): lines split on "\n" only, an entry opening at
+column 0 with its time first; an indented or bulleted line is a
+continuation of the entry above, never an entry of its own.
+
+Active-minute limit by the task's tier (unblock.md, Budget): XS and S 120,
+M 180, L 360; a tier not known yet (no plan self-check, no verified receipt)
+counts as M. The tier is the higher of the newest verified receipt's `tier:`
+(a `gate-*` directory that also counts for the waits below) and the newest
+`plan-selfcheck-w<k>-r<n>.json` (predicted and declared), in the evidence
+directory `<slug>.evidence` beside the journal; with subtasks, the highest
+of the root's and theirs.
 
 Wall clock (unblock.md, Budget): from the root journal's first timed line,
 or from that newest `unblocked:` line with the user's words when it is the
@@ -74,19 +91,22 @@ the resuming session before its `session: start`, extends a session.
 Partial minutes are rounded up.
 
 --subtasks N   optional check: the number of subtask journals found must
-               be N. The minute limit 180 is multiplied by
+               be N. The tier's minute limit is multiplied by
                1 + min(n-1, 3)/2, n = the subtask journals found (unblock.md).
 --gate-dir G   the gate directory `$EV/gate-<short head>` of a gate that is
                not CLEAR: prints `digest: <12 hex>`, the sha256 of the
-               receipt's reasons plus the last 20 lines of every command run
-               in G whose newest run did not exit 0, with paths, hex runs and
+               receipt's reasons plus the last 20 lines of every gate run in G
+               (cmd-<n>, scan-<tool>, sast-<tool>, dependants, char-<n>[-head],
+               oracle, mutation-auto, mutation-AC-<n>, each with an optional
+               -r<k>; the newest -r<k> counts) whose run did not exit 0, with paths, hex runs and
                digits normalised; then `same failure: <k> in a row`, counted
                over the receipts of the sibling `gate-*` directories written
                since the counting origin (a CLEAR one breaks the run).
 --log FILE     a failure that is not a gate (conflict, CLI error): prints
                `digest:` of the last 20 normalised lines of FILE.
 
-Prints each counted step, each session, both active times, the wall clock,
+Prints each counted step, each session, both active times, the tier and its
+limit, the wall clock, `remaining: steps <k>, active <m> min, wall <h> h`,
 and last the line
   budget: steps <a>/10, active <m>/<limit> min, wall <h>/<n> h
 which is the text a `budget_exceeded:` line copies.
@@ -98,7 +118,8 @@ past its hours); 1 the budget is spent: write `budget_exceeded:` (and the
 2 usage error, a journal not named `<slug>.md` or that cannot be read, no
 `request:` line, a root journal that is a subtask's, a subtask journal that
 does not name this root, --subtasks that differs from the journals found, a line that carries a journal prefix (SKILL.md's journal
-table) but no readable time before it, an
+table) but no readable time before it, a timed line with a prefix that
+does not start at column 0 (indented or bulleted), an
 unreadable register line, or a --gate-dir with no receipt, a CLEAR receipt,
 or a newer receipt beside it.
 """
@@ -111,11 +132,18 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 STEPS_LIMIT = 10
-MINUTES = 180
+MINUTES = 180            # the active minutes of a tier-M task, and of a task whose tier cannot be read yet
+TIER_MINUTES = {"XS": 120, "S": 120, "M": 180, "L": 360}   # unblock.md, Budget: by the task's tier
+TIERS = ("XS", "S", "M", "L")
 CALL_CAP = 960          # the 900 s limit of one call (reviewers.md) plus a minute of slack
 TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
-LINE = re.compile(rf"^\s*(?:[-*]\s+)?({TIME})\s+(.*)$")
-RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)
+# R8 (round 9, SA m23): an entry opens at column 0 only, its time first; an indented or bulleted line is a
+# continuation, as _journal.journal_entries reads it.
+LINE = re.compile(rf"^({TIME})\s+(.*)$")
+INDENTED_STAMP = re.compile(rf"^\s*(?:[-*]\s+)?{TIME}\s")
+# A line that opens like a resume (`unblocked: quota|infra|t3 …`) but is not exactly the form is a resume gone
+# wrong, never the user's words: it resets nothing (a malformed agent line must not buy budget).
+RESUME_HEAD = re.compile(r"^(quota|infra|t3)\b", re.I)
 STEP = re.compile(r"^unblock\[T(\d)\]")
 # The prefixes of SKILL.md's journal table (t_budget.py checks this list against the table).
 PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:", "plan_round:", "plan_approved:",
@@ -124,8 +152,26 @@ PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:",
             "root_cause:", "narrowed:", "audit_rework:", "unblock[T", "gate_diagnostic:", "ladder reset:",
             "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:",
             "reviewer_up:", "rebased:", "split:", "merge_verdict:", "land_queue:", "land_item:", "pr:")
+try:        # the one journal prefix list (G1, scripts/_journal.py); the table's list above is a subset of it
+    from _journal import LINE_STARTS as _SHARED_STARTS
+except Exception:   # noqa: BLE001  an older checkout without _journal.py
+    _SHARED_STARTS = ()
+try:        # R8 (round 9): the one entry reader, so budget.py and every other reader end an entry at the same line
+    from _journal import journal_entries as _journal_entries
+except Exception:   # noqa: BLE001  an older checkout without _journal.py: the fallback below
+    _journal_entries = None
+try:
+    from _journal import lines_of as _lines_of
+except Exception:   # noqa: BLE001
+    _lines_of = None
+try:
+    from _journal import read_journal as _read_journal
+except Exception:   # noqa: BLE001
+    _read_journal = None
 # A journal line gone wrong: up to two tokens holding a digit (a time in another form), then a prefix.
-UNTIMED = re.compile(r"^\s*(?:[-*]\s+)?(?:\S*\d\S*\s+){0,2}(" + "|".join(re.escape(p) for p in PREFIXES) + ")")
+UNTIMED = re.compile(r"^\s*(?:[-*]\s+)?(?:\S*\d\S*\s+){0,2}("
+                     + "|".join(re.escape(p) for p in sorted(set(PREFIXES) | set(_SHARED_STARTS), key=len, reverse=True))
+                     + ")")
 CLASS = re.compile(r"^\]\s*([A-Za-z][A-Za-z_-]*)(?=\s|:|$)")
 RUN_DIR = re.compile(r"\brun=(\S+)")
 SLUG = r"[a-z0-9][a-z0-9-]{0,39}"
@@ -138,7 +184,10 @@ NORMALISE = [
     (re.compile(r"0x[0-9a-fA-F]+"), "<hex>"),
     (re.compile(r"\d+"), "<n>"),
 ]
-GATE_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-AC-\d+)(?:-r(\d+))?$")
+# The gate's runs whose output the failure digest reads (unblock.md, "Failure digest"); `sast-config` is the SAST
+# configuration copy, not a run.
+GATE_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|sast-(?!config(?:-r\d+)?$)[\w.-]+?|dependants|char-\d+(?:-head)?|oracle"
+                      r"|mutation-auto|mutation-AC-\d+)(?:-r(\d+))?$")
 # The gate's own runs whose wait is not active time (unblock.md, Budget); `mutation-auto` included.
 WAIT_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-auto|mutation-AC-\d+)"
                       r"(?:-r\d+)?$")
@@ -150,6 +199,16 @@ WALL_HOURS = 24          # unblock.md, Budget: the wall-clock ceiling; task_wall
 
 class BadInput(Exception):
     pass
+
+
+try:        # S1, one definition of the approval and the resume forms (build_prompt.py)
+    from build_prompt import is_approval, is_resume
+except Exception:   # noqa: BLE001  build_prompt.py unreadable: anything that looks like either form resets nothing
+    def is_approval(text):
+        return " — approved by " in str(text or "")
+
+    def is_resume(text):
+        return " — resumed by " in str(text or "")
 
 
 def when(text):
@@ -338,25 +397,88 @@ def same_in_a_row(gate, digest, origin):
     return count
 
 
-def parse(lines):
-    """The journal's (time, text) entries; BadInput for a line that carries a journal prefix but no readable
-    time before it (it would be dropped silently). Also used by retro.py."""
+_STAMP_OPEN = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
+_PREFIX_OPEN = re.compile(r"^(?:unblock\[T\d+\]|(?:" + "|".join(
+    re.escape(p[:-1]) for p in sorted(set(PREFIXES) | set(_SHARED_STARTS), key=len, reverse=True)
+    if p.endswith(":")) + r"):)")
+
+
+def _fallback_lines_of(text):
+    """As _journal.lines_of: split on "\n" only, a "\r" right before a "\n" dropped."""
+    parts = str(text or "").split("\n") if text else []
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [part[:-1] if part.endswith("\r") else part for part in parts]
+
+
+def _fallback_entries(text):
+    """As _journal.journal_entries(text, with_index=True), for a checkout without _journal.py: an entry opens at
+    column 0 on a time stamp or a known prefix; any other line continues the entry above it."""
     entries = []
-    for number, raw in enumerate(lines, 1):
-        m = LINE.match(raw)
-        if m:
+    for i, line in enumerate(_fallback_lines_of(text)):
+        if _STAMP_OPEN.match(line) or _PREFIX_OPEN.match(line):
+            entries.append([i, line])
+        elif entries:
+            entries[-1][1] += "\n" + line
+    return [(i, None, body.strip()) for i, body in entries]
+
+
+def journal_lines(text):
+    """The journal's lines as every reader splits them: on "\n" only (R8, _journal.lines_of)."""
+    return (_lines_of if _lines_of is not None and _journal_entries is not None else _fallback_lines_of)(text)
+
+
+def parse(lines, continued=None):
+    """The journal's (time, text) entries, split into entries by _journal.journal_entries (R8: the one reader; an
+    entry opens at column 0, a line split on "\n" only). Also used by retro.py. BadInput for a line that opens
+    an entry or carries a journal prefix with no readable time at column 0 before it (it would be dropped
+    silently, or read differently by another reader): an indented or bulleted `<time> <prefix>:` line included
+    (SA m23). `continued`, a set, receives the index of each entry that has a continuation line (a non-blank
+    line that opens no entry), which makes an approval the user's words (S1)."""
+    text = "\n".join(str(x).rstrip("\n") for x in lines)
+    raw_lines = journal_lines(text)
+    if _journal_entries is not None and _lines_of is not None:
+        opened = {i: body for i, _, body in _journal_entries(text, with_index=True)}
+    else:
+        opened = {i: body for i, _, body in _fallback_entries(text)}
+    entries = []
+    for index, raw in enumerate(raw_lines):
+        number = index + 1
+        if index in opened:
+            m = LINE.match(raw)
+            if not m:
+                raise BadInput(f"line {number} opens a journal entry but has no readable time at its start "
+                               f"(`2026-12-03T14:05Z <prefix>: …`): {raw.strip()[:120]}")
             entries.append((when(m.group(1)), m.group(2).strip()))
+            if continued is not None and "\n" in opened[index]:
+                continued.add(len(entries) - 1)
+        elif INDENTED_STAMP.match(raw) and UNTIMED.match(raw):
+            raise BadInput(f"line {number} is a timed journal line that does not start at column 0 (indented or "
+                           f"bulleted): every other reader takes it as part of the entry above; write it at column "
+                           f"0: {raw.strip()[:120]}")
         elif UNTIMED.match(raw):
             raise BadInput(f"line {number} has a journal prefix but no readable time (`2026-12-03T14:05Z …`): "
                            f"{raw.strip()[:120]}")
     return entries
 
 
-def origin_index(entries):
-    """Index of the counting origin: the newest `request:` or `unblocked:` line with the user's words."""
+def user_words(text, continued=False):
+    """S1 (SKILL.md, journal table, `unblocked:`): True for an `unblocked:` line with the user's words, the only
+    kind that resets the budget and the ladder. An approval (`… — approved by <human>`) and a resume
+    (`quota|infra|t3 — resumed by <agent>`), each exactly its form on one line (build_prompt.is_approval and
+    is_resume), are not; an approval with a continuation line is (its words are the user's); a line that opens
+    like a resume but is not exactly the form is not (RESUME_HEAD)."""
+    body = text[len("unblocked:"):].strip() if text.startswith("unblocked:") else None
+    if body is None or RESUME_HEAD.match(body) or is_resume(body):
+        return False
+    return continued or not is_approval(body)
+
+
+def origin_index(entries, continued=frozenset()):
+    """Index of the counting origin: the newest `request:` line or `unblocked:` line with the user's words
+    (user_words); approvals and resumes never move it. `continued`: the indices parse() found continued."""
     starts = [i for i, (_, text) in enumerate(entries)
-              if text.startswith("request:")
-              or (text.startswith("unblocked:") and not RESUME.match(text[len("unblocked:"):].strip()))]
+              if text.startswith("request:") or user_words(text, i in continued)]
     if not starts:
         raise BadInput("the journal has no `request:` line")
     return starts[-1]
@@ -413,6 +535,61 @@ def wall_hours(journal):
         if re.fullmatch(r"\d+", value) and 0 < int(value) < hours:
             hours = int(value)
     return hours
+
+
+def tier_minutes(tier, subtasks=1):
+    """The active-minute limit of a root task of `tier` (XS, S, M, L; None or another value: MINUTES) with
+    `subtasks` subtask journals (unblock.md, Budget: times 1 + min(n-1, 3)/2)."""
+    n = max(1, subtasks)
+    return int(TIER_MINUTES.get(tier, MINUTES) * (1 + min(n - 1, 3) / 2))
+
+
+def higher(*tiers):
+    known = [t for t in tiers if t in TIERS]
+    return max(known, key=TIERS.index) if known else None
+
+
+def task_tier(journal, entries):
+    """(tier or None, source) of the task whose journal is `journal`: the higher of the newest verified receipt's
+    `tier:` (a `gate-*` directory whose receipt.json holds receipt.txt's sha256 and whose head a `gate:` line
+    names) and the newest plan self-check's (`plan-selfcheck-w<k>-r<n>.json`: its predicted `tier` and the plan's
+    `declared_tier`), as next_step.py reads them. None before either exists."""
+    if not journal:
+        return None, "no journal path"
+    evidence = os.path.abspath(journal)[:-3] + ".evidence"
+    found, sources = [], []
+    receipts = []
+    try:
+        names = sorted(os.listdir(evidence))
+    except OSError:
+        names = []
+    for name in names:
+        gate = os.path.join(evidence, name)
+        if name.startswith("gate-") and os.path.isdir(gate) and receipt_sources(gate, entries)[0] is not None:
+            try:
+                with open(os.path.join(gate, "receipt.txt"), encoding="utf-8", errors="replace") as handle:
+                    m = re.search(r"\btier:\s*(XS|S|M|L)\b", handle.read())   # as next_step.py reads it
+                receipts.append((os.path.getmtime(os.path.join(gate, "receipt.txt")), name, m.group(1) if m else None))
+            except OSError:
+                continue
+    if receipts:
+        _, name, tier = max(receipts)
+        found.append(tier)
+        sources.append(f"{name}/receipt.txt tier {tier or 'unreadable'}")
+    checks = [(tuple(int(x) for x in m.groups()), n) for n in names
+              for m in [re.fullmatch(r"plan-selfcheck-w(\d+)-r(\d+)\.json", n)] if m]
+    if checks:
+        name = max(checks)[1]
+        try:
+            with open(os.path.join(evidence, name), encoding="utf-8") as handle:
+                data = json.load(handle)
+            predicted = (str(data.get("tier") or "").split() or [None])[0]
+            declared = str(data.get("declared_tier") or "").strip().upper() or None
+        except (OSError, ValueError, AttributeError):
+            predicted = declared = None
+        found += [predicted, declared]
+        sources.append(f"{name} tier {predicted or 'unreadable'}, declared {declared or 'none'}")
+    return higher(*found), "; ".join(sources) or "no plan self-check or verified receipt yet"
 
 
 def sha256_of(path):
@@ -551,15 +728,23 @@ def journal_spans(entries, now, runs, out, tag):
 def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
     """The budget of a root task. `subs`: (slug, journal lines, register runs) of each subtask journal.
     `path` and `sub_paths` ({slug: journal path}) locate the evidence directories whose gate runs are waits."""
-    entries = parse(lines)
-    first = origin_index(entries)
+    continued = set()
+    entries = parse(lines, continued)
+    first = origin_index(entries, continued)
     origin, origin_text = entries[first]
     out = [f"counted from {fmt(origin)}: {origin_text[:100]}"]
+    tier, why = task_tier(path, entries)
+    tiers = [tier]
     journals = [("", entries, first, origin, runs)]
     gates = gate_waits(path, runs, out, "", None, entries)
     for slug, sub_lines, sub_runs in subs:
-        sub_entries = parse(sub_lines)
-        sub_first = origin_index(sub_entries)
+        sub_continued = set()
+        sub_entries = parse(sub_lines, sub_continued)
+        sub_first = origin_index(sub_entries, sub_continued)
+        sub_tier, sub_why = task_tier((sub_paths or {}).get(slug), sub_entries)
+        tiers.append(sub_tier)
+        if sub_tier:
+            why += f"; [{slug}] {sub_why}"
         sub_origin = max(origin, sub_entries[sub_first][0])
         out.append(f"subtask {slug}: counted from {fmt(sub_origin)}")
         journals.append((f"[{slug}] ", sub_entries, sub_first, sub_origin, sub_runs))
@@ -608,8 +793,10 @@ def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
     m_journal, m_runs = (math.ceil(s / 60 - 1e-9) for s in (by_journal, by_runs))
     minutes = max(m_journal, m_runs)
     out.append(f"active: journal {m_journal} min, runs {m_runs} min → {minutes} min counted")
-    n = max(1, subtasks)
-    limit = int(MINUTES * (1 + min(n - 1, 3) / 2))
+    tier = higher(*tiers)
+    limit = tier_minutes(tier, subtasks)
+    out.append(f"tier {tier or 'unknown'} ({why}): {TIER_MINUTES.get(tier, MINUTES)} active min"
+               + (f", times {1 + min(max(1, subtasks) - 1, 3) / 2:g} for {subtasks} subtasks" if subtasks > 1 else ""))
     # the wall clock: from the journal's first line, or from the user's newest unblocked: line when that is the origin
     hours = wall_hours(path)
     wall_from = origin if origin_text.startswith("unblocked:") else min(stamp for stamp, _ in entries[:first + 1])
@@ -618,14 +805,23 @@ def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
     out.append(f"wall clock: {wall:.1f} h since {fmt(wall_from)}, limit {hours} h")
     if over:
         out.append(f"needs_human: task open over {hours} h wall-clock")
+    out.append(f"remaining: steps {max(0, STEPS_LIMIT - steps)}, active {max(0, limit - minutes)} min, "
+               f"wall {max(0.0, hours - wall):.1f} h")
     out.append(f"budget: steps {steps}/{STEPS_LIMIT}, active {minutes}/{limit} min, wall {math.floor(wall)}/{hours} h")
     return out, steps < STEPS_LIMIT and minutes < limit and not over, origin
 
 
 def read_journal(path):
+    """The journal's lines, read by _journal.read_journal (as stored, newline="") and split on "\n" only (R8): a
+    lone "\r" or U+2028 stays inside its line. Also used by retro.py."""
+    if _read_journal is not None and _lines_of is not None and _journal_entries is not None:
+        text = _read_journal(path)
+        if text is None:
+            raise BadInput(f"cannot read the journal {path}")
+        return journal_lines(text)
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            return journal_lines(handle.read())
     except OSError as err:
         raise BadInput(f"cannot read the journal {path}: {err.strerror}")
 

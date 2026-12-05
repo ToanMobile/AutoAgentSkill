@@ -15,13 +15,25 @@ is True for a value that is entirely a fixture placeholder (`test`,
 static_check.py makes for SEC-002 in a test file.
 
 clean_env() builds the allowlisted environment of `run_logged.py --clean-env`
-and of oracle.py: PATH, HOME, the user and locale variables, CI, and the
-toolchain locations below, and two Maestro settings. Nothing else of the
-caller's environment is passed unless named with --pass-env, and a name that
+and of oracle.py: PATH, HOME, the user and locale variables, CI, the
+toolchain locations below, two Maestro settings and PYTHONDONTWRITEBYTECODE.
+Nothing else of the caller's environment is passed unless named with
+--pass-env, and a name that
 looks like a credential or a shared target (any MAESTRO_CLOUD_* name among
 them) is refused unless the caller also allows it. The clean environment
 always holds MAESTRO_CLI_NO_ANALYTICS=1, whatever the caller set or passed,
 so a Maestro run sends no analytics.
+
+has_secret_value(text) is the free-text form of SEC-002 (journal lines,
+memory, retro): the quoted form of sec_002 anywhere, and the unquoted form
+(`password=hunter22`, `api_key: abcd1234`) anywhere in a line, not only at
+the start of a config-file line; a back-ticked value (``token: `abcd1234` ``)
+and a quoted one of any number of words (`password = "correct horse
+battery"`); a value given in prose (`the password is hunter22`, not `the
+token is expired`, PROSE_NOT_VALUE). `[REDACTED]`, masks and template
+references are no values; secret_spans(text) gives the (start, end) of
+each such value (BARE_SECRET is the unquoted pattern). next_step.py `do
+journal`, memory.py and retro.py use it.
 
 pii_hits(text) -> [(line number, kind)] is the scan an evidence bundle passes
 before it is pushed where others can read it (handover.md, Evidence bundle):
@@ -133,6 +145,94 @@ def sec_002(path, text):
     return bool(sec_002_values(path, text))
 
 
+# ---- a secret-like value in free text (journal, memory, retro; G2, round 9) ------------------------------------
+# SEC-002's unquoted form anywhere in a line (the gate reads it only at the start of a config-file line): a
+# secret-like name, `=`, `=>` or `:`, then a value of 4 or more characters (`password=hunter22`, `token: abcd1234`).
+# memory.py and retro.py had their own copy of this rule; this is the one copy.
+BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[\"'`]?[ \t]*(?:=>|[:=])"
+                         r"[ \t]*[`'\"]?(?P<val>[^\s'\"`,;]{4,})")
+# SA m24 (round 9): a quoted value of any number of words (SEC-002's quoted form stops at two), back-ticks included:
+# `password = "correct horse battery"`, ``token: `ghp_abcdefgh12` ``.
+QUOTED_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[\"'`]?[ \t]*(?:=>|[:=])"
+                           r"[ \t]*(?P<q>[\"'`])(?P<val>[^\"'`\n]{4,}?)(?P=q)")
+# SA m24: a value given in prose, `the password is hunter22`, `api key was abcd1234`. A word that only says what the
+# secret is like (`the token is expired`, `password is required`, `the secret is too short`) is no value.
+PROSE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>password|passwd|passphrase|secret|token|api[ _-]?key)s?"
+                          r"[ \t]+(?:is|was)[ \t]+[`'\"]?(?P<val>[^\s'\"`,;]{4,})")
+# SA m24: the same, its value quoted, any number of words: `the password is "correct horse battery"`.
+PROSE_QUOTED = re.compile(r"(?i)(?<![\w.-])(?P<key>password|passwd|passphrase|secret|token|api[ _-]?key)s?"
+                          r"[ \t]+(?:is|was)[ \t]+(?P<q>[\"'`])(?P<val>[^\"'`\n]{4,}?)(?P=q)")
+# SA m24: `password: must be 8 chars` is a sentence, not a value: after a bare `:` (never `=`), a word of
+# PROSE_NOT_VALUE or of PROSE_VERBS that more words follow is no value. `token: abcd1234` stays a value.
+PROSE_VERBS = {"must", "should", "shall", "needs", "need", "can", "cannot", "will", "would", "may", "might", "has",
+               "have", "had", "not", "is", "was", "are", "were", "be", "goes", "comes", "lives"}
+PROSE_NOT_VALUE = {
+    "required", "missing", "empty", "invalid", "wrong", "incorrect", "unset", "stored", "needed", "valid", "correct",
+    "present", "absent", "still", "being", "optional", "mandatory", "hidden", "masked", "redacted", "blank", "already",
+    "only", "also", "fine", "good", "weak", "strong", "long", "short", "same", "different", "there", "here", "used",
+    "never", "always", "from", "into", "with", "without", "within", "kept", "read", "sent", "shown", "known",
+    "unknown", "secret", "secure", "insecure", "safe", "unsafe", "stale", "fresh", "gone", "available", "unavailable",
+    "visible", "invisible", "longer", "shorter", "what", "which", "that", "this", "these", "those", "your", "their",
+    "ours", "mine", "yours", "theirs", "part", "case", "then", "when"}
+
+
+def secret_spans(text):
+    """The (start, end) of every value a secret-like name is given in `text`: SEC-002's quoted form (sec_002) and
+    its unquoted form anywhere (BARE_SECRET). Placeholders (`${X}`, `<token>`), `[REDACTED]` and the words of
+    BARE_NOT_VALUE are not values. Sorted, no duplicates."""
+    text = str(text or "")
+    spans = []
+    for m in SEC_002.finditer(text):
+        group = "dq" if m.group("dq") is not None else "sq"
+        if m.group(group) == "[REDACTED]":     # the redaction marker itself, quoted: no value is shown
+            continue
+        if secret_name(m.group("key")) and sec_002("", m.group(0)):
+            spans.append(m.span(group))
+    for m in BARE_SECRET.finditer(text):
+        raw = m.group("val")
+        value = raw.rstrip(".)]}")
+        if any(not_a_value(v) for v in (raw, value)):
+            continue
+        if "=" not in text[m.end("key"):m.start("val")] and value.lower() in (PROSE_VERBS | PROSE_NOT_VALUE) and \
+                re.match(r"[ \t]+[A-Za-z0-9]", text[m.end("val"):]):
+            continue                              # SA m24: `password: must be 8 chars` (a sentence)
+        if secret_name(m.group("key")) and len(value) >= 4:
+            spans.append((m.start("val"), m.start("val") + len(value)))
+    for m in QUOTED_SECRET.finditer(text):        # SA m24: a quoted value of any number of words
+        value = m.group("val").strip()
+        if value and not not_a_value(value) and secret_name(m.group("key")):
+            spans.append(m.span("val"))
+    for m in PROSE_QUOTED.finditer(text):         # SA m24: `the password is "correct horse battery"`
+        value = m.group("val").strip()
+        if value and not not_a_value(value):
+            spans.append(m.span("val"))
+    for m in PROSE_SECRET.finditer(text):         # SA m24: `the password is hunter22`
+        raw = m.group("val")
+        value = raw.rstrip(".)]}:!?")
+        word = value.lower()
+        if len(value) < 4 or not_a_value(raw) or not_a_value(value) or word in PROSE_NOT_VALUE or \
+                (re.fullmatch(r"[a-z]+", word) and word.endswith(("ed", "ing", "ly"))):
+            continue
+        spans.append((m.start("val"), m.start("val") + len(value)))
+    return sorted(set(spans))
+
+
+def not_a_value(value):
+    """True for what shows no secret: the marker `[REDACTED]`, a word of BARE_NOT_VALUE, a template reference
+    (`${X}`, `<token>`) or a mask (`xxxx`, `****`)."""
+    v = str(value or "").strip()
+    return v == "[REDACTED]" or v.lower() in BARE_NOT_VALUE or bool(SEC_002_PLACEHOLDER.fullmatch(v)) or \
+        bool(FIXTURE_MASK.fullmatch(v))
+
+
+def has_secret_value(text):
+    """True when free text gives a secret-like name a value: SEC-002's quoted form (`password = "hunter22"`) or its
+    unquoted form anywhere in the text (`password=hunter22`, `api_key: abcd1234`) (secret_spans). Every value
+    sec_002("", text) flags is flagged here too, except the redaction marker `[REDACTED]` itself, quoted or not.
+    Credentials (CREDENTIALS) are has_credential's: check both."""
+    return bool(secret_spans(str(text or "")))
+
+
 # ---- fixture placeholders ---------------------------------------------------------------------
 # A test file's value that is entirely a fixture placeholder shows no real secret (static_check.py's SEC-002 in
 # a test file): a mask (`xxx…`, `***`), a template (`<…>`, `${…}`, PLACEHOLDER), or words that are each one of
@@ -228,6 +328,8 @@ CLEAN_NAMES = (
     "DEVELOPER_DIR", "SDKROOT", "DOTNET_ROOT", "FLUTTER_ROOT", "PUB_CACHE", "GEM_HOME", "GEM_PATH",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "MAESTRO_CLI_NO_ANALYTICS", "MAESTRO_DRIVER_STARTUP_TIMEOUT",
+    # E2E minor 22 (round 9): kept when set, so a Python gate run writes no __pycache__ into the worktree (DIRTY)
+    "PYTHONDONTWRITEBYTECODE",
 )
 # Always set in the clean environment, after everything else.
 FORCED = {"MAESTRO_CLI_NO_ANALYTICS": "1"}

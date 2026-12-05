@@ -18,7 +18,7 @@ One task moves through nine stations and five states. This is the single-task wo
 
 Click the diagram for the full-size image (a vector copy is at [`docs/images/task-workflow.svg`](docs/images/task-workflow.svg)). The six stages group the nine stations: Spec is station 0, Plan Debate is 1, Implementer is 2–3, Quality Gate is 4, Dual Review is 5, Landing is 6–8.
 
-States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → `review` (6–7) → `done`. Every new commit sends the task back to the gate, and a review `PASS` is bound to the fingerprint of exactly one diff.
+States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → `review` (6–7) → `done`, plus `blocked`, and `split` for a task divided into subtasks (it is `done` when every subtask is). Every new commit sends the task back to the gate, and a review `PASS` is bound to the fingerprint of exactly one diff.
 
 **Who does what on one task**
 
@@ -69,11 +69,11 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | How the three agents call each other read-only, votes, stand-in | `references/reviewers.md` |
 | — | Production standards by risk area: data, API, performance, reliability, observability, security, personal data, money, rollout, dependencies, infrastructure | `references/production.md` |
 | — | UI/UX: four screen states, accessibility, hit targets, tokens, capture and measurement after render; Maestro flows on a named device (`maestro --device <serial> test`) as E2E proof | `references/ui.md` |
-| — | Mobile apps: store rules, fixes, four judgement checks | `references/store.md` |
-| — | Helper scripts for the deterministic parts: static checks, locked files, oracle, diff fingerprint, prompt builder, command runner, repo memory, reviewer-answer check, mechanical score, the DONE check, the friction retro | `scripts/` |
+| — | Mobile apps: store rules, fixes, six judgement checks | `references/store.md` |
+| — | Helper scripts for the deterministic parts: preflight and the reviewer sandbox, task lock, plan self-check, static checks, locked files, store check, the one rule for safe docs (`_docs.py`), oracle and mutants, gate receipt, web UI measures (`ui_measure.mjs`), diff fingerprint, prompt builder, command runner, budget, the one journal reader (`_journal.py`), repo memory, reviewer-answer check, mechanical score, the DONE check with its report check and personal-data scan, the friction retro, the next-step driver | `scripts/` |
 | — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images, merge), assembled by `build_prompt.py --station` | `templates/` |
 
-**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (one it did not open is adopted as a task) is brought up to date with the base, gated, reviewed, waits for green CI, and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. Code from a PR by someone other than you (or a bot in `trusted_authors`) is not run until a human writes the `approved by` line. `.aas/config` is never edited.
+**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (one it did not open is adopted as a task) is brought up to date with the base, gated, reviewed, waits for green CI, and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. `next_step.py` drives the queue (its own journal and lock, one `land_item:` line per PR, a final queue report). A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. Code from a PR by someone other than you (or a bot in `trusted_authors`) is not run until a human writes the `approved by` line. `.aas/config` is never edited.
 
 `scripts/next_step.py` is the driver: run it at every station boundary and do what it prints. It reads the task's journal and evidence and prints the next commands exactly as the text writes them, the tier checklist step it is on, and the independence level. `next_step.py do journal|ro-state|bundle` writes a checked journal line, the reviewers' read-only state script, or a ready reviewer call. `references/checklists.md` lists each tier's commands in order on one page.
 
@@ -161,13 +161,15 @@ android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a 
 ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
 timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
 gate_total_minutes: 90      # the longest a gate command (`cmd-*`) may run before it is killed (default: 60); a command killed at the cap stops with `needs_human: set gate_total_minutes: <n> in .aas/config`; oracle, mutation and CI waits are capped at 60 minutes
-gate_cmd: make test         # a gate command the agent may run; commands are otherwise taken only from machine-readable files (package.json, Makefile, CI workflows, pyproject, …), never from prose such as README or CLAUDE.md
-trusted_authors: dependabot[bot], renovate[bot]   # bots whose PRs the agent may run (gate, oracle, install) without a human's `approved by` line; anyone else's PR code needs one first
+gate_cmd: make test         # a gate command the agent may run; commands are otherwise taken only from machine-readable files (package.json, Makefile, CI workflows, pyproject, …), never from prose such as README or CLAUDE.md; a full-mode gate takes only a CI workflow line, a gate_cmd line or the stack's standard runner
+trusted_authors: dependabot[bot], renovate[bot]   # bots whose PRs the agent may run (gate, oracle, install) without a human's `approved by` line; anyone else's PR code needs one first; like continuous_deploy, it counts only while .aas/config is the file preflight recorded and the task's diff does not touch it
 task_wall_hours: 12         # stop a task open longer than this wall-clock time (default and maximum: 24)
+count_pattern: ^(\d+) tests? passed   # how the gate counts the tests of a run whose runner prints no summary it reads, writes no JUnit XML report and prints no TAP (the first group is the count; one line only)
+continuous_deploy: no       # the base does not deploy on merge although it holds a PaaS or GitOps file (vercel.json, fly.toml, an Argo CD or Flux manifest…); without it such a base counts as `cannot tell` and a human merges; it counts only while .aas/config is the file preflight recorded and the task's diff does not touch it
 gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
 ```
 
-Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously, an irreversible big decision, a UI change whose images no independent reviewer could view, and a tier XS task.
+Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously or whose deployment its files do not show, an irreversible big decision, a big decision that changes an acceptance criterion or user-visible behaviour (an unconfirmed reading of the request included), a performance change until a human runs its load test, a change whose post-merge watch is handed to a human, a review with one independent reviewer or a seat that answered only at low effort, a UI change whose images no independent reviewer could view, and a tier XS or S task.
 
 **Keep the machine awake while a task runs** (macOS: `caffeinate -i -s`, plugged in). A sleeping Mac breaks the reviewers' connections; closing the lid on battery sleeps regardless.
 
