@@ -6,19 +6,29 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${AAS_HOME:-$HOME/.aas}"
-SKILL_LINKS=("$HOME/.claude/skills/aas" "$HOME/.agents/skills/aas" "$HOME/.agent/skills/aas")
+BIN_DIR="${AAS_BIN_DIR:-$HOME/.local/bin}"
+BIN_PATH="$BIN_DIR/aas"
+SKILL_LINKS=(
+  "$HOME/.claude/skills/aas"
+  "$HOME/.agents/skills/aas"
+  "$HOME/.agent/skills/aas"
+  "$HOME/.grok/skills/aas"
+  "$HOME/.gemini/skills/aas"
+  "$HOME/.codex/skills/aas"
+  "$HOME/.config/opencode/skills/aas"
+)
 WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0
 REPOS=()
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [--link-skill] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
-  --link-skill    Symlink ONLY skills/aas into ~/.claude/skills, ~/.agents/skills & ~/.agent/skills
-  --repo <path>   Register a repository in ~/.aas/repos/<name>/ (verify.toml + queue/, outside author scope)
+  --link-skill    Symlink ONLY skills/aas globally into Claude, Antigravity, Grok, Gemini, Codex & OpenCode
+  --repo <path>   Optional: register custom overrides in ~/.aas/repos/<name>/ (auto-detect works without this)
   --clean-legacy  With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
   --writable      Keep ~/.aas/aas writable (default: chmod -R a-w read-only)
   --selftest      Run verify.py selftest after installing
-  --uninstall     Remove ~/.aas and aas skill symlinks
+  --uninstall     Remove ~/.aas, ~/.local/bin/aas, and global aas skill symlinks
 EOF
 }
 
@@ -45,6 +55,9 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
       fi
     fi
   done
+  if [[ -f "$BIN_PATH" ]] && grep -q "AAS global CLI wrapper" "$BIN_PATH" 2>/dev/null; then
+    rm -f "$BIN_PATH" && echo "Removed CLI: $BIN_PATH"
+  fi
   if [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" || "$INSTALL_DIR" == "$HOME" ]]; then
     echo "error: refusing to remove unsafe INSTALL_DIR='$INSTALL_DIR'" >&2; exit 1
   fi
@@ -115,6 +128,43 @@ if [[ "$LINK_SKILL" -eq 1 ]]; then
     echo "Linked skill: $link -> $INSTALL_DIR/skills/aas"
   done
 fi
+
+mkdir -p "$BIN_DIR"
+cat > "$BIN_PATH" <<EOF
+#!/usr/bin/env bash
+# AAS global CLI wrapper
+set -euo pipefail
+AAS_HOME="\${AAS_HOME:-$INSTALL_DIR}"
+export PYTHONPATH="\$AAS_HOME\${PYTHONPATH:+:\$PYTHONPATH}"
+cmd="\${1:-help}"
+shift || true
+case "\$cmd" in
+  verify)   exec python3 -B -m aas.verify run "\$@" ;;
+  selftest) exec python3 -B -m aas.verify selftest "\$@" ;;
+  run)      exec python3 -B -m aas.afk_loop run "\$@" ;;
+  report)   exec python3 -B -m aas.afk_loop report "\$@" ;;
+  version|-v|--version)
+    ver="\$(tr -d '\\r\\n' < "\$AAS_HOME/VERSION" 2>/dev/null || echo '1.0.0')"
+    echo "AAS v\$ver (\$AAS_HOME)"
+    ;;
+  help|-h|--help)
+    cat <<'HELP'
+Usage: aas <command> [args...]
+  verify   [--spec SPEC.md] [--repo .] [--base HEAD] [--skip-review] [--json]
+  run      (--spec SPEC.md | --queue DIR) [--repo .] [--base HEAD] [--json]
+  report   [--json]
+  selftest [--json]
+  version
+HELP
+    ;;
+  *)
+    echo "error: unknown aas command '\$cmd' (try: aas --help)" >&2
+    exit 2
+    ;;
+esac
+EOF
+chmod 755 "$BIN_PATH"
+echo "Installed CLI: $BIN_PATH"
 
 VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
 echo "Installed AAS v$VER into $INSTALL_DIR [$LOCK_STATUS]"

@@ -21,7 +21,7 @@ from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.request
 
-from .config import RepoConfig, load_config, load_spec
+from .config import RepoConfig, load_config, load_spec, resolve_repo_config
 from .guard import default_git_runner, fingerprint_from_entries, parse_raw_diff
 from .oracle import CmdResult
 from .receipt import DEFAULT_HMAC_KEY_PATH, ensure_hmac_key, verify_receipt
@@ -464,7 +464,7 @@ def run_task_afk(
 ) -> dict[str, Any]:
     """Run a single AFK task across up to ``config.max_rounds`` fresh-context rounds."""
     repo_path, spec_file = Path(repo), Path(spec_path)
-    cfg = config or load_config(repo_path / "verify.toml")
+    cfg = config or resolve_repo_config(repo_path, core_dir=core_dir)
     spec = load_spec(spec_file)
     worktree = Path(slot) if slot else repo_path
     core_path = Path(core_dir)
@@ -640,12 +640,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     rep.add_argument("--core-dir", default=str(DEFAULT_CORE_DIR), help="Core dir containing metrics.jsonl")
     rep.add_argument("--json", dest="as_json", action="store_true", help="Output JSON summary")
 
-    run = sub.add_parser("run", help="Run FIFO queue/*.md AFK tasks")
-    run.add_argument("--repo", required=True, help="Target repository path")
-    run.add_argument("--queue", required=True, help="Directory holding *.md task specs")
+    run = sub.add_parser("run", help="Run single --spec or FIFO --queue AFK task(s)")
+    run.add_argument("--repo", default=".", help="Target repository path (default: .)")
+    src = run.add_mutually_exclusive_group(required=True)
+    src.add_argument("--spec", default=None, help="Path to single SPEC.md task file")
+    src.add_argument("--queue", default=None, help="Directory holding *.md task specs")
     run.add_argument("--base", default="HEAD", help="Base git ref (default: HEAD)")
     run.add_argument("--core-dir", default=str(DEFAULT_CORE_DIR), help="Core directory")
-    run.add_argument("--config", default=None, help="Path to verify.toml")
+    run.add_argument("--config", default=None, help="Path to verify.toml (default: auto-resolve / auto-detect)")
     run.add_argument("--json", dest="as_json", action="store_true", help="Output JSON results")
 
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -655,18 +657,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(summary, indent=2, ensure_ascii=False) if args.as_json else format_metrics_report(summary))
         return 0
 
-    cfg = load_config(args.config) if args.config else None
+    cfg = resolve_repo_config(args.repo, config_path=args.config, core_dir=core)
     t0 = time.monotonic()
-    res = run_queue(args.repo, args.queue, base_ref=args.base, config=cfg, core_dir=core)
-    for item in res.get("results", []):
+    if args.spec:
+        res = run_task_afk(args.repo, args.spec, base_ref=args.base, config=cfg, core_dir=core)
         record_metric(core / "metrics.jsonl", {
-            "spec": item.get("spec", ""),
-            "ok": bool(item.get("ok")),
-            "status": item.get("status", ""),
-            "rounds": item.get("rounds", 0),
-            "spent_usd": item.get("spent_usd", 0.0),
+            "spec": str(args.spec),
+            "ok": bool(res.get("ok")),
+            "status": res.get("status", ""),
+            "rounds": res.get("rounds", 0),
+            "spent_usd": res.get("spent_usd", 0.0),
             "elapsed_s": round(time.monotonic() - t0, 2),
         })
+    else:
+        res = run_queue(args.repo, args.queue, base_ref=args.base, config=cfg, core_dir=core)
+        for item in res.get("results", []):
+            record_metric(core / "metrics.jsonl", {
+                "spec": item.get("spec", ""),
+                "ok": bool(item.get("ok")),
+                "status": item.get("status", ""),
+                "rounds": item.get("rounds", 0),
+                "spent_usd": item.get("spent_usd", 0.0),
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            })
     print(json.dumps(res, indent=2, ensure_ascii=False) if args.as_json else format_metrics_report(summarize_metrics(core / "metrics.jsonl")))
     return 0 if res.get("ok") else 1
 

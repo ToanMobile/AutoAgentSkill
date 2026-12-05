@@ -11,7 +11,7 @@ from typing import Any, Sequence
 
 from . import __version__
 from .blind_review import CallProviderFn, ReviewResult, run_blind_review
-from .config import RepoConfig, load_config, load_spec, verify_spec_hash
+from .config import RepoConfig, load_config, load_spec, resolve_repo_config, verify_spec_hash
 from .guard import GitRunner, run_guard
 from .mobile_guard import run_mobile_guard
 from .oracle import RunCmdFn, run_warm_oracle
@@ -118,7 +118,7 @@ def verify_task(
 ) -> dict[str, Any]:
     """Run all fail-closed verification stages and return an HMAC-SHA256 signed receipt."""
     repo_path, spec_file = Path(repo), Path(spec_path)
-    cfg = config or load_config(config_path if config_path is not None else (repo_path / "verify.toml"))
+    cfg = config or resolve_repo_config(repo_path, config_path=config_path)
     prior = list(prior_findings or [])
     key = hmac_key if hmac_key is not None else ensure_hmac_key(Path(hmac_key_path))
 
@@ -240,12 +240,12 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--json", dest="as_json", action="store_true", help="Output JSON report")
 
     run = sub.add_parser("run", help="Run full verification pipeline and emit HMAC-signed receipt")
-    run.add_argument("--repo", required=True, help="Target git worktree path")
-    run.add_argument("--base", required=True, help="Base commit SHA or ref")
+    run.add_argument("--repo", default=".", help="Target git worktree path (default: .)")
+    run.add_argument("--base", default="HEAD", help="Base commit SHA or ref (default: HEAD)")
     run.add_argument("--head", default="HEAD", help="Head ref (default: HEAD)")
-    run.add_argument("--spec", required=True, help="Path to immutable SPEC.md")
+    run.add_argument("--spec", default="SPEC.md", help="Path to immutable SPEC.md (default: SPEC.md)")
     run.add_argument("--expected-spec-sha", default=None, help="Expected SHA-256 hex digest of SPEC.md")
-    run.add_argument("--config", default=None, help="Path to verify.toml (default: <repo>/verify.toml)")
+    run.add_argument("--config", default=None, help="Path to verify.toml (default: auto-resolve / auto-detect)")
     run.add_argument("--receipt-out", default=None, help="Write HMAC-SHA256 signed receipt to path")
     run.add_argument("--hmac-key", default=str(DEFAULT_HMAC_KEY_PATH), help="Path to 32-byte HMAC key")
     run.add_argument("--skip-review", action="store_true", help="Skip blind cross-provider review stage")

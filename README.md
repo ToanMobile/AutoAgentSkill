@@ -72,32 +72,35 @@ Zero third-party `pip` packages. Zero harness files copied into target repos.
 ```
 
 - Installs read-only core into `~/.aas/aas` (`chmod -R a-w`; pass `--writable` for local dev).
+- Installs global CLI `~/.local/bin/aas` (`aas verify`, `aas run`, `aas report`, `aas selftest`, `aas version`) usable from any repository without per-repo installation.
 - Creates `~/.aas/.hmac_key` (`chmod 600`) atomically without overwriting existing keys.
-- `--link-skill` symlinks **only** the ~150-line `skills/aas` into `~/.claude/skills/aas` and `~/.agents/skills/aas`.
+- `--link-skill` symlinks **only** the ~140-line `skills/aas` globally into Claude Code (`~/.claude/skills/aas`), Antigravity (`~/.agents/skills/aas`, `~/.agent/skills/aas`), Grok (`~/.grok/skills/aas`), Gemini CLI (`~/.gemini/skills/aas`), Codex (`~/.codex/skills/aas`), and OpenCode (`~/.config/opencode/skills/aas`).
 - Remove cleanly anytime with `./install.sh --uninstall`.
 
 ### 2. Run Verifier Self-Test
 
 ```bash
-PYTHONPATH=~/.aas python3 -B -m aas.verify selftest
+aas selftest
 ```
 
-### 3. Verify Any Branch Manually (`verify.py run`)
+### 3. Verify Any Repository Zero-Config (`aas verify`)
+
+No per-repo installation or `verify.toml` required—`aas` auto-detects Android, Unity, Web/FinOS, Rust, and Python stacks (and honors custom overrides in `~/.aas/repos/<name>/verify.toml` if present):
 
 ```bash
-cp ~/.aas/verify.toml.example /path/to/repo/verify.toml
-PYTHONPATH=~/.aas python3 -B -m aas.verify run \
-  --repo /path/to/repo \
-  --spec /path/to/repo/SPEC.md \
-  --base main
+cd /path/to/any-repo
+aas verify --spec SPEC.md --base main
 ```
 
-### 4. Run Autonomous Multi-Round Loop (`afk_loop.py`)
+### 4. Run Autonomous Multi-Round Loop (`aas run`)
 
 ```bash
-PYTHONPATH=~/.aas python3 -B -m aas.afk_loop \
-  --repo /path/to/repo \
-  --spec /path/to/repo/SPEC.md
+cd /path/to/any-repo
+aas run --spec SPEC.md --base main
+# Or process a FIFO queue of specs:
+aas run --queue ./queue --base main
+# View cost & pass-rate telemetry:
+aas report
 ```
 
 Creates an isolated git worktree (with APFS Copy-on-Write caches for `Library`, `.gradle`, `node_modules`, `Pods`), iterates up to `max_rounds` using structured `feedback.json`, and lands only after a valid HMAC-signed PASS receipt.

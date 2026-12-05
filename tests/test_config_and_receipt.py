@@ -13,9 +13,11 @@ from pathlib import Path
 from aas.config import (
     RepoConfig,
     SpecDoc,
+    detect_repo_config,
     load_config,
     load_spec,
     parse_toml,
+    resolve_repo_config,
     verify_spec_hash,
 )
 from aas.receipt import (
@@ -389,6 +391,104 @@ class TestReceipt(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIsNone(data)
             self.assertIn("not found", reason.lower())
+
+
+class TestAutoDetectAndResolveConfig(unittest.TestCase):
+    def test_detect_android_root_and_nested_carconnect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyAndroidApp"
+            root.mkdir()
+            (root / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+            cfg = detect_repo_config(root)
+            self.assertEqual(cfg.stack, "android")
+            self.assertTrue(cfg.heavy_build)
+            self.assertIn("testDebugUnitTest", cfg.test_cmd)
+            self.assertTrue(cfg.reviewer_fallback)
+
+            nested = Path(tmp) / "GeelyLike"
+            (nested / "CarConnect").mkdir(parents=True)
+            (nested / "CarConnect" / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+            cfg_nested = detect_repo_config(nested)
+            self.assertEqual(cfg_nested.stack, "android")
+            self.assertIn("CarConnect/app/libs", cfg_nested.cow_dirs)
+            self.assertEqual(cfg_nested.test_cmd, [])
+
+    def test_detect_unity_web_finos_rust_python_and_auto(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unity = Path(tmp) / "MyGame"
+            (unity / "Assets").mkdir(parents=True)
+            (unity / "ProjectSettings").mkdir(parents=True)
+            self.assertEqual(detect_repo_config(unity).stack, "unity")
+            self.assertIn("Library", detect_repo_config(unity).cow_dirs)
+
+            web = Path(tmp) / "WebApp"
+            web.mkdir()
+            (web / "package.json").write_text(json.dumps({"scripts": {"test": "vitest run"}}), encoding="utf-8")
+            cfg_web = detect_repo_config(web)
+            self.assertEqual(cfg_web.stack, "web")
+            self.assertEqual(cfg_web.test_cmd, ["npm", "test"])
+            self.assertFalse(cfg_web.finos_mode)
+
+            web_notest = Path(tmp) / "WebNoTest"
+            web_notest.mkdir()
+            (web_notest / "package.json").write_text(
+                json.dumps({"scripts": {"test": 'echo "Error: no test specified" && exit 1'}}), encoding="utf-8"
+            )
+            self.assertEqual(detect_repo_config(web_notest).test_cmd, [])
+
+            finos = Path(tmp) / "FinOS" / "eSign"
+            finos.mkdir(parents=True)
+            cfg_finos = detect_repo_config(finos)
+            self.assertEqual(cfg_finos.stack, "web")
+            self.assertTrue(cfg_finos.finos_mode)
+            self.assertEqual(cfg_finos.land_mode, "pr")
+            self.assertEqual(cfg_finos.cooldown_sec, 15)
+
+            rust = Path(tmp) / "MyCrate"
+            rust.mkdir()
+            (rust / "Cargo.toml").write_text('[package]\nname = "x"\n', encoding="utf-8")
+            self.assertEqual(detect_repo_config(rust).stack, "rust")
+            self.assertEqual(detect_repo_config(rust).test_cmd, ["cargo", "test"])
+
+            py = Path(tmp) / "MyPy"
+            py.mkdir()
+            (py / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+            self.assertEqual(detect_repo_config(py).stack, "python")
+
+            empty = Path(tmp) / "EmptyRepo"
+            empty.mkdir()
+            self.assertEqual(detect_repo_config(empty).stack, "auto")
+
+    def test_resolve_repo_config_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "core"
+            repo = Path(tmp) / "DemoRepo"
+            repo.mkdir()
+            (repo / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+
+            # 4. Auto-detect when no config file exists
+            self.assertEqual(resolve_repo_config(repo, core_dir=core).stack, "rust")
+
+            # 3. In-repo verify.toml beats auto-detect
+            (repo / "verify.toml").write_text('stack = "python"\nmax_rounds = 4\n', encoding="utf-8")
+            cfg_in = resolve_repo_config(repo, core_dir=core)
+            self.assertEqual(cfg_in.stack, "python")
+            self.assertEqual(cfg_in.max_rounds, 4)
+
+            # 2. External immutable ~/.aas/repos/<name>/verify.toml beats in-repo verify.toml
+            ext_dir = core / "repos" / "DemoRepo"
+            ext_dir.mkdir(parents=True)
+            (ext_dir / "verify.toml").write_text('stack = "web"\nmax_rounds = 5\n', encoding="utf-8")
+            cfg_ext = resolve_repo_config(repo, core_dir=core)
+            self.assertEqual(cfg_ext.stack, "web")
+            self.assertEqual(cfg_ext.max_rounds, 5)
+
+            # 1. Explicit --config beats external config
+            explicit = Path(tmp) / "custom.toml"
+            explicit.write_text('stack = "android"\nmax_rounds = 2\n', encoding="utf-8")
+            cfg_exp = resolve_repo_config(repo, config_path=explicit, core_dir=core)
+            self.assertEqual(cfg_exp.stack, "android")
+            self.assertEqual(cfg_exp.max_rounds, 2)
 
 
 if __name__ == "__main__":

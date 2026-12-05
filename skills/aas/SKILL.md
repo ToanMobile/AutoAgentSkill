@@ -1,9 +1,9 @@
 ---
 name: aas
 description: >
-  High-signal engineering discipline for AAS (v1.0.0).
-  Use when implementing a SPEC.md inside an isolated worktree verified by an
-  external hardened verifier (Diff Guard, Red->Green Oracle, Blind Cross-Provider Review).
+  High-signal engineering discipline for AAS (v1.0.0) across any model/CLI and any repository.
+  Use when implementing a SPEC.md, feature, or bugfix that requires root-cause engineering,
+  behavioral Red->Green TDD, and external verification (Diff Guard, Red->Green Oracle, Blind Cross-Provider Review).
 ---
 
 # AAS Engineering Discipline (Agent-as-Brain)
@@ -132,4 +132,4 @@ Before ending your turn, confirm:
 - [ ] Every `AC-1..AC-n` from `SPEC.md` is implemented at root cause and covered by real behavioral tests.
 - [ ] Real build and full test suite pass locally with zero skipped tests and zero suppressed warnings.
 - [ ] `git diff` is minimal, clean, and free of secrets, debug leftovers, test-env backdoors, or locked-file edits.
-- [ ] No `git push` or harness edits were attempted; the worktree is ready for `verify.py`.
+- [ ] **Interactive sessions** (outside AFK Seatbelt): run `aas verify --spec <SPEC.md> --base <base-ref>` (auto-detects stack; zero per-repo install needed) before reporting completion. **AFK Seatbelt sessions**: never attempt `git push` or harness edits—leave verification and landing to `afk_loop.py`.

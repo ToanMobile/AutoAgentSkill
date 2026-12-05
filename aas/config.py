@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import os
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -180,6 +182,110 @@ def load_config(path: str | Path | None = None) -> RepoConfig:
     if "max_budget_usd" in kwargs and isinstance(kwargs["max_budget_usd"], int) and not isinstance(kwargs["max_budget_usd"], bool):
         kwargs["max_budget_usd"] = float(kwargs["max_budget_usd"])
     return RepoConfig(**kwargs)
+
+
+def _has_npm_test_script(package_json: Path) -> bool:
+    try:
+        data = json.loads(package_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    script = ((data.get("scripts") or {}).get("test") or "").strip() if isinstance(data, dict) else ""
+    return bool(script) and "no test specified" not in script.lower()
+
+
+def detect_repo_config(repo: str | Path) -> RepoConfig:
+    """Zero-config stack auto-detection from a repository directory (read-only)."""
+    repo_path = Path(repo)
+    repo_str = str(repo_path).lower()
+    if (repo_path / "Assets").is_dir() and (repo_path / "ProjectSettings").is_dir():
+        return RepoConfig(
+            stack="unity",
+            prod_roots=["Assets/"],
+            test_roots=["Assets/Tests/", "Assets/Editor/Tests/"],
+            cow_dirs=["Library", ".claude/settings.local.json"],
+            junit_xml_globs=["test-results/*.xml"],
+            heavy_build=True,
+            reviewer_retry_malformed=True,
+            reviewer_fallback=True,
+        )
+    if (repo_path / "gradlew").is_file() or any(repo_path.glob("*/gradlew")):
+        cow_dirs = [".gradle", "local.properties", "build", ".claude/settings.local.json"]
+        if (repo_path / "CarConnect" / "gradlew").is_file():
+            cow_dirs.extend([
+                "CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/build",
+                "CarConnect/app/build", "CarConnect/app/libs", "shared/build",
+            ])
+        test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo_path / "gradlew").is_file() else []
+        return RepoConfig(
+            stack="android",
+            prod_roots=["app/src/main/", "core/", "feature/", "shared/src/"],
+            test_roots=["app/src/test/", "src/test/"],
+            cow_dirs=cow_dirs,
+            test_cmd=test_cmd,
+            junit_xml_globs=["**/build/test-results/**/*.xml"],
+            heavy_build=True,
+            reviewer_retry_malformed=True,
+            reviewer_fallback=True,
+        )
+    pkg_json = repo_path / "package.json"
+    if pkg_json.is_file() or "finos" in repo_str:
+        finos = "finos" in repo_str
+        return RepoConfig(
+            stack="web",
+            prod_roots=["src/", "app/"],
+            test_roots=["tests/", "__tests__/"],
+            cow_dirs=["node_modules", ".claude/settings.local.json"],
+            test_cmd=["npm", "test"] if _has_npm_test_script(pkg_json) else [],
+            junit_xml_globs=["test-results/*.xml"],
+            finos_mode=finos,
+            cooldown_sec=15 if finos else 0,
+            reviewer_retry_malformed=True,
+            reviewer_fallback=True,
+        )
+    if (repo_path / "Cargo.toml").is_file():
+        return RepoConfig(
+            stack="rust",
+            prod_roots=["src/"],
+            test_roots=["tests/"],
+            cow_dirs=["target", ".claude/settings.local.json"],
+            test_cmd=["cargo", "test"],
+            reviewer_retry_malformed=True,
+            reviewer_fallback=True,
+        )
+    if any((repo_path / marker).is_file() for marker in ("pyproject.toml", "setup.py", "requirements.txt")):
+        return RepoConfig(
+            stack="python",
+            prod_roots=["src/", "app/"],
+            test_roots=["tests/", "test/"],
+            cow_dirs=[".venv", ".claude/settings.local.json"],
+            reviewer_retry_malformed=True,
+            reviewer_fallback=True,
+        )
+    return RepoConfig(reviewer_retry_malformed=True, reviewer_fallback=True)
+
+
+def resolve_repo_config(
+    repo: str | Path,
+    *,
+    config_path: str | Path | None = None,
+    core_dir: str | Path | None = None,
+) -> RepoConfig:
+    """Resolve RepoConfig: explicit path > ~/.aas/repos/<name>/verify.toml > <repo>/verify.toml > auto-detect."""
+    if config_path is not None and Path(config_path).is_file():
+        return load_config(config_path)
+    repo_path = Path(repo)
+    try:
+        repo_name = repo_path.resolve().name
+    except OSError:
+        repo_name = repo_path.name
+    core_root = Path(core_dir) if core_dir is not None else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
+    external_cfg = core_root / "repos" / repo_name / "verify.toml"
+    if external_cfg.is_file():
+        return load_config(external_cfg)
+    in_repo_cfg = repo_path / "verify.toml"
+    if in_repo_cfg.is_file():
+        return load_config(in_repo_cfg)
+    return detect_repo_config(repo_path)
 
 
 def load_spec(path: str | Path) -> SpecDoc:
