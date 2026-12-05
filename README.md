@@ -147,8 +147,8 @@ No layer can force a model absolutely: these make sure the model *is told*, not 
 The file `.aas/config` at the repository root. You create it; the agent only reads it.
 
 ```
-land: pr                    # default: the agent stops at an open PR
-land: merge                 # merge when the report is DONE, the review PASSes that exact diff with two independent reviewers, a full gate is CLEAR on the merged tree, a CI check shown to run the tests is green, and an independent agent answered APPROVE_MERGE on that head
+land: merge                 # default: merge when the report is DONE, the review PASSes that exact diff with two independent reviewers, a full gate is CLEAR on the merged tree, a CI check shown to run the tests is green, and an independent agent answered APPROVE_MERGE on that head
+land: pr                    # stop at an open PR; a human clicks merge
 standin: deny               # never use a same-provider stand-in reviewer (default: allow)
 oracle_compile_red: warn    # count a new test that only fails to compile on the base as red, with a warning (default: block)
 prod: always                # answer every production-standard area for every task with code (default: auto)

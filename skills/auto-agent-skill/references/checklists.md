@@ -86,7 +86,7 @@ The commands of a task that meets no failure, in order. Before each step run the
 
 **RED — station 3, per red→green test** (`SKILL.md` station 3): J `snapshot: <sha>`; write the test; `cd "$WT" && python3 "$SKILL/scripts/run_logged.py" run --clean-env --touch "$LOCK" -- <the plan entry's cmd> > "$EV/red-<test>.log" 2>&1`; J `red_seen: <test> <git rev-parse HEAD> exit <n>`; the fix; the same test green; commit explicit paths with `Task: <slug>`; J `root_cause: …` (`bugfix=y`, before the review call); J `state: running → gating — <sha> committed`.
 
-**GATE — station 4** (`gate.md`; full mode for tier L, under `land: merge`, or after `CI: none`). `next_step.py run` (XS step 8) runs these steps in order; by hand only the step it stopped at:
+**GATE — station 4** (`gate.md`; full mode for tier L, tier M under `land: merge`, or after `CI: none`). `next_step.py run` (XS step 8) runs these steps in order; by hand only the step it stopped at:
 
 1. `cd "$WT"; BASE=$(git -C "$WT" merge-base origin/<base> HEAD); git status --porcelain` (must print nothing); `G="$EV/gate-$(git rev-parse --short HEAD)"; mkdir -p "$G"`
 2. `python3 "$SKILL/scripts/check_plan.py" selfcheck "$ROOT/.aas/tasks/<slug>.plan.md" --journal "$ROOT/.aas/tasks/<slug>.md" --repo "$ROOT" --base "$BASE" [--head <head sha>]` (`--head`: an adopted PR's head); `git ls-files -v | grep -E '^[a-zS] '` (step 1); `git diff --name-status -M "$BASE" HEAD` (step 2)

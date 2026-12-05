@@ -343,7 +343,8 @@ class Task:
         if self.attempt:
             self.head_branch = f"task/{slug}{self.attempt}"
             self.wt = self.wt + self.attempt
-        self.land = "merge" if self.config.get("land") == "merge" else "pr"
+        # Default merge: every condition of `land: merge` still applies; `land: pr` (or an unknown value) stops at the PR.
+        self.land = "merge" if self.config.get("land", "merge") == "merge" else "pr"
 
     # ---- the journal ----------------------------------------------------------------------------
     def all(self, prefix):
@@ -1847,7 +1848,9 @@ class Task:
         return bool(r and (r.get("result") == "CLEAR" or (r.get("result") == "BLOCKED" and r.get("waiting_only"))))
 
     def gate_mode(self):
-        cfg_full = self.land == "merge" or self.tier == "L" or any(t.startswith("none") for _, t in self.all("CI"))
+        # Under land: merge only a tier that can merge (M, L) needs the full run the merge checks; XS and S never merge.
+        cfg_full = (self.land == "merge" and self.tier in ("M", "L")) or self.tier == "L" \
+            or any(t.startswith("none") for _, t in self.all("CI"))
         return "full" if cfg_full else "scoped"
 
     def production_paths(self):
