@@ -70,8 +70,9 @@ Active minutes, computed twice; the larger counts:
 Two calls that ran in parallel are taken away once. Both counts also take
 away the waits of the gate's own runs (unblock.md, Budget): a registered run
 whose directory is `<slug>.evidence/gate-<x>/<name>` beside the journal,
-<name> one of cmd-<n>, scan-<tool>, dependants, char-<n>[-head], oracle,
-mutation-auto, mutation-AC-<n> (each with an optional -r<k>), from its
+<name> one of cmd-<n>, scan-<tool>, sast-<tool> (never sast-config),
+dependants, char-<n>[-head], oracle, mutation-auto, mutation-AC-<n> (each
+with an optional -r<k>), from its
 `started` file to the mtime of its `exit` file. The gate directory counts
 only when its receipt.json holds the sha256 of its receipt.txt
 (`receipt_sha256`) and a journal `gate:` line names its head; the run only
@@ -151,7 +152,7 @@ PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:",
             "worktree_files:", "red_seen:", "guard_pinned:", "red_signal_amended:", "tmp:", "reviewer_down:",
             "root_cause:", "narrowed:", "audit_rework:", "unblock[T", "gate_diagnostic:", "ladder reset:",
             "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:",
-            "reviewer_up:", "rebased:", "split:", "merge_verdict:", "land_queue:", "land_item:", "pr:")
+            "reviewer_up:", "rebased:", "split:", "merge_verdict:", "land_queue:", "land_item:", "pr:", "expand_task:")
 try:        # the one journal prefix list (G1, scripts/_journal.py); the table's list above is a subset of it
     from _journal import LINE_STARTS as _SHARED_STARTS
 except Exception:   # noqa: BLE001  an older checkout without _journal.py
@@ -188,9 +189,10 @@ NORMALISE = [
 # configuration copy, not a run.
 GATE_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|sast-(?!config(?:-r\d+)?$)[\w.-]+?|dependants|char-\d+(?:-head)?|oracle"
                       r"|mutation-auto|mutation-AC-\d+)(?:-r(\d+))?$")
-# The gate's own runs whose wait is not active time (unblock.md, Budget); `mutation-auto` included.
-WAIT_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|dependants|char-\d+(?:-head)?|oracle|mutation-auto|mutation-AC-\d+)"
-                      r"(?:-r\d+)?$")
+# The gate's own runs whose wait is not active time (unblock.md, Budget): the same runs as GATE_RUN, `sast-<tool>`
+# like `scan-<tool>`; `sast-config` is a copy, not a run, and is never a wait.
+WAIT_RUN = re.compile(r"^(cmd-\d+|scan-[\w.-]+?|sast-(?!config(?:-r\d+)?$)[\w.-]+?|dependants|char-\d+(?:-head)?"
+                      r"|oracle|mutation-auto|mutation-AC-\d+)(?:-r\d+)?$")
 WAIT_CAP = 3600          # oracle, mutation and every other gate run (gate.md); cmd-<n>: gate_total_minutes
 WAIT_SLACK = 60
 GATE_MINUTES = 60        # SKILL.md, configuration: the default of gate_total_minutes

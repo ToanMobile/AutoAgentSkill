@@ -167,9 +167,12 @@ task_wall_hours: 12         # stop a task open longer than this wall-clock time 
 count_pattern: ^(\d+) tests? passed   # how the gate counts the tests of a run whose runner prints no summary it reads, writes no JUnit XML report and prints no TAP (the first group is the count; one line only)
 continuous_deploy: no       # the base does not deploy on merge although it holds a PaaS or GitOps file (vercel.json, fly.toml, an Argo CD or Flux manifest…); without it such a base counts as `cannot tell` and a human merges; it counts only while .aas/config is the file preflight recorded and the task's diff does not touch it
 gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
+perf_budget_pct: 5          # the one PERF threshold: the gate blocks, and reviewers raise P1, when the head is more than this many percent slower than the base (default: 10)
+data_rehearsal_rows: 500000 # a migration rehearsed on a table with fewer rows is `lock: not measured at production volume` and a human merges (default: 100000)
+coverage_cmd: npx diff-cover coverage.xml   # your changed-lines coverage command; with it (or diff-cover in CI) a gate with no changed-lines figure is UNVERIFIED (default: none, coverage is measured or nothing)
 ```
 
-Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously or whose deployment its files do not show, an irreversible big decision, a big decision that changes an acceptance criterion or user-visible behaviour (an unconfirmed reading of the request included), a performance change until a human runs its load test, a change whose post-merge watch is handed to a human, a review with one independent reviewer or a seat that answered only at low effort, a UI change whose images no independent reviewer could view, and a tier XS or S task.
+Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data or rehearsed below production volume, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously or whose deployment its files do not show, an irreversible big decision, a big decision that changes an acceptance criterion or user-visible behaviour (an unconfirmed reading of the request included), a performance change until a human runs its load test, a change whose post-merge watch is handed to a human, a review with one independent reviewer or a seat that answered only at low effort, a UI change whose images no independent reviewer could view, a store problem already in the base that the change does not touch (it is handed to its own task), and a tier XS or S task.
 
 **Keep the machine awake while a task runs** (macOS: `caffeinate -i -s`, plugged in). A sleeping Mac breaks the reviewers' connections; closing the lid on battery sleeps regardless.
 
@@ -177,11 +180,12 @@ The `.aas/` folder also holds each task's journal, the converged plan, the untou
 
 ## How it differs from aaf
 
-The skill keeps the process and the rules of aaf. It lacks three things only a program can provide:
+The skill keeps the process and the rules of aaf. It lacks four things only a program can provide:
 
 - **No sandbox for the author and no command hook.** The agent keeps the hard rules itself; only the reviewer calls are sandboxed.
 - **No signed receipt.** The gate receipt is text; its value is that anyone can rerun the same commands on the same commit.
 - **No background process.** No task queue and no 24/7 loop; one agent session works one task.
+- **No proof that a human approved.** The agent runs with your credentials and writes the journal, so a human approval is a line it types. The guards catch an agent's mistakes and over-reach, not a malicious author; the report lists every approval with the request it closes, so you can check each one.
 
 Because there is no sandbox, a few places here are **stricter** than aaf: git hooks, `.mcp.json` and `.npmrc` are human-only files, and an agent never starts another agent in write mode.
 

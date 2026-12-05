@@ -4,7 +4,8 @@
 ; and its tmp/), HOME, CLI_PREFIX (the install directory of the CLI's real binary, preflight.py cli_prefix()),
 ; CLAUDE_DIR (Claude's config directory), KEYCHAIN (yes: Claude or agy reads its login from the keychain; no:
 ; refused, as for every other agent), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login file), SSH_AUTH_SOCK (the real
-; path of the caller's SSH agent socket, else /nonexistent); an unused one gets any value.
+; path of the caller's SSH agent socket, else /nonexistent), RUNTIME (the JavaScript runtime the CLI is a script of:
+; node | bun | deno, else native or none: each other one is refused); an unused one gets any value.
 (allow default)
 (define (home p) (string-append (param "HOME") p))
 ; Reads: system files, the agent directory, the CLI's own install and the runtimes a CLI is installed with.
@@ -85,6 +86,20 @@
 (deny process-exec
   (regex #"/(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|nscurl|git|gh|aria2c|open|osascript)$")
   (regex #"/[Pp]ython[0-9.]*$") (regex #"/(perl|ruby)[0-9.]*$") (regex #"/swift[^/]*$"))
+; Never openssl, wherever installed (/usr/bin's LibreSSL, Homebrew's openssl@3): `openssl s_client` is a TLS client
+; on tcp 443 of the call's own choosing, and no CLI needs it (measured 2026-12-05, references/reviewers.md).
+(deny process-exec (regex #"/openssl[0-9.@]*$"))
+; The JavaScript runtimes (node, nodejs, bun, deno, any versioned name) only for a CLI that is itself a script of that
+; runtime: RUNTIME is what preflight.py cli_runtime() read from the CLI's real file (`native` for a compiled
+; program, which runs none of them; `node`, `bun` or `deno` for a script whose #! names one; `none` for the
+; self-test), recorded per agent in preflight.json (`runtime`). Each other runtime stays refused: a node CLI runs no
+; bun or deno, and a native CLI runs none (measured 2026-12-05 with Claude Code 2.1.337, Grok 1.0.100 and agy 1.5.24).
+(if (not (equal? (param "RUNTIME") "node"))
+  (deny process-exec (regex #"/(node|nodejs)[0-9.]*$")))
+(if (not (equal? (param "RUNTIME") "bun"))
+  (deny process-exec (regex #"/bunx?[0-9.]*$")))
+(if (not (equal? (param "RUNTIME") "deno"))
+  (deny process-exec (regex #"/deno[0-9.]*$")))
 ; No clipboard: the pasteboard service is refused to every program of the call (pbpaste and any CLI reading it
 ; directly). Measured 2026-12-04: Claude, Grok and agy each still answered a probe with it refused.
 (deny mach-lookup (global-name "com.apple.pasteboard.1"))

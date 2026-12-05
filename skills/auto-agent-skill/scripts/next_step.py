@@ -59,7 +59,9 @@ done_check.py binds it); so does a command the text gives only in words (the
 push, the CI watch, the install, the red run, a prompt or answer copy), and a
 step that is not one command (`cmd` null: writing code, a plan, a report).
 The reviewers' diff is the receipt's base..head (a trial merge's commit when
-the receipt is of one). Tier XS prints no evidence branch, bundle or retro.
+the receipt is of one). Tier XS prints no retro and no numbered bundle piece;
+its $EV/bundle holds receipt.txt, oracle.txt, mutation-auto.json and the review
+check files, sanitised, scanned and pushed to aas-evidence/<slug> (B5).
 A seat left empty at tier M or L gets a stand-in where reviewers.md allows
 one, else one independent reviewer (`--one-independent`), else (an outage)
 `needs_human: restore <agent>`. Kind refactor or config, and an adopted PR
@@ -166,6 +168,8 @@ check of that step kept; each prints one JSON object (exit 0) or `refused:
             a small one with a `y`, a big one with no earlier `vote_self:` of
             its Q<n>, a Q<n> decided twice; an `unblocked:` that names an
             N<k> the journal does not have, or resumes a stop it never wrote;
+            an `expand_task:` whose slug names no task of this repo in state
+            done (R8: `expand_task: <slug|PR #n> — <what it expanded>`);
             a lock that is not this session's (lock.py's own test); and any
             line while a call is in flight (ro-before.txt newer than
             ro-after.txt, reviewers.md step 4).
@@ -315,6 +319,18 @@ def subtask_state(tasks, sub):
 
 
 QUEUE_SLUG = re.compile(r"land-\d{8}-\d{4}")
+# handover.md, Personal data on a public repo: the visibility read, before the first push and the first pii-scan
+VISIBILITY_READ = ('python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --touch "$LOCK" --out '
+                   '"$EV/repo-visibility.json" --err "$EV/repo-visibility.err" -- gh repo view --json visibility')
+# G4 (round 10, B5): handover.md "The evidence branch" for tier XS's $EV/bundle (receipt, oracle, mutants, checks):
+# a commit of a temporary index, the previous evidence commit as parent, never forced; prints the commit.
+XS_EVIDENCE_PUSH = (
+    'I=$(mktemp -d "${TMPDIR:-/tmp}/aas-evidence.XXXXXX")\n'
+    'P=$(git -C "$ROOT" ls-remote origin refs/heads/aas-evidence/<slug> | cut -f1)\n'
+    'GIT_INDEX_FILE="$I/index" git -C "$ROOT" --work-tree="$EV/bundle" add -A -f .\n'
+    'T=$(GIT_INDEX_FILE="$I/index" git -C "$ROOT" write-tree)\n'
+    'C=$(git -C "$ROOT" commit-tree "$T" ${P:+-p} ${P:+"$P"} -m "evidence for task/<slug> at <head sha> [skip ci]")\n'
+    'git -C "$ROOT" push origin "${C}:refs/heads/aas-evidence/<slug>" && echo "evidence commit $C"')
 
 
 def split_parent(tasks, slug):
@@ -349,7 +365,10 @@ def queue_end(tasks, slug):
     handed = [i for i, (p, _) in enumerate(pairs) if p == "handover"]
     if state == "blocked" and ended:
         why = next((t for p, t in reversed(pairs) if p == "state" and "→ blocked" in t), "")
-        return "stopped — blocked" + (f": {why.split('— ', 1)[1][:80]}" if "— " in why else "")
+        reason = why.split("— ", 1)[1].strip() if "— " in why else ""
+        if re.fullmatch(r"code of \S+ needs approval", reason):
+            return "stopped — " + reason        # G2 (round 10): handover.md's `result=stopped — code of <author> …`
+        return "stopped — blocked" + (f": {reason[:80]}" if reason else "")
     if handed and ended:
         dc = load_json(os.path.join(ev, "done-check.json")) or {}
         blockers = [str(b) for b in dc.get("merge_blockers") or []] if isinstance(dc, dict) else []
@@ -373,6 +392,27 @@ def journal_pairs(text):
         else:
             out.append((prefix, body.split("\n")[0].strip()))
     return out
+
+
+LAND_STEER = re.compile(r"\s*land\s*=\s*(merge|pr)\b")
+
+
+def land_steer(steers):
+    """G1 (round 10, agy C10): `merge` or `pr` from the NEWEST `steer:` entry that opens with `land=merge|pr`
+    (`^\\s*land\\s*=\\s*(merge|pr)\\b`), or None when no steer is a land steer. `steers` is [(index, text)] or
+    [text] in journal order. Fails closed: a newest land steer that says merge but is not exactly the bare
+    one-line `land=merge` (words or a second line after it, S1) is `pr`, never merge."""
+    found = None
+    for item in steers:
+        text = item[1] if isinstance(item, tuple) else item
+        m = LAND_STEER.match(str(text or ""))
+        if m:
+            found = (m.group(1), str(text))
+    if not found:
+        return None
+    if found[0] == "merge" and not re.fullmatch(r"\s*land\s*=\s*merge\s*", found[1]):
+        return "pr"
+    return found[0]
 
 
 def docs_only(kind, tier):
@@ -555,8 +595,11 @@ class Task:
         self.author = self.pairs.get("author") or (starts[-1] if starts else None)
         if self.author == "antigravity":
             self.author = "agy"
-        if any(re.search(r"\bland=merge\b", t) for _, t in self.all("steer")):
-            self.land = "merge"
+        # G1 (round 10, agy C10): the newest land steer wins, so `steer: land=pr` retracts an earlier land=merge (and
+        # a config `land: merge`); land=merge counts only as the bare one-line form (FORMS, S1), else it is pr.
+        steer = land_steer(self.all("steer"))
+        if steer:
+            self.land = steer
         self.session_open = bool(self.all("session")) and self.all("session")[-1][1].startswith("start")
         # The call directory $W: the newest `tmp:` line naming an aas-<slug>.* directory.
         for _, text in self.all("tmp"):
@@ -1060,6 +1103,18 @@ class Task:
             if field not in derived:
                 self.step(f"derive {field} (SKILL.md station 0)", self.J(f"derived: {field} = <value> — from "
                                                                           "\"<source sentence>\" | default"))
+        slow = self.slow_test_run()
+        if slow and not any(re.match(r"set gate_total_minutes:", t) for _, t in self.all("needs_human")):
+            # G6 (round 10, Grok C12): a suite near the cap is killed at the gate (a direct exit to needs_human);
+            # ask a human to raise the cap now, before implementing, not after the gate's kill.
+            run, took, limit = slow
+            want = min(9999, max(limit + 10, int(-(-took * 1.25 // 10)) * 10))   # gate_receipt.raise_cap's rounding
+            self.step(f"the newest run of this repo's test command {run} took {took} min, over 80% of "
+                      f"gate_total_minutes ({limit} min): only a human edits .aas/config — ask now, before "
+                      "implementing, not after the gate kills the run (unblock.md, timeout; the receipt's own "
+                      "`set gate_total_minutes:` line)",
+                      self.J(f"needs_human: set gate_total_minutes: {want} in .aas/config — the test command took "
+                             f"{took} of {limit} minutes ({run}), over 80%"))
         if not os.path.isfile(os.path.join(self.ev, "memory-selected.txt")):
             self.cmd("read repo memory for the scope, one --scope per scope path; save the output",
                      'python3 "$SKILL/scripts/memory.py" select "$ROOT/.aas/memory.md" --scope <scope path> '
@@ -1073,6 +1128,40 @@ class Task:
                          "bugfix=<y|n> <config pairs> continuous_deploy=<yes|no> (<file>|none) "
                          "[request_ref=<file> sha256=<hash>] AC-1: <text> | trace: \"<sentence>\" "
                          "not covered: \"<sentence>\" — <why> non-goals: <…>"))
+
+    def slow_test_run(self):
+        """G6 (round 10, Grok C12): (run, minutes, gate_total_minutes) when the newest run of some test command of
+        this repo took more than 80% of gate_total_minutes (default 60), else None. Read from the run registers
+        $ROOT/.aas/tasks/*.runs and the gate directories $ROOT/.aas/tasks/*.evidence/gate-*/: each run directory
+        cmd-<n>[-r<k>] (base-cmd-<n> too) whose `role` is test and that has an `exit` (a run killed at the cap
+        included); its time is the exit file's mtime minus `started`. Per command line the newest run counts."""
+        minutes = str(self.config.get("gate_total_minutes") or "60").strip()
+        limit = int(minutes) if minutes.isdigit() and int(minutes) > 0 else 60
+        dirs = set(glob.glob(os.path.join(glob.escape(self.tasks), "*.evidence", "gate-*", "*")))
+        for register in glob.glob(os.path.join(glob.escape(self.tasks), "*.runs")):
+            for raw in (read(register) or "").splitlines():
+                parts = raw.split(" ")
+                if len(parts) >= 3 and parts[-1].isdigit():
+                    dirs.add(" ".join(parts[1:-1]))
+        newest = {}
+        for run in dirs:
+            if not re.fullmatch(r"(?:base-)?cmd-\d+(?:-r\d+)?", os.path.basename(run)):
+                continue
+            if (read(os.path.join(run, "role")) or "").strip() != "test":
+                continue
+            try:
+                started = int((read(os.path.join(run, "started")) or "").strip())
+                ended = os.path.getmtime(os.path.join(run, "exit"))
+            except (OSError, ValueError):
+                continue
+            key = read(os.path.join(run, "cmdline")) or run
+            if key not in newest or started > newest[key][0]:
+                newest[key] = (started, max(0.0, ended - started), run)
+        slow = [(took, run) for _, took, run in newest.values() if took > 0.8 * limit * 60]
+        if not slow:
+            return None
+        took, run = max(slow)
+        return os.path.relpath(run, self.root), max(1, int(round(took / 60))), limit
 
     # ---- station 1 ----------------------------------------------------------------------------
     def approved(self):
@@ -1595,6 +1684,8 @@ class Task:
 
     # ---- stations 2 and 3 ---------------------------------------------------------------------
     def station2(self):
+        if self.adopted is not None and not self.adopted_runs(quiet=True) and self.untrusted_code_steps():
+            return                              # G2 (round 10): no code of an untrusted author runs before both lines
         if os.path.isdir(os.path.join(self.wt, ".git")) or os.path.isfile(os.path.join(self.wt, ".git")):
             # The worktree stands (a resumed session, a stop before the first commit): never add it again.
             self.done.append(f"worktree {self.wt} exists")
@@ -1630,10 +1721,79 @@ class Task:
                   self.fill('(cd "$WT" && python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 --clean-env --touch '
                             '"$LOCK" -- <the frozen install of SKILL.md station 2>)'), None)
 
-    def adopted_runs(self):
+    def untrusted_code_steps(self):
+        """G2 (round 10, agy C10): an adopted PR whose author is neither the gh user nor a bot of `trusted_authors:`
+        (honoured only in the .aas/config preflight.py read) runs no code here (install, gate, oracle) before BOTH
+        human lines: `unblocked: N<k> — approved by <human>` closing `needs_human: run code of PR #<n> by <author> —
+        not a trusted author`, and `unblocked: run code of PR #<n> by <author> — approved by <human>`. The rule is
+        done_check.adopted_pr's own (called here, so the two never disagree); when it is met this prints nothing
+        and returns False. Otherwise it prints the needs_human line (once), both exact lines to obtain, and the stop
+        (`→ blocked — code of <author> needs approval`, which the queue reads as `stopped — code of <author> needs
+        approval`), and returns True. done_check cannot be loaded, or the author cannot be read: treated as
+        untrusted (fail closed)."""
+        n = re.fullmatch(r"pr-(\d+)", self.slug).group(1)
+        login = (self.adopted or {}).get("author") if isinstance(self.adopted, dict) else None
+        login = login.get("login") if isinstance(login, dict) else None
+        try:
+            import done_check as dc
+            text = dc.read_journal(self.journal_path)
+            journal = dc.journal_of(text)
+            config = dc.config_of(self.journal_path, self.root)
+            if dc.config_trust(self.journal_path, self.root, self.ev, self.root, None, None) is not None:
+                config = {k: v for k, v in config.items() if k != "trusted_authors"}
+            items = dc.adopted_pr(self.journal_path, journal, self.ev, config, self.root, self.g)
+            numbered, _, _ = dc.needs_human_lines(journal)
+            approval = dc.s1_predicate("is_approval")
+        except Exception as err:                # noqa: BLE001  (cannot tell whose code it is: ask)
+            items, numbered, journal = [f"done_check.py cannot judge the author ({err})"], [], []
+            approval = lambda t: False          # noqa: E731
+        if not items:
+            self.done.append(f"PR #{n}'s code may run here (its author is the gh user, a trusted bot, or both "
+                             "approval lines are in the journal)")
+            return False
+        who = login if isinstance(login, str) and login.strip() else "<author>"
+        asked = re.compile(rf"^run code of PR #{n} by {re.escape(who)}(?:\s|$)", re.I)
+        line = next((x for x in numbered if asked.match(x["text"])), None)
+        direct = re.compile(rf"^run code of PR #{n} by {re.escape(who)} — ", re.I)
+        has_direct = any(p == "unblocked" and direct.match(t) and approval(t) for p, t in journal)
+        closed = bool(line and line["closed_by"] is not None and approval(line["closed_by"]))
+        if closed and has_direct:
+            # both lines exist but done_check does not count them (written after the code first ran): say so, never
+            # loop on asking for them again; done_check keeps the item and the report stays NOT DONE.
+            self.step(f"the code of PR #{n} ran before both approvals counted (done_check.py: {items[0][:200]}); the "
+                      "report is NOT DONE on that item — say so in section 5 and go on", None)
+            return False
+        nid = line["id"] if line else f"N{len(numbered) + 1}"
+        if not line:
+            self.step(f"PR #{n} is by {who}, neither the gh user nor a bot of trusted_authors: (handover.md, Whose code "
+                      "runs here): ask before any of its code runs (install, gate, oracle)",
+                      self.J(f"needs_human: run code of PR #{n} by {who} — not a trusted author"))
+        for text, held in ((f"unblocked: {nid} — approved by <human>",
+                            closed),
+                           (f"unblocked: run code of PR #{n} by {who} — approved by <human>", has_direct)):
+            if not held:
+                self.step(f"needs_human: obtain this line from a human (both lines are needed, one alone does not count "
+                          f"— done_check.py); write it only with the human's name once they approve, "
+                          f"{'the id of the line above' if not line else 'it closes ' + nid}", self.J(text))
+        state = "running" if self.state in (None, "new", "ready") else self.state   # after `ready → running` (run())
+        if state != "blocked":
+            self.step("stop at this PR until the human answers; the queue goes on with its next PR (handover.md)",
+                      self.J(f"state: {state} → blocked — code of {who} needs approval"))
+        return True
+
+    def adopted_runs(self, quiet=False):
         """handover.md, PR → task: the run_logged.py runs of `gh pr view <n> --json …,author` ($LEV/pr-<n>.run) and
         `gh api user` ($LEV/gh-user.run) in the queue's evidence directory $LEV, each collected and its out.log copied
-        to $LEV/pr-<n>.json and $LEV/gh-user.json. Prints the steps of each one missing; returns how many are."""
+        to $LEV/pr-<n>.json and $LEV/gh-user.json. Prints the steps of each one missing; returns how many are.
+        quiet: count only (G2, round 10), print and record nothing."""
+        if quiet:
+            n = re.fullmatch(r"pr-(\d+)", self.slug).group(1)
+            levs = sorted(glob.glob(os.path.join(glob.escape(self.tasks), "land-*.evidence")))
+            with_pr = [d for d in levs if os.path.isfile(os.path.join(d, f"pr-{n}.json"))]
+            lev = (with_pr or levs or [None])[-1]
+            return sum(1 for name in (f"pr-{n}", "gh-user")
+                       if not (lev and os.path.isfile(os.path.join(lev, f"{name}.run", "exit"))
+                               and os.path.isfile(os.path.join(lev, f"{name}.json"))))
         n = re.fullmatch(r"pr-(\d+)", self.slug).group(1)
         levs = sorted(glob.glob(os.path.join(glob.escape(self.tasks), "land-*.evidence")))
         with_pr = [d for d in levs if os.path.isfile(os.path.join(d, f"pr-{n}.json"))]
@@ -1741,6 +1901,86 @@ class Task:
     def production_paths(self):
         return [str(p) for p in (self.plan_json or {}).get("production_paths") or [] if isinstance(p, str)]
 
+    def deps_from(self):
+        """H5 (round 10): ` --deps-from "$WT"` for the oracle and both mutate modes once a `needs_human: run the
+        install with package scripts …` line is closed by a human approval (is_approval on its newest closing): the
+        oracle worktrees then link the dependency dirs the human installed in $WT (oracle.py records it on
+        oracle.txt). Otherwise "" (the oracle installs with --setup, no package scripts). Numbering and the approval
+        test are done_check's and build_prompt's; either missing: "" (no flag, the stricter run)."""
+        try:
+            import done_check
+            lines, _, _ = done_check.needs_human_lines(self.lines)
+            approval = done_check.s1_predicate("is_approval")
+        except Exception:                       # noqa: BLE001
+            return ""
+        asked = re.compile(done_check.NEVER_AUTO["install"]) if isinstance(getattr(done_check, "NEVER_AUTO", None),
+                                                                           dict) and "install" in done_check.NEVER_AUTO \
+            else re.compile(r"run the install with package scripts\s")
+        closed = any(asked.match(line["text"]) and line["closed_by"] is not None and approval(line["closed_by"])
+                     for line in lines)
+        return ' --deps-from "$WT"' if closed else ""
+
+    def gate_commands(self):
+        """G3 (round 10): every command this gate is known to run: the approved plan's red→green and guard `cmd`s,
+        each `gate_cmd:` line of .aas/config, and the cmdline of each run directory already in $G (cmd-<n>,
+        base-cmd-<n>, dependants, a -r<k> rerun), as shell strings."""
+        out = []
+        for t in (self.plan_json or {}).get("red_green_tests") or []:
+            if isinstance(t, dict) and isinstance(t.get("cmd"), str) and t["cmd"].strip():
+                out.append(t["cmd"])
+        for raw in (read(os.path.join(self.root, ".aas", "config")) or "").splitlines():
+            found = re.match(r"^\s*gate_cmd\s*:\s*(\S.*?)\s*$", raw)
+            if found:
+                out.append(found.group(1).replace("`", ""))
+        if self.g:
+            for path in sorted(glob.glob(os.path.join(glob.escape(self.g), "*", "cmdline"))):
+                if re.fullmatch(r"(?:base-)?cmd-\d+(?:-r\d+)?|dependants(?:-r\d+)?",
+                                os.path.basename(os.path.dirname(path))):
+                    args = [re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), line)
+                            for line in (read(path) or "").splitlines()]
+                    if args:
+                        out.append(" ".join(q(a) for a in args))
+        return out
+
+    def gate_files(self):
+        """G3 (round 10, agy C12): the repo scripts the gate commands run, by gate_receipt.py's own rule
+        (Gate.script_paths: the executable of each shell segment, a script after sh/bash/python/node…, the Makefile
+        of `make`), each a path on the base or HEAD of the worktree; sorted, [] when there is none. gate_receipt.py
+        cannot be loaded: the Makefile when a command starts with make, and each path-like first word or script
+        argument that exists in the worktree (the same shape, so --gate-file is never left out where it applies)."""
+        revs = [r for r in (self.base_sha, self.head) if r]
+        where = self.wt if os.path.isdir(self.wt) else self.root
+
+        def exists(path, revs_=None):
+            if not revs:
+                return os.path.isfile(os.path.join(where, path))
+            return any(subprocess.run(["git", "-C", where, "cat-file", "-e", f"{rev}:{path}"],
+                                      capture_output=True).returncode == 0 for rev in (revs_ or revs))
+        found = set()
+        try:
+            import types
+            import gate_receipt
+            probe = types.SimpleNamespace(exists=exists)
+            for cmd in self.gate_commands():
+                found |= gate_receipt.Gate.script_paths(probe, cmd)
+        except Exception:                       # noqa: BLE001  (the same shape, read here)
+            import shlex
+            for cmd in self.gate_commands():
+                try:
+                    argv = shlex.split(cmd)
+                except ValueError:
+                    continue
+                for seg in [argv] + [shlex.split(s) for s in re.split(r"&&|\|\||;|\|", cmd) if s.strip()][1:]:
+                    seg = [a for a in seg if not re.match(r"^\w+=", a)] or seg
+                    if seg and os.path.basename(seg[0]) in ("make", "gmake"):
+                        found |= {m for m in ("GNUmakefile", "makefile", "Makefile") if exists(m)}
+                    elif seg and len(seg) > 1 and os.path.basename(seg[0]) in ("sh", "bash", "python", "python3",
+                                                                                 "node", "ruby", "perl"):
+                        found |= {os.path.normpath(seg[1])} if exists(os.path.normpath(seg[1])) else set()
+                    elif seg and "/" in seg[0] and exists(os.path.normpath(seg[0])):
+                        found.add(os.path.normpath(seg[0]))
+        return sorted(found)
+
     def receipt_needs_human(self):
         """gate.md step 7 and 10: the direct-exit lines receipt.json `needs_human` asks for (a `cmd-*` run killed at
         gate_total_minutes), when receipt.json belongs to this receipt.txt (its `receipt_sha256`); else []."""
@@ -1805,8 +2045,12 @@ class Task:
                  + (" --head <head sha>" if self.adopted is not None else ""), "gate.md step 1")
         self.cmd("step 1: hidden files", "git ls-files -v | grep -E '^[a-zS] '", "gate.md step 1", cd=True)
         self.cmd("step 2: what the diff touches", 'git diff --name-status -M "$BASE" HEAD', "gate.md step 2", cd=True)
-        self.cmd("step 3: static checks" + (" (--production-path from the plan)" if prod else ""),
-                 'python3 "$SKILL/scripts/static_check.py" "$BASE" HEAD --repo "$WT"' + pp + ' > "$G/static.txt"; '
+        # R8 (round 10, C6/H3): --journal lets DATA-002 read the task's expand_task: entries; gate_receipt.py runs
+        # static_check.py again with the same journal, so a static.txt made without it would not match.
+        self.cmd("step 3: static checks" + (" (--production-path from the plan)" if prod else "")
+                 + "; --journal for DATA-002's expand_task: lines",
+                 'python3 "$SKILL/scripts/static_check.py" "$BASE" HEAD --repo "$WT"' + pp
+                 + ' --journal "$ROOT/.aas/tasks/<slug>.md" > "$G/static.txt"; '
                  'echo "exit $?" >> "$G/static.txt"', "gate.md step 3", cd=True)
         import shutil
         for binary, start in SCANNERS:
@@ -1814,9 +2058,18 @@ class Task:
                 name = start.split('"$G/scan-')[1].split('"')[0]
                 self.cmd(f"step 3: the secret scanner {name} (installed here)", start, "gate.md step 3", cd=True)
                 self.cmd(f"collect {name}: repeat while it exits 75", WAIT_SCAN.format(name=name), "gate.md step 3")
-        self.cmd("step 4: locked files; --gate-file for each script a gate command runs (Makefile, a CI script …)",
-                 'python3 "$SKILL/scripts/locked_files.py" "$BASE" HEAD --repo "$WT" --gate-file <script 1> --gate-file '
-                 '<script 2>' + pp + ' > "$G/locked.txt"; echo "exit $?" >> "$G/locked.txt"', "gate.md step 4", cd=True)
+        # G3 (round 10, agy C12): --gate-file only for the scripts this repo's gate commands are known to run (filled
+        # in), none at all when there are none; a script missed here is still the receipt's `gate file not declared`.
+        gate_files = self.gate_files()
+        gf = "".join(f" --gate-file {q(p)}" for p in gate_files)
+        self.cmd("step 4: locked files; " + (f"--gate-file for each script a gate command runs ({', '.join(gate_files)}: "
+                                             "the plan's commands, gate_cmd: lines and this gate's cmd-<n> runs)"
+                                             if gate_files else "no gate command runs a script of this repo as far "
+                                             "as the plan, gate_cmd: lines and runs show (no --gate-file)")
+                 + "; a step-7 command that runs another repo script (`make` → Makefile, `sh scripts/ci.sh`) adds "
+                 "`--gate-file <path>` here and on the receipt (gate_receipt.py: `gate file not declared`)",
+                 'python3 "$SKILL/scripts/locked_files.py" "$BASE" HEAD --repo "$WT"' + gf + pp
+                 + ' > "$G/locked.txt"; echo "exit $?" >> "$G/locked.txt"', "gate.md step 4", cd=True)
         store = ('{ echo \'$ store_check.py --repo . --scoped-base <base sha>\'; python3 "$SKILL/scripts/store_check.py" '
                  '--repo . --scoped-base "$BASE"; echo "exit $?"; } > "$G/store.txt" 2>&1')
         if mode == "full":
@@ -1882,11 +2135,12 @@ class Task:
                      'mv "$G/ORACLE.json.tmp" "$G/ORACLE.json"', "gate.md step 8", cd=True)
         # gate.md step 8: for kind refactor or config the oracle is not started (oracle-spec and mutate --auto --tests
         # only; the receipt says `oracle: skipped (no behaviour change claimed)`).
+        deps = self.deps_from()
         if self.tier != "S" and self.kind not in ("refactor", "config"):
             compile_red = "warn" if self.config.get("oracle_compile_red") == "warn" else "block"
             self.cmd("step 8: the oracle",
                      'python3 "$SKILL/scripts/run_logged.py" start "$G/oracle" --register "$RUNS" --clean-env -- '
-                     'python3 "$SKILL/scripts/oracle.py" "$BASE" --spec "$G/ORACLE.json" --compile-red <block|warn>',
+                     'python3 "$SKILL/scripts/oracle.py" "$BASE" --spec "$G/ORACLE.json" --compile-red <block|warn>' + deps,
                      "gate.md step 8", {"<block|warn>": compile_red}, cd=True)
             self.cmd("collect it: repeat while it exits 75",
                      'python3 "$SKILL/scripts/run_logged.py" wait "$G/oracle" --max 540 --total 3600 --idle 900 '
@@ -1903,7 +2157,7 @@ class Task:
                      "needs a kill (kind refactor or config, adopted PR)",
                      'python3 "$SKILL/scripts/run_logged.py" start "$G/mutation-auto" --register "$RUNS" --clean-env -- '
                      'python3 "$SKILL/scripts/oracle.py" mutate --auto --base "$BASE" --spec "$G/ORACLE.json" --tests '
-                     '"$G/guard-tests.json" --out "$EV/mutation-auto.json"', "gate.md step 8", cd=True)
+                     '"$G/guard-tests.json" --out "$EV/mutation-auto.json"' + deps, "gate.md step 8", cd=True)
             self.cmd("collect it: repeat while it exits 75",
                      'python3 "$SKILL/scripts/run_logged.py" wait "$G/mutation-auto" --max 540 --total 3600 '
                      '--idle 900 --touch "$LOCK"', "gate.md step 8")
@@ -1918,7 +2172,7 @@ class Task:
                      "killing patch that changes that return",
                      'python3 "$SKILL/scripts/run_logged.py" start "$G/mutation-auto" --register "$RUNS" '
                      '--clean-env -- python3 "$SKILL/scripts/oracle.py" mutate --auto --base "$BASE" --spec '
-                     '"$G/ORACLE.json" --out "$EV/mutation-auto.json"', "gate.md step 8", cd=True)
+                     '"$G/ORACLE.json" --out "$EV/mutation-auto.json"' + deps, "gate.md step 8", cd=True)
             self.cmd("collect it: repeat while it exits 75",
                      'python3 "$SKILL/scripts/run_logged.py" wait "$G/mutation-auto" --max 540 --total 3600 '
                      '--idle 900 --touch "$LOCK"', "gate.md step 8")
@@ -1928,16 +2182,17 @@ class Task:
                       "(--max 540 --total 3600 --idle 900); it must exit 0 with `mutation: AC-<n> killed by <test>`",
                       self.fill('python3 "$SKILL/scripts/run_logged.py" start "$G/mutation-AC-<n>" --register "$RUNS" '
                                 '--clean-env -- python3 "$SKILL/scripts/oracle.py" mutate --base "$BASE" --spec '
-                                '"$G/ORACLE.json" --ac AC-<n> --patch "$EV/mutation-AC-<n>.diff"'), "gate.md step 8")
+                                '"$G/ORACLE.json" --ac AC-<n> --patch "$EV/mutation-AC-<n>.diff"' + deps), "gate.md step 8")
         proof = self.tier != "S" and "UI" not in self.active_areas()
-        self.cmd(f"step 10: the receipt ({mode} mode); one --gate-file <path> per script of step 4's list; --source only "
+        self.cmd(f"step 10: the receipt ({mode} mode); the same --gate-file list as step 4; --source only "
                  "for a run directory that does not record its own (run_logged.py start --source, step 7), else "
                  "leave it out; --runs-register: every run the register lists must still exist" + ("; --proof-not-needed \"<reason>\" when no image is "
                                                               "needed (no UI area), else capture the proof (step 6)"
                                                               if proof else ""),
                  'python3 "$SKILL/scripts/gate_receipt.py" "$G" --repo "$WT" --base "$BASE" --journal '
                  '"$ROOT/.aas/tasks/<slug>.md" --plan "$ROOT/.aas/tasks/<slug>.plan.md" --mode <scoped|full> --runs "$G" '
-                 '--gate-file <path> --runs-register "$RUNS"' + (' --proof-not-needed "<reason>"' if proof else ""),
+                 + gf.lstrip(" ") + (" " if gf else "") +
+                 '--runs-register "$RUNS"' + (' --proof-not-needed "<reason>"' if proof else ""),
                  "gate.md step 10", {"<scoped|full>": mode}, cd=True)
         self.step("gate.md step 10's optional flags: only for a run directory that records no source of its own, "
                   "one `--source <FILE:LINE | standard | .aas/config:<n>>` per such source line; `--junit "
@@ -2430,19 +2685,21 @@ class Task:
             self.step("PERF is active: section 5 of $EV/pr-body.md says `load test: <what> — <where>`, and the load test "
                       "is handed to a human (production.md §5; done_check.py: `load test not run` until it is closed)",
                       self.J("needs_human: run load test <what> — <where>"))
+        local = str(self.config.get("evidence") or "branch").strip() == "local"
+        if self.tier == "XS" and not local:
+            self.xs_evidence_steps()
         visibility = os.path.join(self.ev, "repo-visibility.json")
         self.step("before anything leaves (the first push, a comment): read the repo's visibility (handover.md, "
                   "Personal data on a public repo)" + (" — done" if os.path.isfile(visibility) else ""),
                   None if os.path.isfile(visibility) else
-                  self.fill('python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --touch "$LOCK" --out '
-                            '"$EV/repo-visibility.json" --err "$EV/repo-visibility.err" -- gh repo view --json '
-                            'visibility'), None)
+                  self.fill(VISIBILITY_READ), None)
         vis = str((load_json(visibility) or {}).get("visibility", "")).upper() if os.path.isfile(visibility) else ""
         if vis not in ("PRIVATE", "INTERNAL"):
             self.step("not PRIVATE or INTERNAL (or not read yet): scan what would leave; exit 1 or 2: push and post "
                       "nothing, the task is `evidence: local` for this head (handover.md)",
-                      self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan '
-                                + ('"$EV/bundle" ' if self.tier != "XS" else "") + '"$EV/pr-body.md"'), None)
+                      self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan --log "$EV/pii-scan.jsonl" '
+                                + ('"$EV/bundle" ' if self.tier != "XS" or not local else "") + '"$EV/pr-body.md"'),
+                      None)
         self.step("push the branch, never with force (SKILL.md station 6)",
                   f"cd {q(self.wt)} && " + self.fill("git push origin <head branch>"), None)
         if not self.number:
@@ -2450,8 +2707,18 @@ class Task:
                 f'gh pr create --base {self.base or "<base>"} --head <head branch> --title "<title>" '
                 '--body-file "$EV/pr-body.md"'), None)
             self.step("record it", self.J("pr: #<n> <url>"))
-        if self.tier == "XS":
-            self.done.append("tier XS: no evidence branch, no evidence bundle (SKILL.md, Runbook per tier)")
+        if self.tier == "XS" and local:
+            self.done.append("tier XS, evidence: local: nothing pushed; the report says `evidence branch: not pushed "
+                             "(evidence: local)`")
+        elif self.tier == "XS":
+            # G4 (round 10, B5, Grok C10): the XS evidence leaves the machine too, on aas-evidence/<slug>: after the
+            # visibility read and, unless PRIVATE or INTERNAL, a pii-scan of $EV/bundle that exited 0 (R9).
+            self.step("tier XS: push $EV/bundle (receipt.txt, oracle.txt, mutation-auto.json, the review check files) "
+                      "to aas-evidence/<slug>, only after the scan above exited 0 or the repo is PRIVATE or INTERNAL "
+                      "(exit 1 or 2: push nothing, `evidence branch: not pushed (PII scan: <n> hits)` and its "
+                      "needs_human: line, handover.md); the report's Evidence line names `aas-evidence/<slug> @ "
+                      "<the printed commit>`; write $I on a tmp: line",
+                      self.fill(XS_EVIDENCE_PUSH), None)
         else:
             self.step("push the evidence pieces of the tier (handover.md, Evidence bundle), only after the scan "
                       "above passed or the repo is PRIVATE or INTERNAL", None)
@@ -2469,6 +2736,40 @@ class Task:
             self.cmd(f"save what the forge says: $EV/{name}.json", template, text)
         self.step("write the CI line (station 6)", self.J("CI: <job> runs <command> (<workflow file on base>:<line>) "
                                                           "| CI: none — <reason> | CI: running"))
+
+    def xs_evidence_files(self):
+        """G4 (round 10, B5): the files of the tier XS evidence, as (source path, why) pairs, in this order: the
+        receipt ($G/receipt.txt), the oracle output ($G/oracle.txt), $EV/mutation-auto.json and the check file of
+        each seat review-merged.json counts (`reviewers[].check_file`; without them every review-*.check.json of
+        $EV). Each is copied under its own file name into $EV/bundle/."""
+        out = []
+        if self.g:
+            out += [(os.path.join(self.g, "receipt.txt"), "the gate receipt"),
+                    (os.path.join(self.g, "oracle.txt"), "the oracle output")]
+        out.append((os.path.join(self.ev, "mutation-auto.json"), "the mechanical mutants"))
+        checks = [str(r.get("check_file")) for r in (self.merged or {}).get("reviewers") or []
+                  if isinstance(r, dict) and r.get("check_file")] if isinstance(self.merged, dict) else []
+        if not checks:
+            checks = sorted(os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(self.ev),
+                                                                               "review-*.check.json")))
+        out += [(os.path.join(self.ev, os.path.basename(c)), "a review check file") for c in checks]
+        return out or [(os.path.join(self.ev, "review-<w>-<r>-<agent>.check.json"), "a review check file")]
+
+    def xs_evidence_steps(self):
+        """G4 (round 10, B5): build and sanitise the tier XS evidence in $EV/bundle/ before the visibility read and
+        the pii-scan that come before any push (R9)."""
+        files = self.xs_evidence_files()
+        missing = [f"{os.path.basename(p)} ({why})" for p, why in files if not os.path.isfile(p)]
+        self.step("tier XS evidence (B5): copy the receipt, the oracle output, mutation-auto.json and the review check "
+                  "files into $EV/bundle/ under their own names (the originals are never edited; no proof image, no "
+                  "retro)" + (f" — not here yet: {', '.join(missing)} (done_check.py names a missing one as an item)"
+                              if missing else ""),
+                  self.fill('mkdir -p "$EV/bundle" && cp ' + " ".join(q(p) for p, _ in files) + ' "$EV/bundle/"'),
+                  None)
+        self.step("sanitise each copy (handover.md, Evidence bundle): exit 2 → replace the value on that line with "
+                  "[REDACTED] and check again; exit 3 → delete the marker line; record only file:line",
+                  self.fill('for f in "$EV/bundle"/*; do python3 "$SKILL/scripts/build_prompt.py" --rules /dev/null '
+                            '--block PIECE="$f" --out /dev/null; echo "$f exit $?"; done'), None)
 
     def base_now(self):
         """origin/<base> as the main checkout knows it now (no fetch: this script never writes), or None."""
@@ -2527,6 +2828,24 @@ class Task:
                  '"$EV/done-check.json" --receipt "$G/receipt.txt" --journal "$ROOT/.aas/tasks/<slug>.md" --repo "$ROOT"',
                  "handover.md, closing step 3")
         if self.number:
+            visibility = os.path.join(self.ev, "repo-visibility.json")
+            if not os.path.isfile(visibility):
+                # B (round 10): with a forge a missing repo-visibility.json is a done_check item: read it first
+                self.step("closing step 3: read the repo's visibility first (handover.md, Personal data on a public "
+                          "repo; done_check.py holds a missing $EV/repo-visibility.json as an item)",
+                          self.fill(VISIBILITY_READ), None)
+            vis = str((load_json(visibility) or {}).get("visibility", "")).upper() if os.path.isfile(visibility) \
+                else ""
+            if vis not in ("PRIVATE", "INTERNAL"):
+                # R9 (round 10): the edited body (and a bundle that gained a piece) leaves the machine again: scanned
+                # first on a repo not known private, recorded in $EV/pii-scan.jsonl (done_check reads that log)
+                local = str(self.config.get("evidence") or "branch").strip() == "local"
+                bundle = not local and (self.tier != "XS" or os.path.isdir(os.path.join(self.ev, "bundle")))
+                self.step("closing step 3: the body changed since station 6's scan and the repo is not PRIVATE or "
+                          "INTERNAL (or not read): scan it again first; exit 1 or 2: do not edit the PR body, fix the "
+                          "data and scan again (handover.md, Personal data on a public repo)",
+                          self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan --log "$EV/pii-scan.jsonl" '
+                                    + ('"$EV/bundle" ' if bundle else "") + '"$EV/pr-body.md"'), None)
             self.cmd("closing step 3: bring the PR body on the forge in line with the report",
                      'gh pr edit <n> --body-file "$EV/pr-body.md"', "handover.md, closing step 3",
                      {"<n>": self.number})
@@ -2555,8 +2874,14 @@ class Task:
                          '<kind>:<key> --scope \'<glob>\' --conf <n> --text \'<text>\' --pending <slug>',
                          "handover.md, Repo memory")
             if self.tier == "XS":
-                self.done.append("tier XS: no retro, no evidence piece (SKILL.md, Runbook per tier)")
-                self.step("write the report ($EV/report.md), print it, bring the PR body in line" + why_first, None)
+                self.done.append("tier XS: no retro, no numbered evidence piece (SKILL.md, Runbook per tier)")
+                local = str(self.config.get("evidence") or "branch").strip() == "local"
+                self.step("write the report ($EV/report.md), print it, bring the PR body in line; its Evidence line "
+                          "names the XS evidence branch (B5): " + ("`evidence branch: not pushed (evidence: local)`"
+                                                                  if local else "`evidence branch: aas-evidence/"
+                                                                  f"{self.slug} @ <the evidence commit station 6 "
+                                                                  "printed>` (or `not pushed (<reason>)`)") + why_first,
+                          None)
             else:
                 self.cmd("closing step 3: the retro", 'python3 "$SKILL/scripts/retro.py" "$ROOT/.aas/tasks/<slug>.md" '
                          '--out "$EV/retro.md"', "handover.md, closing step 3")
@@ -2959,6 +3284,8 @@ class Task:
         except Exception:                       # noqa: BLE001  (cannot tell a resume: every line is the user's)
             resume = lambda t: False            # noqa: E731
         answered = [t for _, _, t in self.after(i, "unblocked") if not resume(t)]
+        if self.adopted is not None and re.match(r"code of \S+ needs approval\b", why) and self.untrusted_code_steps():
+            answered = []                       # G2 (round 10): back to ready only once both approval lines count
         if answered:
             # E2E minor 5 (round 9): the user came back (`unblocked:` with their words or an approval): blocked → ready
             # (SKILL.md, States); words that change an AC or the scope void plan_approved (station 1 again).
@@ -2973,7 +3300,8 @@ class Task:
         # E2E minor 2 (round 9), unblock.md "When stopping": a stop whose reason is not infra or budget_exceeded (nor
         # the T3 hand-off, which asks for its own fresh session) proposes a change of author to the human.
         asked = any(re.match(r"open \S+ and type ", t) for _, _, t in self.after(i, "needs_human"))
-        if why and not re.match(r"(?:infra|budget_exceeded|T3 hand-off|quota)\b", why) and not asked:
+        if why and not re.match(r"(?:infra|budget_exceeded|T3 hand-off|quota|code of \S+ needs approval)\b", why) \
+                and not asked:
             authors = self.author_providers() or {PROVIDER.get(self.author)}
             other = next((FILE_AGENT[a] for a in AGENTS if PROVIDER[a] not in authors and not self.excluded(a)),
                          "<agent>")
@@ -3162,6 +3490,9 @@ FORMS = {
     "handover": r"(?:DONE|DONE_WITH_WATCH|DONE WITH WATCH|NOT DONE) head=\S+ diff=\S+ report=\S+",
     "land_queue": r"#[1-9]\d*(?: #[1-9]\d*)*",
     "land_item": r"#[1-9]\d* slug=\S+ result=(?:merged \S+|stopped — .+|skipped — depends on #[1-9]\d*)",
+    # G5 (round 10, R8): the merged expand step of an expand/contract migration (static_check DATA-002 reads it):
+    # `expand_task: <slug|PR #n> — <what it expanded>`; a slug must name a task of this repo whose state is done.
+    "expand_task": r"(?:[a-z0-9][a-z0-9-]{0,39}|PR #[1-9]\d*) — \S.*",
 }
 MULTILINE = ("request", "gate_diagnostic")
 # production.md §5 / done_check.py WATCH: the needs_human line that hands the post-merge watch to a human (any line
@@ -3278,6 +3609,16 @@ def check_line(task, kind, text):
         if not (kind == "session" and text.startswith("start ")):
             raise Refuse("a new journal starts with `session: start <agent> <model>` (SKILL.md station 0)")
         return
+    if kind == "expand_task":
+        named = text.split(" — ", 1)[0].strip()
+        if not named.startswith("PR #"):
+            if named == task.slug:
+                raise Refuse("expand_task: names the task's own slug; it names the earlier, merged expand step")
+            state = subtask_state(task.tasks, named)
+            if state != "done":
+                raise Refuse(f"expand_task: {named} names no task of this repo in state done ("
+                             + ("no journal .aas/tasks/" + named + ".md" if state is None else f"its state is {state}")
+                             + "); name its merged PR as `PR #<n>` instead")
     if kind == "request" and any(p == "request" for p, _ in lines):
         raise Refuse("the journal already has its `request:` line; it is never written twice or edited")
     if kind == "state":

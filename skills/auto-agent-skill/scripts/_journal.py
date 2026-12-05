@@ -55,10 +55,11 @@ JOURNAL_PREFIXES = (
     "rebased", "guard_pinned", "red_signal_amended", "tmp", "reviewer_down", "reviewer_up", "root_cause",
     "narrowed", "split", "audit_rework", "gate_diagnostic", "ladder reset", "no_change", "budget_exceeded",
     "decision", "friction", "needs_human", "unblocked", "merge_verdict", "pr", "handover", "land_queue",
-    "land_item")
+    "land_item", "expand_task")
 # Exactly the prefixes of SKILL.md's journal table (`unblock[T#]` apart, below). build_prompt's old list also had
 # `lock`, which no rule or script writes as a journal line: an unstamped `lock: …` line continues the entry above it
-# (inside a request it stays the user's words).
+# (inside a request it stays the user's words). R8 (round 10): `expand_task: <slug|PR #n> — <what it expanded>`, the
+# merged expand step of an expand/contract migration that drops or renames a column (static_check DATA-002).
 UNBLOCK_STEP_START = "unblock[T"
 UNBLOCK_STEP = re.compile(r"unblock\[T(\d+)\]")
 LINE_STARTS = tuple(p + ":" for p in JOURNAL_PREFIXES) + (UNBLOCK_STEP_START,)

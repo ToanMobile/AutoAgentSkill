@@ -2,11 +2,11 @@
 """Gate step 8: the red -> green oracle, test by test.
 
 Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block]
-                 [--pass-env NAME]... [--allow-credential-env]
+                 [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
        oracle.py mutate --base SHA --spec ORACLE.json --ac AC-<n> --patch FILE [--head HEAD]
-                 [--pass-env NAME]... [--allow-credential-env]
+                 [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
        oracle.py mutate --auto --base SHA --spec ORACLE.json --out FILE [--tests FILE] [--head HEAD]
-                 [--pass-env NAME]... [--allow-credential-env]
+                 [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
@@ -71,6 +71,33 @@ Right after each worktree is made, the files named by `worktree_copy_files`
 in the main checkout's .aas/config are copied into it (worktree_files.py;
 the main checkout is found through `git rev-parse --git-common-dir`). A
 refused copy is BLOCKED (exit 2) with the reason.
+
+--deps-from DIR (every mode): when the install needs package scripts or a
+native build, a human runs it in the task's worktree ($WT, SKILL.md station
+2) and the oracle reuses it instead of installing in its own trees. DIR must
+be that worktree: the linked git worktree the oracle runs in (its top
+level; not the main checkout), checked out at the commit under gate;
+anything else is refused (oracle: exit 1 `oracle did not run: --deps-from
+…`; mutate: exit 2 `refused: …`). Its untracked dependency dirs at any
+depth — node_modules, Pods, vendor/bundle, .venv (not under .git, build,
+target, dist, .gradle, DerivedData, .build, .next, .expo) — are linked into
+each oracle worktree right after the copy above, where the tree has no such
+path: a node_modules becomes a folder of the tree's own holding one link per
+entry (its caches .cache, .vite, .vitest, .parcel-cache, .turbo, .jest-cache
+are not linked, so a run writes its own), any other dir one link. Refused
+too: a node_modules entry (top level or @scope) that links into DIR outside
+a dependency dir (a workspace package) and a .venv holding an editable
+install of DIR (a .pth, .egg-link, direct_url.json or __editable__ file
+naming it): the trees would run DIR's code, not their own. The links are
+read-only by check: every entry under them is fingerprinted (type, size,
+mtime, link target) before the first run and after every run; a change is
+`UNVERIFIED: oracle: inconclusive (a run wrote into the dependency dirs
+linked from --deps-from: <paths>)` (exit 3; mutate: `mutation: <AC|auto>
+inconclusive (…)`). With a .venv linked, every run gets
+PYTHONDONTWRITEBYTECODE=1. The output records it: `oracle: deps-from <DIR>:
+<dirs> (read-only links into each oracle tree; …)`, then per tree `oracle:
+deps-from: <tree> tree: linked <dirs>[; not linked: <dir> (the tree has it)]`.
+The links are removed before the trees, never what they point at.
 
 Every command (setup and cmd) runs with the clean environment of
 `run_logged.py --clean-env` (its allowlist, with MAESTRO_CLI_NO_ANALYTICS=1
@@ -182,8 +209,9 @@ Result line and exit code:
                                                        naming the test as failed, not green on HEAD
                                                        (either of its two runs: flaky on HEAD), a HEAD
                                                        rerun that may be or was a cache replay,
-                                                       a test file whose tests are not read)
-Usage error, bad spec, a refused --pass-env, git error or interruption by a
+                                                       a test file whose tests are not read, a run
+                                                       that wrote into the --deps-from links)
+Usage error, bad spec, a refused --pass-env or --deps-from, git error or interruption by a
 signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
 SIGTERM and SIGINT; leftovers of a run that was SIGKILLed are swept by the
 next run.
@@ -470,6 +498,203 @@ class Blocked(Exception):
     """The reverted tree cannot be built safely: BLOCKED (exit 2) with this reason."""
 
 
+class DepsWritten(Exception):
+    """A run wrote into a dependency dir linked from --deps-from (UNVERIFIED, exit 3)."""
+
+
+# ---- --deps-from: the human-installed dependency dirs of the task's worktree (H5, round 10) -------------------------
+# When the install needs package scripts or a native build, a human runs it in $WT (SKILL.md, station 2) and the
+# oracle's fresh worktrees get these dirs as links: never a copy that could differ, never written (checked after
+# every run), and refused when they would bring $WT's own code into a tree that must run its own.
+DEP_NAMES = ("node_modules", "Pods", ".venv")
+DEP_PATHS = ("vendor/bundle",)
+DEP_PRUNE = {".git", "build", "target", "dist", ".gradle", "DerivedData", ".build", ".next", ".expo"}
+# Caches a test run writes inside node_modules: not linked, so each tree writes its own.
+NODE_CACHES = {".cache", ".vite", ".vitest", ".parcel-cache", ".turbo", ".jest-cache"}
+DEPS = {"src": None, "dirs": [], "sources": [], "made": [], "print": None}
+
+
+def deps_setup(dir_arg, root, head):
+    """Check --deps-from DIR and find its dependency dirs. DIR must be the task's worktree: the linked git worktree
+    this oracle runs in (its top level), checked out at the commit under gate. Raises SpecError naming why not."""
+    src = os.path.realpath(dir_arg)
+    if not os.path.isdir(src):
+        raise SpecError(f"--deps-from {dir_arg}: not a directory")
+    if src != os.path.realpath(root):
+        raise SpecError(f"--deps-from {dir_arg}: not the task's worktree (the oracle runs in {root}; give that "
+                        "worktree, \"$WT\", where the human ran the install)")
+    git_dir = os.path.realpath(os.path.join(src, git("rev-parse", "--git-dir", cwd=src).strip()))
+    common = os.path.realpath(os.path.join(src, git("rev-parse", "--git-common-dir", cwd=src).strip()))
+    if git_dir == common:
+        raise SpecError(f"--deps-from {dir_arg}: the main checkout, not a task's worktree (`git worktree add`)")
+    at = git("rev-parse", "--verify", "HEAD^{commit}", cwd=src).strip()
+    if at != head:
+        raise SpecError(f"--deps-from {dir_arg}: its HEAD {at[:12]} is not the commit under gate {head[:12]}")
+    found = []
+    for dirpath, dirnames, _files in os.walk(src):
+        rel_dir = os.path.relpath(dirpath, src)
+        keep = []
+        for name in sorted(dirnames):
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if name in DEP_NAMES or any(rel == d or rel.endswith("/" + d) for d in DEP_PATHS):
+                if not git("ls-files", "--", rel, cwd=src).strip():     # a tracked one is in every tree already
+                    found.append(rel)
+            elif name not in DEP_PRUNE and not os.path.islink(os.path.join(dirpath, name)):
+                keep.append(name)
+        dirnames[:] = keep
+    for rel in found:
+        deps_leak(src, rel)
+    return src, found
+
+
+def deps_leak(src, rel):
+    """Refuse a dependency dir that would run the worktree's own code in an oracle tree: a node_modules package
+    linked into the worktree outside node_modules (a workspace package), a .venv with an editable install of it."""
+    base = os.path.join(src, rel)
+    name = rel.rsplit("/", 1)[-1]
+    if name == "node_modules":
+        entries = []
+        for entry in sorted(os.listdir(base)):
+            entries.append(entry)
+            scope = os.path.join(base, entry)
+            if entry.startswith("@") and os.path.isdir(scope) and not os.path.islink(scope):
+                entries += [f"{entry}/{e}" for e in sorted(os.listdir(scope))]
+        for entry in entries:
+            path = os.path.join(base, entry)
+            if not os.path.islink(path):
+                continue
+            target = os.path.realpath(path)
+            inside = target.startswith(src + os.sep)
+            dep = any(part in DEP_NAMES for part in os.path.relpath(target, src).split(os.sep)) if inside else True
+            if inside and not dep:
+                raise SpecError(f"--deps-from: {rel}/{entry} links to {os.path.relpath(target, src)} in the worktree "
+                                "(a workspace package): the oracle trees would run the worktree's code, not their own; "
+                                "run the oracle without --deps-from (a `setup` that installs) or ask a human")
+    elif name == ".venv":
+        needles = {src, src.rstrip(os.sep) + os.sep}
+        for dirpath, _dirs, files in os.walk(base):
+            for f in files:
+                if not (f.endswith((".pth", ".egg-link")) or f == "direct_url.json" or f.startswith("__editable__")):
+                    continue
+                try:
+                    with open(os.path.join(dirpath, f), encoding="utf-8", errors="replace") as handle:
+                        text = handle.read(65536)
+                except OSError:
+                    continue
+                if any(n in text for n in needles) or "file://" + src in text:
+                    raise SpecError(f"--deps-from: {rel} holds an editable install of the worktree "
+                                    f"({os.path.relpath(os.path.join(dirpath, f), src)}): the oracle trees would "
+                                    "import the worktree's code, not their own; run the oracle without --deps-from")
+
+
+def link_deps(tree):
+    """Link DEPS' dependency dirs into the oracle worktree `tree`: a node_modules gets a folder of its own whose
+    entries are links (its caches aside), any other dir one link. Prints what it linked."""
+    if not DEPS["src"]:
+        return
+    done, skipped = [], []
+    for rel in DEPS["dirs"]:
+        source, target = os.path.join(DEPS["src"], rel), os.path.join(tree, rel)
+        if os.path.lexists(target):
+            skipped.append(f"{rel} (the tree has it)")
+            continue
+        if not os.path.isdir(os.path.dirname(target)):
+            skipped.append(f"{rel} (no such folder in the tree)")
+            continue
+        if rel.rsplit("/", 1)[-1] == "node_modules":
+            os.mkdir(target)
+            DEPS["made"].append(target)
+            for entry in sorted(os.listdir(source)):
+                if entry not in NODE_CACHES:
+                    os.symlink(os.path.join(source, entry), os.path.join(target, entry))
+        else:
+            os.symlink(source, target)
+            DEPS["made"].append(target)
+        done.append(rel)
+    say(f"oracle: deps-from: {os.path.basename(tree)} tree: linked {', '.join(done) or 'nothing'}"
+        + (f"; not linked: {', '.join(skipped)}" if skipped else ""))
+
+
+def deps_sources():
+    """The paths --deps-from links point at (each node_modules entry but its caches, each other dir)."""
+    out = []
+    for rel in DEPS["dirs"]:
+        source = os.path.join(DEPS["src"], rel)
+        if rel.rsplit("/", 1)[-1] == "node_modules":
+            out += [os.path.join(source, e) for e in sorted(os.listdir(source)) if e not in NODE_CACHES]
+        else:
+            out.append(source)
+    return out
+
+
+def deps_print(sources):
+    """{path: (kind, size, mtime) | (link target)} of every entry under `sources`, links not followed."""
+    seen = {}
+
+    def note(path):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            seen[path] = ("gone",)
+            return False
+        if os.path.islink(path):
+            seen[path] = ("l", os.readlink(path))
+        elif os.path.isdir(path):
+            seen[path] = ("d",)
+            return True
+        else:
+            seen[path] = ("f", st.st_size, st.st_mtime_ns, st.st_mode)
+        return False
+
+    for top in sources:
+        if not note(top):
+            continue
+        for dirpath, dirnames, files in os.walk(top):
+            for name in dirnames + files:
+                note(os.path.join(dirpath, name))
+    return seen
+
+
+def deps_unchanged():
+    """Raise DepsWritten when a run changed anything under the linked dependency dirs."""
+    now = deps_print(DEPS["sources"])
+    before = DEPS["print"]
+    changed = sorted(p for p in set(now) | set(before) if now.get(p) != before.get(p))
+    if changed:
+        shown = [os.path.relpath(p, DEPS["src"]) for p in changed[:5]]
+        raise DepsWritten(", ".join(shown) + (f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""))
+
+
+def unlink_deps():
+    """Remove the links link_deps made (before the worktrees go), never what they point at."""
+    for path in DEPS["made"]:
+        try:
+            if os.path.islink(path):
+                os.unlink(path)
+            elif os.path.isdir(path):
+                for entry in os.listdir(path):
+                    if os.path.islink(os.path.join(path, entry)):
+                        os.unlink(os.path.join(path, entry))
+        except OSError:
+            pass
+    DEPS["made"] = []
+
+
+def deps_start(dir_arg, root, head_rev, env):
+    """--deps-from: check DIR, take the fingerprint of what will be linked, print the line oracle.txt keeps."""
+    head = git("rev-parse", "--verify", f"{head_rev}^{{commit}}", cwd=root).strip()
+    src, dirs = deps_setup(dir_arg, root, head)
+    DEPS.update(src=src, dirs=dirs)
+    DEPS["sources"] = deps_sources()
+    DEPS["print"] = deps_print(DEPS["sources"])
+    extra = ""
+    if any(rel.rsplit("/", 1)[-1] == ".venv" for rel in dirs):
+        env["PYTHONDONTWRITEBYTECODE"] = "1"      # no bytecode written into the linked virtualenv
+        extra = "; PYTHONDONTWRITEBYTECODE=1"
+    say(f"oracle: deps-from {src}: {', '.join(dirs) or 'no dependency dir found'} (read-only links into each "
+        f"oracle tree; a run that writes into them is UNVERIFIED{extra})")
+
+
 def on_signal(signum, _frame):
     raise Interrupted(signum)
 
@@ -501,6 +726,15 @@ def say(text):
 
 
 def run(cmd, cwd, timeout, label, env):
+    """run_command, then, with --deps-from, the check that the run wrote nothing into the linked dependency dirs
+    (DepsWritten otherwise)."""
+    result = run_command(cmd, cwd, timeout, label, env)
+    if DEPS["src"] and DEPS["sources"]:
+        deps_unchanged()
+    return result
+
+
+def run_command(cmd, cwd, timeout, label, env):
     """Run a shell command in its own process group. Return (exit code or None on timeout, combined output).
 
     Prints a line when the command starts, one every HEARTBEAT seconds while it runs, and one when it ends.
@@ -934,6 +1168,7 @@ def copy_local_files(main_checkout, tree):
     """Copy the `worktree_copy_files` of .aas/config into `tree`. Return True when the copy was refused."""
     if main_checkout is None:
         say("oracle: worktree_copy_files: no main checkout found; nothing copied")
+        link_deps(tree)
         return False
     lines = []
     code = worktree_files.copy(main_checkout, tree, say=lines.append)
@@ -944,6 +1179,7 @@ def copy_local_files(main_checkout, tree):
         why = next((line[len("refused: "):] for line in lines if line.startswith("refused: ")), "refused")
         say(f"BLOCKED: oracle: worktree_copy_files refused — {why}")
         return True
+    link_deps(tree)
     return False
 
 
@@ -1254,6 +1490,9 @@ def parse_args(argv):
                         help="also pass this variable to setup and cmd (repeatable)")
     parser.add_argument("--allow-credential-env", action="store_true",
                         help="allow a --pass-env name that looks like a credential (only after a `decision:` line)")
+    parser.add_argument("--deps-from", metavar="DIR",
+                        help="the task's worktree ($WT) where a human ran the install: its node_modules, Pods, "
+                             "vendor/bundle and .venv are linked, read-only, into the oracle's worktrees")
     return parser.parse_args(argv)
 
 
@@ -1932,6 +2171,8 @@ def parse_mutate_args(argv):
                         help="also pass this variable to setup and cmd (repeatable)")
     parser.add_argument("--allow-credential-env", action="store_true",
                         help="allow a --pass-env name that looks like a credential (only after a `decision:` line)")
+    parser.add_argument("--deps-from", metavar="DIR",
+                        help="the task's worktree ($WT) where a human ran the install (as for the oracle)")
     args = parser.parse_args(argv)
     if args.auto and (args.ac or args.patch or not args.out):
         parser.error("--auto takes --out and neither --ac nor --patch")
@@ -2689,6 +2930,12 @@ def main_mutate(argv):
         print("refused: not inside a git repository")
         return 2
     say(f"oracle: env=clean passed={','.join(n if n in env else f'{n}(unset)' for n in passed) or 'none'}")
+    if args.deps_from:
+        try:
+            deps_start(args.deps_from, root, args.head, env)
+        except (SpecError, subprocess.CalledProcessError, OSError) as err:
+            print(f"refused: {err}" if isinstance(err, SpecError) else f"refused: --deps-from {args.deps_from}: {err}")
+            return 2
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, on_signal)
     work = None
@@ -2710,9 +2957,14 @@ def main_mutate(argv):
     except Interrupted as stop:
         print(f"mutation: {'auto' if args.auto else args.ac} inconclusive (interrupted by signal {stop.signum})")
         return 3
+    except DepsWritten as err:
+        print(f"mutation: {'auto' if args.auto else args.ac} inconclusive (a run wrote into the dependency dirs "
+              f"linked from --deps-from: {err})")
+        return 3
     finally:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, signal.SIG_IGN)
+        unlink_deps()
         if work:
             for name in sorted(os.listdir(work)):
                 if os.path.isdir(os.path.join(work, name)):
@@ -2751,6 +3003,13 @@ def main(argv):
         print(f"oracle did not run: {err}", file=sys.stderr)
         return 1
     say(f"oracle: env=clean passed={','.join(n if n in env else f'{n}(unset)' for n in passed) or 'none'}")
+    if args.deps_from:
+        try:
+            deps_start(args.deps_from, root, args.head, env)
+        except (SpecError, subprocess.CalledProcessError, OSError) as err:
+            print(f"oracle did not run: {err}" if isinstance(err, SpecError) else
+                  f"oracle did not run: --deps-from {args.deps_from}: {err}", file=sys.stderr)
+            return 1
 
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, on_signal)
@@ -2771,10 +3030,14 @@ def main(argv):
     except Interrupted as stop:
         print(f"oracle did not run: interrupted by signal {stop.signum}; temporary worktrees removed", file=sys.stderr)
         return 1
+    except DepsWritten as err:
+        print(f"UNVERIFIED: oracle: inconclusive (a run wrote into the dependency dirs linked from --deps-from: {err})")
+        return 3
     finally:
         # Cleanup must not be cut short by a second signal.
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, signal.SIG_IGN)
+        unlink_deps()
         if work:
             for tree in (os.path.join(work, "reverted"), os.path.join(work, "head")):
                 subprocess.run(["git", "worktree", "remove", "--force", tree], cwd=root, capture_output=True)

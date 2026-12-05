@@ -7,7 +7,8 @@ Usage:
                   [--gate-file PATH]... [--scope-add PATH]... [--dep-advisories N]
                   [--proof-not-needed WHY] [--visual-pair BEFORE=AFTER]... [--coverage TEXT]
                   [--junit cmd-<n>=PATH]... [--trial-merge-of SHA] [--sec001-confirmed PATH:LINE=N<k>]...
-                  [--sec002-confirmed PATH:LINE=N<k>]... [--runs <G>] [--runs-register $RUNS]
+                  [--sec002-confirmed PATH:LINE=N<k>]... [--data002-set-aside PATH:LINE=N<k>]...
+                  [--runs <G>] [--runs-register $RUNS]
                   [--ci-run $EV/ci-run-<id>.json]...
 
 Run it from the root of the checkout under gate, with the tree committed, or
@@ -29,7 +30,10 @@ Computed, never declared:
   (skip-worktree, assume-unchanged); the diff fingerprint (diff_fingerprint.py);
   the change set against the scope of the newest `spec:` journal line
   (`scope=<path>[,<path>…]`, no path with a space; `kind=`, `priority=P<n>` and the `AC-<n>:` ids
-  are read from the same line); a root scope (`.`, `*`, `**`) needs tier L
+  are read from the same entry); r10: the journal is read through _journal.journal_entries (an entry opens
+  only at column 0 with an optional time stamp before a known prefix; every other line continues the entry
+  above it, so a continuation line is never a `decision:`, `unblocked:` or `spec:` line, and a multi-line
+  `spec:` or `request:` keeps all its lines); a root scope (`.`, `*`, `**`) needs tier L
   and a `decision:` line naming `scope=<it>`;
   the risk areas: the plan's `risk_areas` plus the areas a changed path or an
   added production line shows (production.md §1; AREA_CONTENT: SQL, routes,
@@ -166,8 +170,12 @@ Computed, never declared:
   area evidence $EV/prod-<AREA>-<n>.log of this gate with run_logged.py's
   exit and clean-env lines in it (PERF: p50=, p95=, p99= or count=, and
   data_size= or concurrency=; `indicative` prints `PERF: indicative`; r9: p95
-  and p99, or count, for base and for head, a head more than 20% above the base
-  BLOCKED unless the spec's AC-NFR-PERF accepts it; a value that is not a
+  and p99, or count, for base and for head, a head more than perf_budget_pct
+  (.aas/config, default 10; r10) above the base BLOCKED unless the spec's
+  AC-NFR-PERF accepts it; r10 DATA: `rows=<n>` per migrated table (none with a
+  migration in the diff: UNVERIFIED), the smallest below data_rehearsal_rows
+  (.aas/config, default 100000) printing `lock: not measured at production
+  volume (…)` and making merge risk DATA `cannot tell`; a value that is not a
   plain number or one with thousands groups of three is UNVERIFIED), or
   $EV/prod-<AREA>-unavailable.log of this gate (r9 fix: a numbered log older
   than this gate is ignored, listed as `earlier gate's area logs (ignored)`);
@@ -177,7 +185,14 @@ Computed, never declared:
   run of this gate gives the same number as the lines figure of a whole-run total (coverage.py,
   istanbul: nyc, c8, jest, vitest; go tool cover -func, cargo llvm-cov, xccov with one target row) or of a
   changed-lines report (diff-cover); printed as measured, `of changed lines` from diff-cover only, else
-  `of all lines (whole run)`; otherwise `coverage: not measured`; never a reason;
+  `of all lines (whole run)`; otherwise `coverage: not measured`; never a reason, except (R2, r10) when the
+  base configures a changed-lines tool (a `coverage_cmd:` line of .aas/config, which is also a --source
+  `.aas/config:<n>` but never a full run's, or diff-cover in a CI file): then no changed-lines figure is
+  UNVERIFIED;
+  store (R5, r10), scoped mode: a critical finding store_check.py marks pre-existing, in a file the diff does
+  not touch, while the diff touches no store surface of its platform, is no block: the `store:` counts leave
+  it out, `store: pre-existing critical (not this diff): <CODE> <path>:<line>; …` names it, and receipt.json
+  needs_human holds `needs_human: fix pre-existing store issue <CODE> <path>:<line> in its own task`;
   the result, its reasons, and the "only blocking reason" line.
 
 Declared (printed with `(declared)`): --mode (a tier L task must be full),
@@ -198,9 +213,13 @@ HEAD is a merge of BASE and that commit), and --sec001-confirmed /
 --sec002-confirmed (a SEC-001 or SEC-002 hit of static.txt that a human
 confirmed as a false positive: N<k> must be the journal's k-th `needs_human:`
 line, `confirm SEC-00<n> false positive at <path>:<line>`, closed by an
-`unblocked: N<k> — …` line; the receipt prints `SEC-00<n> confirmed by a
-human: <path>:<line> (N<k>)` and that hit no longer blocks; a secret
-scanner's findings still do). --source FILE:LINE names the line of a command
+`unblocked: N<k> — …` line, r10: exactly the approval form `unblocked:
+N<k> — approved by <human>` (build_prompt.is_approval) as its newest
+closing; the receipt prints `SEC-00<n> confirmed by a human: <path>:<line>
+(N<k>)` and that hit no longer blocks; a secret scanner's findings still
+do), --data002-set-aside (R8, r10: the same for a DATA-002 hit, the line
+`set aside DATA-002 at <path>:<line> — <why>`; printed `DATA-002 confirmed by
+a human: …`). Every static critical is listed on `static criticals:`. --source FILE:LINE names the line of a command
 source, read at --base; `standard` adds the stack's standard test runners as
 a source of the test role, beside any other (gate.md step 7 says when).
 
@@ -245,6 +264,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import locked_files as lf  # noqa: E402
+import _journal  # noqa: E402  C1 (r10): the scripts' one journal entry reader (no regex over physical lines here)
 try:
     import _docs as DOCS  # noqa: E402  SA m18 (r9): which docs are not safe docs, one definition with check_plan.py
     DOCS.not_safe, DOCS.EMBED_LINES, DOCS.RUN_ALL_LINES, DOCS.NOT_DOCS
@@ -792,10 +812,17 @@ SCANNERS = {  # tool: (binary, exit code meaning findings, base files that confi
     "trufflehog": ("trufflehog", 183, [".trufflehog.yml", ".trufflehog.yaml"]),
     "detect-secrets": ("detect-secrets-hook", 1, [".secrets.baseline"]),
 }
-STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)\s*$",
+# R5 (r10): E's store_check.py may end the summary with ` · pre-existing critical (not this diff): <ids>` (group 5;
+# `<CODE> <path>:<line>` joined by ", "), findings it does not count in <c>
+STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)"
+                   r"(?: · pre-existing critical \(not this diff\): (.+?))?\s*$",
                    re.M)
-JOURNAL = re.compile(r"^(?:\S+\s+)?(spec|request|decision|guard_pinned|red_signal_amended|needs_human|unblocked|"
-                     r"plan_approved|red_seen|gate|rebased):\s*(.*)$")
+# C1 (r10): the journal prefixes the gate reads. Entries come from _journal.journal_entries (an entry opens only at
+# column 0 with an optional time stamp before a known prefix; every other line continues the entry above it), so a
+# continuation line inside a request, a gate_diagnostic or any other entry never reads as a `decision:`, an
+# `unblocked:` or a `spec:` line, and a multi-line `spec:` or `request:` keeps all its lines.
+JOURNAL_READ = ("spec", "request", "decision", "guard_pinned", "red_signal_amended", "needs_human", "unblocked",
+                "plan_approved", "red_seen", "gate", "rebased")
 PERF_NUMBERS = (re.compile(r"\bp50=\S"), re.compile(r"\bp95=\S"), re.compile(r"\bp99=\S"))
 # C4 (r9): base and head numbers of a PERF log: `base_p95=12ms` / `head_p95=…`, or a line labelled `base` or `head`
 # (one of the two words) holding `p95=…`, `p99=…` or `count=…`; a unit (ns, us, µs, ms, s) is normalised to ms.
@@ -815,7 +842,19 @@ def perf_number(text):
             re.fullmatch(r"\d{1,3}(?:_\d{3})+(?:\.\d+)?", text):
         return float(text.replace(",", "").replace("_", ""))
     return None
-PERF_WORSE = 0.20               # C4 (r9): a head p95/p99 (or count) more than 20% above the base blocks the gate
+PERF_BUDGET_PCT = 10            # R4 (r10): `perf_budget_pct` of .aas/config, default 10 (was a fixed 20% in r9): a head
+                                # p95/p99 (or count) more than that many percent above the base blocks the gate
+DATA_REHEARSAL_ROWS = 100000    # R7 (r10): `data_rehearsal_rows` of .aas/config, default 100000
+DATA_ROWS = re.compile(r"(?<![\w.])rows\s*=\s*(\d{1,3}(?:[,_]\d{3})+|\d+)(?![\w.]|[,_]\d)")   # R7: `rows=<n>` of a DATA log
+# R5 (r10): the store surfaces of store.md (its opening list) per platform, by path: a diff that touches one of its
+# platform's keeps a pre-existing store critical a gate block
+STORE_SURFACE = {
+    "AND": re.compile(r"(?:^|/)(?:AndroidManifest\.xml|gradle\.properties|[^/]*\.gradle(?:\.kts)?|[^/]*\.versions\.toml|"
+                      r"app\.json|app\.config\.(?:js|ts|mjs|cjs|json))$", re.I),
+    "IOS": re.compile(r"(?:^|/)(?:[^/]*Info\.plist|project\.pbxproj|[^/]*\.xcconfig|[^/]*\.xcprivacy|[^/]*\.(?:xc)?strings|"
+                      r"[^/]*\.entitlements|app\.json|app\.config\.(?:js|ts|mjs|cjs|json))$", re.I),
+}
+SET_ASIDE_RULES = ("SEC-001", "SEC-002", "DATA-002")   # static criticals only a human's closed line sets aside
 BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S")      # unblocked: N<k>[, N<k>…] — <words>
 
 
@@ -939,6 +978,19 @@ def git(*args, check=True):
     if check and proc.returncode:
         raise BadInput(f"git {' '.join(args[:3])} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
     return proc.stdout.decode("utf-8", "surrogateescape")
+
+
+def approval_form(text):
+    """C1 (r10): True when `text` (a whole `unblocked:` entry) is exactly an approval form, by build_prompt.is_approval,
+    the one definition every script uses. build_prompt.py missing beside this script is bad input (exit 2): no
+    set-aside is ever read without it."""
+    try:
+        import build_prompt  # noqa: E402
+        check = build_prompt.is_approval
+    except (ImportError, AttributeError) as err:
+        raise BadInput(f"build_prompt.py offers no is_approval() beside gate_receipt.py ({err}): an approval cannot "
+                       "be read")
+    return bool(text) and bool(check(text))
 
 
 def read(path, binary=False):
@@ -1603,7 +1655,14 @@ class Gate:
         self.head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
         if subprocess.run(["git", "merge-base", "--is-ancestor", self.base, self.head]).returncode:
             raise BadInput(f"--base {a.base} is not an ancestor of HEAD")
-        journal = [(m.group(1), m.group(2).strip()) for m in map(JOURNAL.match, read(a.journal).splitlines()) if m]
+        # C1 (r10): logical entries through _journal (read_journal: split on LF only, a lone CR stays in its line)
+        text = _journal.read_journal(a.journal)
+        if text is None:
+            raise BadInput(f"{a.journal} cannot be read")
+        journal = [(p, t) for p, t in _journal.journal_entries(text) if p in JOURNAL_READ]
+        # one-line forms (red_seen, rebased, guard_pinned, red_signal_amended) are read from their entry's first line
+        # only, as before; spec, request and decision keep every line of their entry
+        first = lambda t: t.split("\n", 1)[0].strip()      # noqa: E731
         self.source(a.journal)
         specs = [t for p, t in journal if p == "spec"]
         if not specs:
@@ -1623,7 +1682,7 @@ class Gate:
         self.pins = {}
         for p, t in journal:
             if p == "guard_pinned":
-                parts = t.split()
+                parts = first(t).split()
                 if len(parts) >= 2:
                     self.pins[parts[0]] = parts[1]          # the newest line for a path counts
         # This wave: the lines after the newest `plan_approved:` (every line when there is none).
@@ -1633,12 +1692,12 @@ class Gate:
         self.amended = {}               # test -> (observed line, written before this wave's first gate:)
         for i, (p, t) in enumerate(wave):
             if p == "red_signal_amended":
-                parts = t.split(" | ")
+                parts = first(t).split(" | ")
                 self.amended[parts[0].strip()] = (parts[-1].strip() if len(parts) >= 3 else "", i < first_gate)
         self.red_seen, self.adopted, seen_at = {}, None, {}
         for i, (p, t) in enumerate(wave):
-            m = re.match(r"^(.+?)\s+([0-9a-fA-F]{7,64})\s+exit\s+(-?\d+)\s*$", t) if p == "red_seen" else None
-            adopted = re.match(r"^adopted\s+([0-9a-fA-F]{7,64})\s*$", t) if p == "red_seen" else None
+            m = re.match(r"^(.+?)\s+([0-9a-fA-F]{7,64})\s+exit\s+(-?\d+)\s*$", first(t)) if p == "red_seen" else None
+            adopted = re.match(r"^adopted\s+([0-9a-fA-F]{7,64})\s*$", first(t)) if p == "red_seen" else None
             if adopted:
                 self.adopted = adopted.group(1)
             elif m:
@@ -1649,32 +1708,46 @@ class Gate:
         for name, (sha, _) in self.red_seen.items():
             chain = [sha]
             for p, t in wave[seen_at[name] + 1:]:
-                m = re.match(r"^([0-9a-fA-F]{7,64})\s*(?:->|→)\s*([0-9a-fA-F]{7,64})\b", t) if p == "rebased" else None
+                m = re.match(r"^([0-9a-fA-F]{7,64})\s*(?:->|→)\s*([0-9a-fA-F]{7,64})\b", first(t)) if p == "rebased" \
+                    else None
                 if m and (m.group(1).startswith(chain[-1]) or chain[-1].startswith(m.group(1))):
                     chain.append(m.group(2))
             self.rebased[name] = chain
-        asked = []                      # needs_human lines in journal order: N<k> is asked[k-1]; [text, closed]
+        # needs_human entries in journal order: N<k> is asked[k-1] = [text, closed, newest closing text]. A closing
+        # names N<k> after that line was written (`unblocked: N<k>[, N<k>…] — …`); the newest closing counts.
+        asked = []
         for p, t in journal:
             if p == "needs_human":
-                asked.append([t, False])
+                asked.append([t, False, None])
             elif p == "unblocked" and BY_ID.match(t):
                 for k in re.findall(r"N(\d+)", BY_ID.match(t).group(1)):
                     if 1 <= int(k) <= len(asked):
                         asked[int(k) - 1][1] = True
+                        asked[int(k) - 1][2] = t
         self.asked = asked
-        self.sec_ok = {}                # (rule, path:line) -> N<k>: a SEC-001/SEC-002 hit a human confirmed
-        for rule, items in (("SEC-001", a.sec001_confirmed), ("SEC-002", a.sec002_confirmed)):
-            flag = f"--{rule.lower().replace('-', '')}-confirmed"
+        # (rule, path:line) -> N<k>: a static critical a human set aside (gate.md step 3). SEC-001/SEC-002: `confirm
+        # <rule> false positive at <path>:<line>`; DATA-002 (R8, r10): `set aside DATA-002 at <path>:<line> — <why>`.
+        # C1 (r10): the closing must be exactly the approval form (build_prompt.is_approval: one line,
+        # `unblocked: N<k> — approved by <human>`); any other `unblocked:` text is the user's words, never a set-aside.
+        self.sec_ok = {}
+        for rule, items, flag, ask in (
+                ("SEC-001", a.sec001_confirmed, "--sec001-confirmed", "confirm SEC-001 false positive at "),
+                ("SEC-002", a.sec002_confirmed, "--sec002-confirmed", "confirm SEC-002 false positive at "),
+                ("DATA-002", getattr(a, "data002_set_aside", None) or [], "--data002-set-aside",
+                 "set aside DATA-002 at ")):
             for item in items:
                 m = re.fullmatch(r"(\S+:\d+)=N(\d+)", item)
                 if not m:
                     raise BadInput(f"{flag} {item}: write <path>:<line>=N<k>")
                 where, k = m.group(1), int(m.group(2))
                 line = asked[k - 1] if 1 <= k <= len(asked) else None
-                if not line or not line[1] or not re.fullmatch(
-                        rf"confirm {rule} false positive at " + re.escape(where) + r"\b.*", line[0], re.I):
-                    raise BadInput(f"{flag} {item}: N{k} is not a closed `needs_human: confirm {rule} "
-                                   f"false positive at {where}` line")
+                if not line or not line[1] or not re.fullmatch(re.escape(ask) + re.escape(where) + r"\b.*", line[0],
+                                                                re.I):
+                    raise BadInput(f"{flag} {item}: N{k} is not a closed `needs_human: {ask}{where}` line")
+                if not approval_form(line[2]):
+                    raise BadInput(f"{flag} {item}: N{k} is closed by `unblocked: {first(line[2] or '')[:80]}`, "
+                                   f"which is not the approval form `unblocked: N{k} — approved by <human>` (one "
+                                   "line, nothing after; any other wording is the user's words, not an approval)")
                 self.sec_ok[(rule, where)] = f"N{k}"
         self.plan = self.load_plan(a.plan)
         self.production_paths = [p for p in (self.plan.get("production_paths") or []) if isinstance(p, str)]
@@ -2288,13 +2361,17 @@ class Gate:
         for area in ("RELY", "OBS"):
             where = getattr(self, "unsure", {}).get(area)
             risk[area] = ("cannot tell", where) if where and area not in self.active else ("none", "")
-        risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in risk.items()}     # one line, `;` between areas
         self.risk = risk
+        self.render_risk()
+
+    def render_risk(self):
+        """The `merge risk:` line from self.risk (R7, r10: DATA's `cannot tell` shows its evidence too)."""
+        self.risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in self.risk.items()}   # one line, `;` between
         shown = []
         for area in ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS"):
-            result, evidence = risk[area]
-            shown.append(f"{area} {result}" + (f" {evidence}" if result == "found" or area in ("RELY", "OBS") and
-                                               evidence else ""))
+            result, evidence = self.risk[area]
+            shown.append(f"{area} {result}" + (f" {evidence}" if result == "found" or area in ("RELY", "OBS", "DATA")
+                                               and evidence else ""))
         self.risk_line = "merge risk: " + "; ".join(shown)
 
     def field_risk(self):
@@ -2636,7 +2713,8 @@ class Gate:
         text = read(path)
         code = re.findall(r"^exit (\d+)\s*$", text, re.M)
         fresh = subprocess.run([sys.executable, "-B", os.path.join(HERE, "static_check.py"), self.base, "HEAD",
-                                *self.production_flags()], capture_output=True, text=True)
+                                *self.production_flags(), *self.static_journal_flags()], capture_output=True,
+                               text=True)
         saved = [l for l in text.splitlines() if l.strip() and not re.match(r"^exit \d+$", l)]
         if not code or code[-1] == "1" or fresh.returncode == 1:
             self.reason("UNVERIFIED", "static checks did not run", 3)
@@ -2649,11 +2727,12 @@ class Gate:
             self.reason("UNVERIFIED", "static checks did not run", 3)
             return
         critical, warn, supp = (int(n) for n in summary.groups())
-        hits = [(r, w) for r, w in re.findall(r"^(\S+) critical (\S+:\d+)", text, re.M) if r in ("SEC-001", "SEC-002")]
+        found = re.findall(r"^(\S+) critical (\S+:\d+)", text, re.M)
+        hits = [(r, w) for r, w in found if r in SET_ASIDE_RULES]
         stray = sorted(set(self.sec_ok) - set(hits))
         if stray:
-            raise BadInput("a --sec00N-confirmed flag names no critical finding of that rule in static.txt: " +
-                           ", ".join(f"{r} {w}" for r, w in stray))
+            raise BadInput("a --sec00N-confirmed or --data002-set-aside flag names no critical finding of that rule "
+                           "in static.txt: " + ", ".join(f"{r} {w}" for r, w in stray))
         self.sec_lines = [f"{r} confirmed by a human: {w} ({self.sec_ok[(r, w)]})" for r, w in sorted(set(hits))
                           if (r, w) in self.sec_ok]
         critical_left = critical - sum(1 for hit in hits if hit in self.sec_ok)
@@ -2661,8 +2740,23 @@ class Gate:
                  re.finditer(r"^(\S+) warn (\S+:\d+)", text, re.M)]
         shown = f" ({', '.join(warns[:8])}{', …' if len(warns) > 8 else ''})" if warns else ""
         self.static_line = f"static checks: {critical} critical · {warn} warn{shown} · suppressions: {supp}"
+        # C6 (r10): every critical finding by rule and place on its own line (the `static checks:` line keeps the form
+        # mech_score.py reads), a human set-aside named beside it, so DATA-002 (R8) and the others are on the receipt
+        if found:
+            self.sec_lines = [("static criticals: " + " · ".join(
+                f"{r} {w}" + (f" (set aside by a human, {self.sec_ok[(r, w)]})" if (r, w) in self.sec_ok else "")
+                for r, w in found[:12]) + (" · …" if len(found) > 12 else ""))] + self.sec_lines
         if critical_left:
             self.reason("BLOCKED", f"static checks: {critical_left} critical finding(s)", 3)
+
+    def static_journal_flags(self):
+        """C6 (r10): `--journal <file>` for static_check.py when it takes one (H's DATA-002 reads the journal's
+        `expand_task:` entries, R8), so the gate's own run sees what the saved static.txt saw; [] otherwise."""
+        try:
+            takes = "--journal" in read(os.path.join(HERE, "static_check.py"))
+        except OSError:
+            takes = False
+        return ["--journal", os.path.abspath(self.args.journal)] if takes else []
 
     def production_flags(self):
         return [f for p in self.production_paths for f in ("--production-path", p)]
@@ -3096,8 +3190,8 @@ class Gate:
             self.store_line = "store: did not run"
             self.reason("UNVERIFIED", "store checks did not run", 5)
             return
-        lines, critical = [], 0
-        for text, code in runs:
+        lines, critical, listed = [], 0, []
+        for i, (text, code) in enumerate(runs):
             summary = STORE.findall(text)
             if code == "0" and not summary and re.search(r"^store: not applicable\s*$", text, re.M):
                 lines.append("store: not applicable")
@@ -3107,16 +3201,66 @@ class Gate:
                 lines.append(f"store: did not run (exit {code})")
                 self.reason("UNVERIFIED", "store checks did not run", 5)
             else:
-                c, warn, pre, unresolved = summary[-1]
+                c, warn, pre, unresolved, ids = summary[-1]
                 lines.append(f"store: {c} critical · {warn} warn" + (f" ({pre} pre-existing)" if pre else "") +
                              f" · unresolved: {unresolved}")
                 critical += int(c) or (code == "2")
+                listed += [(i, one) for one in re.split(r", (?=[A-Z][A-Z0-9]*-\d+ )", ids.strip()) if one] if ids \
+                    else []
         self.store_line = lines[-1] if len(lines) == 1 else \
             lines[0] + " · merged manifest: " + "; ".join(l[len("store: "):] for l in lines[1:])
+        # R5 (r10): a pre-existing critical finding store_check.py lists as not this diff's (its summary's
+        # `· pre-existing critical (not this diff): <ids>`, not counted in <c>) is no gate block once the gate's own
+        # diff agrees (store_touch); one it does not agree on is counted back and blocks.
+        ids, back = [], []
+        for i, one in listed:
+            why = self.store_touch(one, [text for text, _ in runs])
+            if why and one not in [b for b, _ in back]:
+                back.append((one, why))
+            elif not why and one not in ids:
+                ids.append(one)
+        ids = [one for one in ids if one not in [b for b, _ in back]]
+        self.store_pre_line = "store: pre-existing critical (not this diff): " + ", ".join(ids) if ids else None
+        if ids:
+            self.needs_human = getattr(self, "needs_human", [])
+            for one in ids:
+                ask = f"needs_human: fix pre-existing store issue {one} in its own task"
+                if ask not in self.needs_human:
+                    self.needs_human.append(ask)
+        for one, why in back:
+            self.reason("BLOCKED", f"store compliance: {one} is listed as pre-existing and not this diff's, but {why} "
+                                   "(store.md §2: it blocks)", 5)
         if critical:
-            pre = sum(int(p or 0) for text, _ in runs for *_, p, _u in STORE.findall(text)[-1:])
+            pre = sum(int(found[-1][2] or 0) for found in (STORE.findall(text) for text, _ in runs) if found)
             self.reason("BLOCKED", f"store compliance: {critical} critical finding(s)" +
                         (f", {pre} pre-existing (store.md §2: a separate task first, or needs_human)" if pre else ""), 5)
+
+    def store_touch(self, one, texts):
+        """R5 (r10): why the pre-existing store critical `one` (`<CODE> <path>:<line>`, as store_check.py lists it
+        under `pre-existing critical (not this diff):`) still blocks, or None when it does not. The gate checks the
+        listing against its own diff, whatever --scoped-base store_check.py was given:
+          - mode full: every critical finding blocks;
+          - a finding line `<CODE> critical <path>:<line> … [pre-existing, not this diff]` (or `[pre-existing: same
+            as a tracked line, not this diff]`) must be in store.txt;
+          - its file (an IOS-003 bundle: any file in it) must be no path of this diff;
+          - the diff must touch no store surface (STORE_SURFACE, store.md §1), on either platform."""
+        if self.args.mode != "scoped":
+            return "mode full: every critical finding blocks"
+        m = re.fullmatch(r"(\S+) (.+):(\d+)", one)
+        if not m:
+            return "the id cannot be read as `<CODE> <path>:<line>`"
+        code, path, line_no = m.groups()
+        marked = re.compile(r"^" + re.escape(code) + r" critical " + re.escape(path) + ":" + line_no +
+                            r" .*\[pre-existing(?:: same as a tracked line)?, not this diff\]\s*$", re.M)
+        if not any(marked.search(text) for text in texts):
+            return "store.txt has no finding line for it marked `[pre-existing, not this diff]`"
+        hit = next((p for p in self.paths if p == path or p.startswith(path.rstrip("/") + "/")), None)
+        if hit:
+            return f"this diff touches {hit}"
+        surface = next((p for p in self.paths if any(rx.search(p) for rx in STORE_SURFACE.values())), None)
+        if surface:
+            return f"this diff touches the store surface {surface}"
+        return None
 
     # ---- run directories -----------------------------------------------------------------------
     def run_facts(self, run):
@@ -3868,13 +4012,14 @@ class Gate:
         common = git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
         return os.path.join(os.path.dirname(os.path.normpath(common)), ".aas", "config")
 
-    def gate_cmd_lines(self):
-        """{'.aas/config:<n>': [candidates]} of the `gate_cmd: <command>` lines of the main checkout's .aas/config."""
+    def gate_cmd_lines(self, key="gate_cmd"):
+        """{'.aas/config:<n>': [candidates]} of the `gate_cmd: <command>` lines of the main checkout's .aas/config
+        (key="coverage_cmd": its `coverage_cmd: <command>` lines, R2 r10)."""
         path = self.aas_config_path()
         out = {}
         if os.path.isfile(path):
             for n, text in enumerate(read(path).splitlines(), 1):
-                m = re.match(r"^\s*gate_cmd\s*:\s*(\S.*?)\s*$", text)
+                m = re.match(r"^\s*" + key + r"\s*:\s*(\S.*?)\s*$", text)
                 if m:
                     self.source(path)
                     out[f".aas/config:{n}"] = command_candidates(".aas/config", "`" + m.group(1).replace("`", "") + "`")
@@ -3894,9 +4039,10 @@ class Gate:
                                "or standard")
             if os.path.normpath(m.group(1)) == os.path.join(".aas", "config"):
                 cmds = self.gate_cmd_lines()
+                cmds.update(self.gate_cmd_lines("coverage_cmd"))      # R2 (r10): the human's changed-lines tool
                 if value not in cmds:
                     raise BadInput(f"--source {value}: line {m.group(2)} of .aas/config is not a `gate_cmd: <command>` "
-                                   "line")
+                                   "line (nor a `coverage_cmd: <command>` line)")
                 out[value] = cmds[value]
                 continue
             proc = subprocess.run(["git", "show", f"{self.base}:{m.group(1)}"], capture_output=True)
@@ -3997,6 +4143,9 @@ class Gate:
         - no `--pass-env` name it was given is read by its source file or its Makefile (`$(NAME)`, `${NAME}`, `$NAME`):
           a make variable selects as a filter does."""
         keys = [key] + re.findall(r"\(also (\S+?)\)", shown or "")
+        # R2 (r10): a `coverage_cmd:` line is the human's coverage command, never the whole suite's source
+        keys = [k for k in keys if k not in self.gate_cmd_lines("coverage_cmd")] or \
+            ["a `coverage_cmd:` line of .aas/config:0"]
         files = [k.rsplit(":", 1)[0] if k != "standard" else k for k in keys]
         if not any(f == "standard" or os.path.normpath(f) == os.path.join(".aas", "config") or CI_FILE.search(
                 os.path.normpath(f).replace(os.sep, "/")) for f in files) and not any(
@@ -4359,7 +4508,7 @@ class Gate:
         for screen, states in self.plan_screens().items():        # C7 (r8): every screen the plan lists
             key = next((s for s in required if s.lower() == screen.lower()), screen)
             required.setdefault(key, {"with-data"}).update(states)
-        asked = [t for t, _ in getattr(self, "asked", [])]
+        asked = [item[0].split("\n", 1)[0] for item in getattr(self, "asked", [])]    # C1 (r10): its first line
         missing = []
         for screen in sorted(required):
             for state in [s for s in UI_STATES if s in required[screen] - captured.get(screen, set())]:
@@ -4612,6 +4761,9 @@ class Gate:
             elif code == 0 and proven:
                 self.proven = True
                 self.oracle_line = f"oracle: red_green=proven ({proven.group(1)} tests)" + self.compile_red_new(text)
+                deps = re.findall(r"^oracle: deps-from (\S+): (.+?) \(read-only links", text, re.M)
+                if deps:           # H5 (r10): what the human-installed worktree lent the oracle's worktrees
+                    self.oracle_line += f"; dependency dirs linked from $WT: {deps[-1][1]}"
             elif code == 0 and re.search(r"^warning: oracle: compile_red; behavioral_red_unproven", text, re.M):
                 self.oracle_line = "oracle: compile_red; behavioral_red_unproven"
             elif code == 0 and re.search(r"^oracle: skipped \(", text, re.M):
@@ -4935,7 +5087,7 @@ class Gate:
                 return "it is not `oracle.py mutate`"
             rest = rest[1:]
         if ac == "auto":
-            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out", "--tests"},
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out", "--tests", "--deps-from"},
                                {"--allow-credential-env", "--auto"})
             if parsed is None or "--auto" not in parsed[1]:
                 return "it is not `oracle.py mutate --auto` with the options of gate.md step 8"
@@ -4954,8 +5106,8 @@ class Gate:
                 if problem:
                     return problem
         else:
-            parsed = tool_args(rest, {"--spec", "--head", "--pass-env"} | ({"--base", "--ac", "--patch"} if ac else
-                                                                             {"--compile-red"}),
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--deps-from"} |
+                               ({"--base", "--ac", "--patch"} if ac else {"--compile-red"}),
                                {"--allow-credential-env"})
         if parsed is None:
             return "an option it does not know, or a missing value"
@@ -4970,6 +5122,13 @@ class Gate:
             return "its --spec is not $G/ORACLE.json"
         if "--head" in opts and not self.same_commit(opts["--head"][0], self.head):
             return "its --head is not HEAD"
+        if "--deps-from" in opts:
+            # H5 (r10): the human-installed dependency dirs of the task's worktree, linked read-only into the oracle's
+            # worktrees: only the worktree under gate itself, given as an absolute path
+            deps = opts["--deps-from"][0]
+            top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
+            if not os.path.isabs(deps) or os.path.realpath(deps) != top:
+                return f"its --deps-from {deps} is not the worktree under gate ({top}, as an absolute path)"
         if ac == "auto":
             return None
         if ac:
@@ -5464,7 +5623,7 @@ class Gate:
 
     # ---- step 10: area evidence -------------------------------------------------------------------
     def area_evidence(self):
-        parts, dep, indicative = [], "not applicable", []
+        parts, dep, indicative, data_rows = [], "not applicable", [], []
         self.perf_accepted_lines, self.perf_capacity_lines = [], []
         self.stale_area_logs = []
         for area in self.active:
@@ -5499,6 +5658,9 @@ class Gate:
                         self.reason("UNVERIFIED", f"prod: {name} {problem}", 10)
                     if area == "DEP":
                         dep = f"{name} exit {code if code is not None else '?'}"
+                    if area == "DATA":
+                        data_rows.append((name, [int(n.replace(",", "").replace("_", "")) for n in
+                                                 DATA_ROWS.findall(read(log))]))
                     if area == "PERF":
                         text = read(log)
                         if not (all(p.search(text) for p in PERF_NUMBERS) or re.search(r"\bcount=\S", text)) or \
@@ -5521,20 +5683,65 @@ class Gate:
                     dep = "missing"
         self.dep_line = f"dep audit: {dep}"
         self.area_line = "area evidence: " + (" · ".join(parts) if parts else "none required")
+        self.data_volume(data_rows)
         # its own line, so a reviewer's AREA_EVIDENCE block (check_review reads the `area evidence:` line) is never
         # asked to carry a log of an earlier gate
         self.stale_area_line = "earlier gate's area logs (ignored): " + ", ".join(self.stale_area_logs) \
             if self.stale_area_logs else None
         self.perf_line = f"PERF: indicative ({', '.join(indicative)})" if indicative else None
+        # R4 (r10): the one PERF threshold, printed on every receipt (the reviewers read it from this token)
+        budget = self.perf_budget()
+        self.perf_budget_line = f"perf budget: perf_budget_pct={budget:g} (" + \
+            (".aas/config" if self.config_list("perf_budget_pct") else "default") + ")"
         self.perf_accept_line = "PERF regression accepted: " + "; ".join(self.perf_accepted_lines) \
             if self.perf_accepted_lines else None
         self.perf_capacity_line = "PERF capacity (base → head): " + "; ".join(self.perf_capacity_lines) \
             if self.perf_capacity_lines else None
 
+    def data_volume(self, data_rows):
+        """R7 (r10): the volume the DATA run's locks were read at. `data_rows` is [(log name, [rows=<n> values])] of
+        this gate's numbered DATA logs. The log prints `rows=<n>` per migrated table; with a migration or a risky
+        statement in the diff (merge risk DATA `found`), a log set with no `rows=` is UNVERIFIED. When the smallest n
+        is below `data_rehearsal_rows` of .aas/config (default DATA_REHEARSAL_ROWS), the receipt prints
+        `lock: not measured at production volume (…)` and merge risk DATA becomes `cannot tell`: a lock taken on a
+        few rows says nothing about a large table, so a human merges."""
+        self.data_lock_line = None
+        if not data_rows:
+            return
+        need = self.data_rehearsal_rows()
+        counted = [(name, min(rows)) for name, rows in data_rows if rows]
+        if not counted:
+            if getattr(self, "risk", {}).get("DATA", ("none",))[0] == "found":
+                self.reason("UNVERIFIED", f"prod: {', '.join(n for n, _ in data_rows)} print no `rows=<n>` for the "
+                                          "migrated tables: the lock each statement takes is read at a volume, which "
+                                          "the log states per table (production.md §2, DATA)", 10)
+            return
+        name, low = min(counted, key=lambda item: item[1])
+        if low >= need:
+            self.data_lock_line = f"lock: rehearsed at rows={low} or more per migrated table ({name}; " \
+                                  f"data_rehearsal_rows {need})"
+            return
+        why = f"{name}: rows={low} below data_rehearsal_rows {need}"
+        self.data_lock_line = f"lock: not measured at production volume ({why})"
+        result, evidence = self.risk.get("DATA", ("none", ""))
+        self.risk["DATA"] = ("cannot tell", f"lock not measured at production volume ({why})" +
+                             (f", migration {evidence}" if result == "found" and evidence else ""))
+        self.render_risk()
+
+    def data_rehearsal_rows(self):
+        """R7 (r10): `data_rehearsal_rows: <n>` of the main checkout's .aas/config (human-written, a whole number),
+        default DATA_REHEARSAL_ROWS."""
+        values = self.config_list("data_rehearsal_rows")
+        if not values:
+            return DATA_REHEARSAL_ROWS
+        if len(values) != 1 or not re.fullmatch(r"[1-9]\d{0,11}", values[0]):
+            raise BadInput(f".aas/config: data_rehearsal_rows must be one whole number of rows, not {', '.join(values)}")
+        return int(values[0])
+
     def perf_compare(self, name, text):
         """C4 (r9): a PERF log compares base and head numerically. It must give p95 and p99 (or, for a deterministic
         counter, count) for both base and head (PERF_PAIR or a labelled line); each is the median of its values. A
-        head value more than PERF_WORSE above the base is BLOCKED unless the spec's AC-NFR-PERF accepts it
+        head value more than perf_budget_pct (R4, r10) above the base is BLOCKED unless the spec's AC-NFR-PERF accepts it
         (perf_accepted). Missing pairs are UNVERIFIED."""
         found = {"base": {}, "head": {}}
         bad = []                        # M9 (r9 fix): values that do not parse, `<side> <metric>=<text>`
@@ -5589,11 +5796,12 @@ class Gate:
                                       f"({', '.join(bad[:4])}{', …' if len(bad) > 4 else ''}): write plain numbers, "
                                       "or `,`/`_` thousands separators in groups of three (production.md §2, PERF)", 10)
             return
+        budget = self.perf_budget()
         for metric in metrics:
             base = sorted(v for v in found["base"][metric] if v is not None)
             head = sorted(v for v in found["head"][metric] if v is not None)
             b, h = base[len(base) // 2], head[len(head) // 2]
-            if h <= b * (1 + PERF_WORSE) and not (b == 0 and h > 0):
+            if h <= b * (1 + budget / 100.0) and not (b == 0 and h > 0):
                 continue
             pct = "∞" if b == 0 else f"{(h / b - 1) * 100:.0f}"
             if self.perf_accepted(metric, b, h):
@@ -5601,8 +5809,20 @@ class Gate:
                 continue
             unit = "" if metric == "count" else " ms"
             self.reason("BLOCKED", f"prod: {name}: head {metric} {h:g}{unit} is {pct}% above base {b:g}{unit} (more "
-                                   f"than {PERF_WORSE * 100:.0f}% worse) and the spec's AC-NFR-PERF does not accept it "
-                                   "(production.md §2, PERF)", 10)
+                                   f"than perf_budget_pct {budget:g}% worse) and the spec's AC-NFR-PERF does not "
+                                   "accept it (production.md §2, PERF)", 10)
+
+    def perf_budget(self):
+        """R4 (r10): `perf_budget_pct: <n>` of the main checkout's .aas/config (human-written; a whole or decimal
+        number from 0 to 100), default PERF_BUDGET_PCT (10). The one PERF threshold: the gate blocks a head more than
+        that many percent above the base, and the reviewers raise a P1 above it."""
+        values = self.config_list("perf_budget_pct")
+        if not values:
+            return float(PERF_BUDGET_PCT)
+        if len(values) != 1 or not re.fullmatch(r"\d{1,3}(?:\.\d+)?", values[0]) or float(values[0]) > 100:
+            raise BadInput(f".aas/config: perf_budget_pct must be one number of percent from 0 to 100, not "
+                           f"{', '.join(values)}")
+        return float(values[0])
 
     def perf_accepted(self, metric, base, head):
         """C4 (r9): True when the spec line's `AC-NFR-PERF:` target accepts the head value: an absolute bound on that
@@ -5653,6 +5873,31 @@ class Gate:
                 "lock is the only blocking reason" if wait_lock else "area evidence is the only blocking reason"
             only = f"{which}; commands, proof and oracle passed"
         return result, only
+
+    def changed_lines_tool(self):
+        """R2 (r10): where the base configures a changed-lines coverage tool, or None: a `coverage_cmd:` line of the
+        main checkout's .aas/config (human-written), or diff-cover named in a CI file of the base."""
+        if self.gate_cmd_lines("coverage_cmd"):
+            return "a `coverage_cmd:` line of .aas/config"
+        for path in git("ls-tree", "-r", "--name-only", self.base).splitlines():
+            if CI_FILE.search(path) and re.search(r"(?i)(?<![\w-])diff[-_]cover(?![\w-])",
+                                                  git("show", f"{self.base}:{path}", check=False)):
+                return f"diff-cover in {path} on the base"
+        return None
+
+    def coverage(self):
+        """R2 (r10): the receipt's `coverage:` line (coverage_line). When the base configures a changed-lines tool
+        (changed_lines_tool), a missing changed-lines figure is UNVERIFIED: the line must be `<n>% of changed lines —
+        measured by diff-cover …` from a cmd-* run of this gate."""
+        line = self.coverage_line()
+        where = self.changed_lines_tool()
+        if where and not re.match(r"coverage: [\d.]+% of changed lines — measured by ", line):
+            self.reason("UNVERIFIED", f"coverage: the base configures a changed-lines coverage tool ({where}), and no "
+                                      "changed-lines figure was measured in a cmd-* run of this gate: run it as a "
+                                      "command of this gate and give its figure as --coverage '<n>% of changed lines' "
+                                      "(gate.md step 10)", 10)
+            line += f"; changed lines: UNVERIFIED — the base configures {where}"
+        self.cov_line = line
 
     def coverage_line(self):
         """C2 (r9): the --coverage percentage counts only when a coverage tool printed that number (at the precision
@@ -5729,12 +5974,15 @@ class Gate:
                                                                         self.locked_line]
         if a.gate_file:
             lines.append(f"gate files (declared): {', '.join(a.gate_file)}")
-        lines += [self.store_line, self.dep_line, self.area_line] + \
+        lines += [self.store_line] + ([self.store_pre_line] if getattr(self, "store_pre_line", None) else []) + \
+            [self.dep_line, self.area_line] + \
             ([self.stale_area_line] if getattr(self, "stale_area_line", None) else []) + \
+            [self.perf_budget_line] + \
             ([self.perf_line] if self.perf_line else []) + \
             ([self.perf_accept_line] if getattr(self, "perf_accept_line", None) else []) + \
-            ([self.perf_capacity_line] if getattr(self, "perf_capacity_line", None) else []) + [
-                  self.coverage_line(),
+            ([self.perf_capacity_line] if getattr(self, "perf_capacity_line", None) else []) + \
+            ([self.data_lock_line] if getattr(self, "data_lock_line", None) else []) + [
+                  getattr(self, "cov_line", None) or self.coverage_line(),
                   self.proof_line] + ([self.ui_line] if self.ui_line else []) + [self.oracle_line,
                   getattr(self, "spec_line", "oracle spec: no ORACLE.json")] + \
             ([self.test_first_line] if getattr(self, "test_first_line", None) else []) + [
@@ -5774,6 +6022,7 @@ def main(argv):
     parser.add_argument("--trial-merge-of")
     parser.add_argument("--sec001-confirmed", action="append", default=[])
     parser.add_argument("--sec002-confirmed", action="append", default=[])
+    parser.add_argument("--data002-set-aside", action="append", default=[])
     parser.add_argument("--ci-run", action="append", default=[])
     parser.add_argument("--runs")
     parser.add_argument("--runs-register")
@@ -5827,6 +6076,7 @@ def main(argv):
         gate.mutation()
         gate.file_kills()
         gate.area_evidence()
+        gate.coverage()
         result, receipt = gate.build()
     except (BadInput, OSError) as err:
         print(f"gate_receipt: {err}", file=sys.stderr)

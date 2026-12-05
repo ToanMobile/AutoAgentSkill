@@ -112,8 +112,9 @@ defines.
     `spec:` form (`AC-1: …; AC-2: …`), as check_plan.py reads them (none is exit 2
     unless the receipt says `tier: S`); `ORACLE-RED` when the receipt
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
-    kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` (--plan
-    is always given); `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
+    kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` on every
+    tier (r10 A1: every review prompt carries the approved plan as its PLAN
+    block, tier XS and S included, and --plan is always given); `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
     line or `path:1`; a `no`: a hunk line); `ROOT-CAUSE` on a bug fix
     (`bugfix=y` on the SPEC, or a `root_cause:` entry anywhere in --journal; a
     `yes` and a `no` each a hunk line; on another task a `no` is listed in
@@ -148,10 +149,9 @@ defines.
     PROD-PRIV only: the area's entry in the plan's JSON `risk_areas`).
   - A `no` needs a citation on: the P0 fixed items and `AC-n` (a hunk line);
     `SPEC-DRIFT` (`AC-1: "<sentence>"; AC-2: …`, one verbatim sentence per
-    AC; on tier XS and S also `context: "<sentence>"` for each `not
-    covered: "<s>" — context (…)` entry of the SPEC file that is marked
-    `conditional` or holds `when` or `if` (check_plan.parse_spec and
-    WHEN_IF), quoted word for word: without it the `no` is not accepted);
+    AC; on every tier (r10 A4) also `context: "<sentence>"` for each `not
+    covered: "<s>" — context (…)` entry of the SPEC file (check_plan.
+    parse_spec), quoted word for word: without it the `no` is not accepted);
     `PROD-*` (a hunk line, or `evidence:`; when a `prod-<AREA>-<n>.log`
     of the item's area is on the receipt, `evidence:` of that file is
     required); `UI-*` (a hunk line or `image:`).
@@ -172,9 +172,9 @@ defines.
     says `text rendering: none` is not compared.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
-    A receipt of tier S skips them (`no_scores`). Tier XS scores exactly G3
-    and G4, by the same rules; a standard under 90, or a mean of the two
-    under 95, fails the reviewer (REJECT, `reject_kind` SCORE: with one
+    A receipt of tier S skips them (`no_scores`). Tier XS scores exactly G1,
+    G3, G4 and G6 (r10 A3), by the same rules; a standard under 90, or a mean
+    of the four under 95, fails the reviewer (REJECT, `reject_kind` SCORE: with one
     reviewer nothing can adjudicate it), and `llm_avg` and `effective` stay
     null.
   - `issues`: objects, each with its own id (not a checklist or standard id),
@@ -303,9 +303,12 @@ or `image:<file>` naming an image the adjudicating reviewer itself viewed (a
 `base:` citation counts only beside one of these); anything else, or no
 citation, counts as CONCUR.
 A tier S or XS receipt takes one seat (tier XS: not a stand-in, and checked
-with --plan and the XS items and scores of `check`); a PASS is
-`PASS (tier S, one reviewer)` or `PASS (tier XS, one reviewer)`, with no
-merged score (the XS seat's G3 and G4 are in its `reviewers` entry).
+with --plan and the XS items and scores of `check`: a seat checked by an
+older check_review.py, without G1 and G6 or without PLAN-OMISSION and
+DIFF-SCOPE, is exit 2); a PASS is `PASS (tier S, one reviewer)` or
+`PASS (tier XS, one reviewer)`, with no merged score (the XS seat's G1, G3, G4
+and G6 are in its `reviewers` entry). A REBUT of an adjudication may cite
+`base:path:line` beside a hunk line: it is checked on the receipt's base.
 --one-independent REASON (with --a only) is the review of reviewers.md,
 "One independent reviewer": the other agent is excluded by policy and no
 stand-in is allowed. A PASS becomes `PASS (one independent reviewer)`: it is
@@ -389,11 +392,12 @@ STANDARDS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
 # A4/R1: a bug fix (`bugfix=y` on the spec, or a `root_cause:` line anywhere in the journal) is asked whether the diff patches a caller
 # instead of the function the root cause names (review.md §5); answered on any other task, a `no` is set aside
 ROOT_CAUSE = {"ROOT-CAUSE": "P1"}
-# Tier XS: one reviewer, who also answers two plan items and scores G3 and G4 (review.md §5, §6)
+# Tier XS: one reviewer, who also answers two plan items and scores G1, G3, G4 and G6 (review.md §5, §6; r10 A3)
 XS_ITEMS = {"PLAN-TEST": "P1", "PLAN-COMPLETENESS": "P1"}
-XS_STANDARDS = ["G3", "G4"]
+XS_STANDARDS = ["G1", "G3", "G4", "G6"]
 XS_FLOOR = 90                                              # each XS standard at least 90 (review.md §9) ...
 XS_MEAN = 95                                               # ... and their mean at least 95: nobody adjudicates it
+PLAN_ITEMS = {"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"}   # r10 A1: every tier (the PLAN block is always sent)
 LOOK_CAP = 20                                              # review.md §3, §7: over 20 production files, diff_too_large
 OMISSION = {"PLAN-OMISSION", "STUB", *XS_ITEMS}            # plus every AC-n
 NOT_REBUTTABLE = {"ORACLE-RED", "BEHAVIOUR-CHANGE", "SPEC-DRIFT", "PROD-UNDECLARED"}
@@ -639,7 +643,7 @@ class Context:
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
         self.sent_evidence = None                 # R5 (`check`): the AREA_EVIDENCE text the prompt sent
-        self.promotion, self.conditional = Promotion(self.plan), []     # round 8: P2 promotion, XS/S context sentences
+        self.promotion, self.context = Promotion(self.plan), []     # round 8: P2 promotion; r10 A4: context sentences
         self.proof_dir = args.proof_dir
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
@@ -807,9 +811,9 @@ class Context:
         return {int(label[3:]) for label, text in drift_parts(evidence) if label.startswith("AC-") and self.quoted(text)}
 
     def context_quoted(self, evidence):
-        """SPEC-DRIFT `no` on tier XS or S: the sentences given as `context: "<sentence>"` (whitespace normalised),
-        each as written and without one enclosing pair of quotes. The caller compares them exactly with the SPEC's
-        conditional sentences, so a sentence that begins or ends with a quote, or a short one, can be quoted."""
+        """SPEC-DRIFT `no` (every tier, r10 A4): the sentences given as `context: "<sentence>"` (whitespace
+        normalised), each as written and without one enclosing pair of quotes. The caller compares them exactly with
+        the SPEC's context sentences, so a sentence that begins or ends with a quote, or a short one, can be quoted."""
         found = set()
         for label, text in drift_parts(evidence):
             if label == "context":
@@ -886,8 +890,8 @@ def expected_ids(args, ctx, prod, ui):
     kind = re.search(r"\bkind:\s*([a-z]+)", receipt)
     if kind and kind.group(1) in ("refactor", "config"):
         ids["BEHAVIOUR-CHANGE"] = "P1"
-    if args.plan:
-        ids.update({"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"})
+    if args.plan:                 # r10 A1: required on every tier (required_signatures: --plan is never absent)
+        ids.update(PLAN_ITEMS)
     if bug_fix(args):
         ids.update(ROOT_CAUSE)
     if ctx.tier == "XS":
@@ -1070,10 +1074,10 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             if missing:
                 problems.append("SPEC-DRIFT: a `no` must quote, for every AC, the sentence of the request it traces to, "
                                 f"word for word: `AC-1: \"<sentence>\"; AC-2: \"<sentence>\"` (missing or not verbatim: {', '.join(missing)})")
-            unquoted = [s for s in ctx.conditional if s not in ctx.context_quoted(evidence)]
-            if unquoted:                      # tier XS and S: no challenger read these sentences (review.md §7)
-                problems.append("SPEC-DRIFT: on tier XS and S a `no` must also quote, word for word, each conditional "
-                                "context sentence of the SPEC block's `not covered:` list and call it context: "
+            unquoted = [s for s in ctx.context if s not in ctx.context_quoted(evidence)]
+            if unquoted:                      # r10 A4: every tier, every context sentence (review.md §7)
+                problems.append("SPEC-DRIFT: a `no` must also quote, word for word, each context sentence of the "
+                                "SPEC block's `not covered:` list (`— context (…)`) and call it context: "
                                 "`…; context: \"<sentence>\"` (missing: "
                                 + "; ".join(json.dumps(s, ensure_ascii=False) for s in unquoted) + ")")
         elif name.startswith("AC-"):
@@ -1492,7 +1496,7 @@ def run_check(args):
         ctx.base = ctx.base or base
         ctx.rev = args.head or head or ctx.rev
     tier = ctx.tier
-    # the tier table of SKILL.md: no scores on tier S; G3 and G4 on tier XS; G1-G7 above
+    # the tier table of SKILL.md: no scores on tier S; G1, G3, G4 and G6 on tier XS (r10 A3); G1-G7 above
     args.standards = [] if tier == "S" else XS_STANDARDS if tier == "XS" else STANDARDS
     args.no_scores = not args.standards
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
@@ -1528,8 +1532,7 @@ def run_check(args):
             raise BadInput(f"{flag} {getattr(args, name.lower())} is not the {name} block build_prompt.py gives for "
                            f"--journal {args.journal} before this seat's `call:` line ({name.lower()}_block): pass "
                            "this task's journal, or build the prompt again from it and call again")
-    if ctx.tier in ("XS", "S"):
-        ctx.conditional = conditional_context(read(args.spec, "spec"))
+    ctx.context = context_sentences(read(args.spec, "spec"))       # r10 A4: every tier
     provider = AGENT_CLI[agent][1]
     for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
         if given is not None and given.strip().lower() != derived:
@@ -1614,7 +1617,7 @@ def run_check(args):
         score_fail = not out["score_pass"]
     xs_low_mean = False
     if args.standards == XS_STANDARDS and len(facts["scores"]) == len(XS_STANDARDS):
-        # tier XS (review.md §9): each of G3 and G4 at least 90 and their mean (exact, not rounded) at least 95
+        # tier XS (review.md §9): each of G1, G3, G4 and G6 at least 90 and their mean (exact, not rounded) at least 95
         out["scores"] = facts["scores"]
         xs_low_mean = sum(facts["scores"].values()) < XS_MEAN * len(XS_STANDARDS)
         out["score_pass"] = min(facts["scores"].values()) >= XS_FLOOR and not xs_low_mean
@@ -1879,6 +1882,14 @@ def run_merge(args):
     if (tier_of.group(1) if tier_of else None) == "XS" and any(
             not set(XS_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
         raise BadInput(f"the tier XS seat was not asked {', '.join(XS_ITEMS)}: check it again with this check_review.py")
+    if (tier_of.group(1) if tier_of else None) == "XS" and any(
+            seat["verdict"] == "PASS" and sorted(map(str, seat.get("scores") or {})) != sorted(XS_STANDARDS)
+            for seat in seats):
+        raise BadInput(f"the tier XS seat passed without the scores {', '.join(XS_STANDARDS)} (review.md §6): check "
+                       "it again with this check_review.py")
+    if any(not set(PLAN_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
+        raise BadInput(f"a seat was not asked {', '.join(PLAN_ITEMS)} (every tier: review.md §5): check it again with "
+                       "this check_review.py")
     providers, why = author_providers(args.journal)
     if why:
         raise BadInput(f"--journal {args.journal}: {why}: a seat cannot be compared with the author")
@@ -1942,8 +1953,10 @@ def run_merge(args):
                            "(a checkout that holds --head): a rebuttal's citation is verified against them")
         if subprocess.run(["git", "-C", args.repo, "cat-file", "-e", f"{args.head}^{{commit}}"], capture_output=True).returncode != 0:
             raise BadInput(f"--repo {args.repo} is not a git checkout that holds the commit --head {args.head}")
+        # r10 A2: a REBUT may cite `base:path:line` beside a hunk line (review.md §7, §11): it is checked on the
+        # receipt's base, the base the reviewers were sent
         ctx = Context(argparse.Namespace(diff=args.numbered_diff, receipt=None, plan=None, request=None, ev=None,
-                                         repo=args.repo, base=None, proof_dir=None))
+                                         repo=args.repo, base=receipt_range(receipt)[0], proof_dir=None))
         ctx.rev = args.head
         answers, ev = {}, os.path.dirname(os.path.realpath(args.a))
         for flag in ("adjudication", "rebuttal"):
@@ -2301,21 +2314,20 @@ def sibling(name):
 
 # ---------------------------------------------------------------- round 8: context, P2, coverage, DECISIONS
 
-def conditional_context(spec_text):
-    """Tier XS and S (review.md §7, SPEC-DRIFT): the `not covered: "<s>" — context (…)` sentences of the SPEC block
-    that the reviewer must quote as context: those whose label says `conditional`, and, fail closed, every other
-    context sentence holding `when` or `if` (check_plan.WHEN_IF). Read with check_plan.parse_spec: one reading."""
+def context_sentences(spec_text):
+    """r10 A4 (review.md §7, SPEC-DRIFT), every tier: every `not covered: "<s>" — context (…)` sentence of the SPEC
+    block, which the reviewer's `no` must quote as context. Read with check_plan.parse_spec (one reading); a label
+    that begins with `context` counts, whatever follows it (fail closed: more sentences, never fewer). check_plan's
+    own `conditional_context` list, when it has one, is added (it is a subset)."""
     if "not covered" not in spec_text:
         return []
     plan_rules = sibling("check_plan")
-    when_if = getattr(plan_rules, "WHEN_IF", None)
-    if not hasattr(plan_rules, "parse_spec") or when_if is None:
-        raise BadInput("check_plan.py has no parse_spec or WHEN_IF: the context sentences of the SPEC block cannot be "
-                       "read")
+    if not hasattr(plan_rules, "parse_spec"):
+        raise BadInput("check_plan.py has no parse_spec: the context sentences of the SPEC block cannot be read")
     found = []
     for entry in plan_rules.parse_spec(spec_text).get("not_covered", []):
         sentence, why = entry.get("sentence"), str(entry.get("why") or "")
-        if sentence and re.match(r"(?i)^context\b", why) and ("conditional" in why.lower() or when_if.search(sentence)):
+        if sentence and re.match(r"(?i)^context\b", why.strip()):
             found.append(normal(sentence))
     own = getattr(plan_rules, "conditional_context", None)          # check_plan's own list, when it has one
     found += [normal(s) for s in (own(spec_text) if own else []) if isinstance(s, str) and s.strip()]

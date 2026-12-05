@@ -8,7 +8,9 @@ Usage:
                 (--ci-file FILE --pr-file FILE | --no-forge REASON) [--repo DIR]
                 [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
                 [--verdict $EV/merge-verdict-r<k>.json]...
-  done_check.py pii-scan PATH...     (B9: the personal-data scan of the evidence)
+  done_check.py pii-scan [--log $EV/pii-scan.jsonl] PATH...
+                                     (B9: the personal-data scan of the evidence;
+                                     R9: --log appends the record the build reads)
   done_check.py report-check REPORT --done-check FILE --receipt FILE [--journal FILE] [--repo DIR]
                                      (r9 B3: $EV/report.md against its tier and line 1)
 
@@ -125,9 +127,10 @@ the item until `needs_human: review the diff — only …` is closed.
 
 The review seats' check files (agy C5): `diff_verified` true; on every tier
 `plan_sha256` equal to the newest `plan_approved: … sha256=<h>` and to the
-plan file beside the journal (<slug>.plan.md); on M and L PLAN-OMISSION and
-DIFF-SCOPE in `ids_asked` and the plan's `changed_signatures` in
-`signatures_required`; on XS PLAN-TEST and PLAN-COMPLETENESS in `ids_asked`.
+plan file beside the journal (<slug>.plan.md); on every tier PLAN-OMISSION
+and DIFF-SCOPE in `ids_asked` (A1, round 10); on M and L the plan's
+`changed_signatures` in `signatures_required`; on XS PLAN-TEST and
+PLAN-COMPLETENESS in `ids_asked`.
 An image-only answer's `images_run_dir` is re-verified like the seat's run.
 Each seat's `run_dir` is the `run=` of the newest journal `call:` line naming
 its answer file, by that seat's agent, and lies under a `tmp:` directory; it
@@ -250,8 +253,9 @@ line to run an install with package scripts, a legal or design review, or an
 area run. An open `needs_human: confirm consumer <x> of <contract>` line (an
 external consumer of a published contract, plan.md) is a merge blocker.
 
-Post-merge watch. When the receipt's risk areas include OBS or ROLLOUT, the
-journal must hold `needs_human: post-merge watch of <signals> for
+Post-merge watch (R6, round 10). When the receipt's risk areas include OBS,
+ROLLOUT, MONEY, PERF or RELY, or DATA that its `tier reasons:` line says the plan
+promoted, the journal must hold `needs_human: post-merge watch of <signals> for
 <duration> — abort when <metric> <threshold>` (r9, F5: a watch line with no
 `— abort when` threshold is an item). That line is the hand-over of the
 watch: it need not be closed for DONE, and it is always a merge blocker; a
@@ -299,7 +303,10 @@ except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
 (the latter is an item of its own until a closed `needs_human: run <what>
 for <AREA>` line, `run a dependency audit …` for DEP, written after the
 newest `gate:` line shows the run was done elsewhere; it stays a merge
-blocker); `PERF`
+blocker); a receipt that says `lock: not measured at production volume` (R7,
+round 10: a migrated table rehearsed on fewer rows than data_rehearsal_rows)
+is the merge blocker `merge risk DATA: cannot tell (lock: not measured at
+production volume)`; `PERF`
 needs a `load test:` line in $EV/pr-body.md (section 5) and a `needs_human:
 run load test <what> — <where>` line (r9 B5: an item without it; the merge
 blocker `load test not run` until it is closed in the approval form after the
@@ -341,6 +348,26 @@ demo account — …` line is needed (an item without it, the merge blocker
 `store demo account not provided` until it is closed in the approval form after
 the newest `gate:` line: R2, SA m12).
 
+Store, pre-existing (R5, round 10): each receipt line `store: pre-existing
+critical (not this diff): <id>, <id>…` (an id is `<CODE> <path>:<line>`, as
+gate_receipt.py prints it: a store critical in a file the scoped diff does not
+touch) is the merge blocker `store: pre-existing critical (not this diff): <ids>:
+a human merges`, and each id needs `needs_human: fix pre-existing store issue
+<id> in its own task` (an item without it; open, the usual open-line item).
+
+Personal data (R9, round 10). With a forge, $EV/repo-visibility.json (`gh repo
+view --json visibility`) must exist (`PII: … is missing`); a visibility other
+than PRIVATE or INTERNAL, or one that cannot be read, is public. On a public
+repo, read from the records of $EV/pii-scan.jsonl (`pii-scan --log`, each file
+with its sha256 and hits): a scan that read a `pr-body.md` with no hit, written
+before the first `pr:` line (at that line's time stamp's precision: a minute for
+`next_step.py do journal`'s stamps; an adopted PR aside); $EV/pr-body.md as it
+is now scanned clean; and, unless .aas/config says `evidence: local`, every file
+of $EV/bundle/ as it is now scanned clean. Each miss is an item `PII: …`; a
+closed `needs_human: check the published PR body for personal data — …` (the
+body) or `needs_human: check the evidence bundle for personal data — …` (the
+bundle), in the approval form, ends it.
+
 Evidence bundle (E2E H3): above tier XS, $EV/bundle/ holds pieces 1, 2, 4, 5
 and 8 (`<nn>-<name>.md`), 7 above tier S, 3 when a big decision was voted, 6
 with proof images; each missing one is an item. `tier S` is a merge blocker as
@@ -351,7 +378,12 @@ file $EV/<answer stem>.check.json; a check file that is not JSON, or one of a
 tier XS seat with PLAN-TEST in `blocking_yes` or a PLAN-TEST finding, is an
 item (back to station 1 as tier
 M); with a PR, $EV/pr-body.md must hold the receipt's sha256 and every
-`decision:` line verbatim.
+`decision:` line verbatim. B5 (round 10, Grok C10): on every repo the tier XS
+evidence branch aas-evidence/<slug> is staged in $EV/bundle/ as receipt.txt,
+oracle.txt, mutation-auto.json and each review seat's check file, each the
+original or its copy with lines redacted (`tier XS evidence: …` items); report-
+check asks its Evidence line for `evidence branch: aas-evidence/<slug> @ <sha>`
+or `not pushed (<reason>)`, as above XS.
 
 Every reviewer's answer file, and its image-only answer file when the merged
 result names one, must be in the evidence directory with exactly the bytes
@@ -413,7 +445,10 @@ Prints one JSON object: `report` (DONE or NOT DONE), `report_first_line`
 needs_human line is a `post-merge watch` line), `handover_token` (the
 `handover:` line's token: DONE, DONE_WITH_WATCH or NOT DONE; r9 B6), `missing`,
 `merge_blockers`, `merge_verdict`, `merge_ok`, every needs_human line with
-its id, and what was read.
+its id, `approvals` (R3, round 10: every `unblocked:` line in the approval form,
+with the `needs_human:` lines it closes, which section 7 of the report lists
+under `Approvals:` and report-check verifies; an approval is a journal line the
+agent can write too, so the report shows each one), and what was read.
 Save it as `$EV/done-check.json`.
 
 Exit codes: 0 the missing list is empty (DONE); 1 at least one item (NOT
@@ -501,9 +536,22 @@ APPROVAL = {"human_only": r"approve the diff of\s", "hard_lock": r"approve the l
             "ui_images": r"view the proof images\s", "ext_pay": r"confirm the external payment link\s",
             "ui_measure": r"measure\s", "ui_measures": r"UI measures for\s",
             "sec": r"confirm SEC-00[12] false positive at\s"}
-WATCH = re.compile(r"^post-merge watch of\s+\S.*\bfor\s+\S", re.I)   # the hand-over of the watch (OBS, ROLLOUT)
-WATCH_AREAS = ("OBS", "ROLLOUT")
+WATCH = re.compile(r"^post-merge watch of\s+\S.*\bfor\s+\S", re.I)   # the hand-over of the watch (WATCH_AREAS)
+# R6 (round 10): the areas whose change is watched after the merge by a human; DATA only when the plan promoted it
+WATCH_AREAS = ("OBS", "ROLLOUT", "MONEY", "PERF", "RELY")
 PROMOTED = re.compile(r"\barea (DATA|API|ROLLOUT) \(the plan's entry says promoted\)")
+# R7 (round 10): gate_receipt.py's DATA line when a migrated table held fewer rows than data_rehearsal_rows
+NOT_AT_VOLUME = re.compile(r"\block: not measured at production volume\b")
+# R5 (round 10): a store critical in a file the scoped diff does not touch; the ids are store_check.py's (AND-001 …)
+STORE_PRE = re.compile(r"^store:[ \t]*pre-existing critical \(not this diff\):[ \t]*(.*)$", re.M)
+STORE_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d{3}\b")
+# R9 (round 10): personal data before anything is published on a public repo
+PII_LOG = "pii-scan.jsonl"                  # `done_check.py pii-scan --log "$EV/pii-scan.jsonl" …` appends one record
+PII_BODY_ASKED = re.compile(r"^check the (?:published )?PR body for personal data\b", re.I)
+PII_BUNDLE_ASKED = re.compile(r"^check the evidence bundle for personal data\b", re.I)
+# B5 (round 10, Grok C10): what a tier XS task stages in $EV/bundle/ for aas-evidence/<slug>, beside the seats' checks
+XS_EVIDENCE = (("receipt.txt", "the gate receipt, $G/receipt.txt"), ("oracle.txt", "the oracle output, $G/oracle.txt"),
+               ("mutation-auto.json", "the mechanical mutants, $EV/mutation-auto.json"))
 # Other needs_human: lines that keep a change off auto-merge (production.md section 4).
 NEVER_AUTO = {"install": r"run the install with package scripts\s", "legal": r"legal review for collecting\s",
               "design": r"design review of\s", "area_run": r"run (?:a dependency audit|.+ for [A-Z]+\b)"}
@@ -1250,8 +1298,9 @@ def approved_plan(journal_path, journal):
 
 def seat_inputs(checks, tier, plan_facts):
     """Items where a seat's check was not made from the approved plan and a verified diff (agy C5): `diff_verified`
-    true; `plan_sha256` = the approved plan on every tier; on tiers M and L also PLAN-OMISSION and DIFF-SCOPE among
-    `ids_asked`, and every changed_signatures entry of the plan among `signatures_required`."""
+    true; `plan_sha256` = the approved plan on every tier; PLAN-OMISSION and DIFF-SCOPE among `ids_asked` on every
+    tier (A1, round 10), with PLAN-TEST and PLAN-COMPLETENESS on XS; on tiers M and L every changed_signatures entry
+    of the plan among `signatures_required`."""
     plan, path, digest, why = plan_facts
     items = []
     for i, check in enumerate(checks):
@@ -1265,17 +1314,17 @@ def seat_inputs(checks, tier, plan_facts):
             items.append(f"the plan {os.path.basename(path)} is not the one the newest plan_approved: line hashes")
         elif check.get("plan_sha256") != digest:
             items.append(f"the check of {who} was made against another plan than the approved one (`plan_sha256`)")
-        if tier == "S":
-            continue
         asked = set(map(str, check.get("ids_asked") or []))
+        # A1 (round 10): the prompt carries PLAN on every tier, and these two are the plan-scope check of every tier
+        for need in ("PLAN-OMISSION", "DIFF-SCOPE"):
+            if need not in asked:
+                items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier {tier or '?'}")
         if tier == "XS":                       # the one XS reviewer answers check_review.XS_ITEMS from the plan (A2)
             for need in XS_ASKED:
                 if need not in asked:
                     items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier XS")
+        if tier in ("S", "XS"):
             continue
-        for need in ("PLAN-OMISSION", "DIFF-SCOPE"):
-            if need not in asked:
-                items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier {tier or '?'}")
         signatures = plan.get("changed_signatures") if isinstance(plan, dict) else None
         required = set(map(str, check.get("signatures_required") or []))
         left = [str(x) for x in signatures if str(x) not in required] if isinstance(signatures, list) else []
@@ -2811,7 +2860,7 @@ def outside_fences(lines):
 
 
 def report_problems(path, tier, first_line=None, one_seat=None, lang=None, blocked=False, standin=False,
-                    slug=None, repo=None):
+                    slug=None, repo=None, approvals=None):
     """What $EV/report.md lacks of the handover report of its tier (B3; handover.md, "Report template"): line 1
     `DONE`, `DONE WITH WATCH` or `NOT DONE` (`— <translation>` allowed; under `vi` the template's), equal to
     `first_line` when given; line 2 with the `same_account` badge when a stand-in sat (`standin`); line 3 with
@@ -2819,8 +2868,9 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
     that fits line 1; the sections as `## <n>. <title>` headings outside code fences (SA m14), in order (tier XS: 5,
     6, 7; every other tier: 1 to 7), with the template's titles under `lang` en or vi (E2E minor 9); a blocked
     task's section 5 starting with `[blocked] …` and `Tried: …` (minor 10); the `Merged result:` line (not on XS)
-    and the `Evidence:` line (`Kết quả gộp:`, `Bằng chứng:` under vi), which above tier XS names the bundle and the
-    evidence branch (H3; `aas-evidence/<slug> @ <sha>` must be a commit of `repo` when it is given)."""
+    and the `Evidence:` line (`Kết quả gộp:`, `Bằng chứng:` under vi), which above tier XS names the bundle, and on
+    every tier the evidence branch (H3; B5 round 10: tier XS too; `aas-evidence/<slug> @ <sha>` must be a commit of
+    `repo` when it is given); with `approvals` (done-check.json's list), section 7's Approvals lines (R3, round 10)."""
     if not os.path.isfile(path):
         return [f"{os.path.basename(path)} is not in the evidence directory (closing step 3 writes it)"]
     try:
@@ -2885,12 +2935,15 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
     evidence = re.search(rf"^\s*(?:{'|'.join(evidence_label)}):(.*)$", body, re.M)
     if not evidence:
         problems.append(f"no `{evidence_label[0]}:` line")
-    elif tier != "XS":
-        # H3: above tier XS the bundle and the evidence branch are pieces of the tier (SKILL.md, Runbook per tier)
+    else:
+        # H3: above tier XS the bundle and the evidence branch are pieces of the tier (SKILL.md, Runbook per tier);
+        # B5 (round 10, Grok C10): tier XS has the evidence branch too (receipt, oracle, mutants, review checks)
         said = evidence.group(1)
         bundle = re.search(r"(?:bundle|gói bằng chứng):\s*([^·]*)", said)
         branch = re.search(r"evidence branch:\s*([^·]*)", said)
-        if not bundle or not bundle.group(1).strip() or bundle.group(1).strip().startswith("none"):
+        if tier == "XS":
+            pass
+        elif not bundle or not bundle.group(1).strip() or bundle.group(1).strip().startswith("none"):
             problems.append("the Evidence line names no bundle (`bundle: posted to PR #<n> (<k> comments)` or "
                             "`bundle: saved at <path> — not posted (<reason>)`): the bundle is a piece of the tier")
         elif lang != "vi" and not re.match(r"(?:posted to PR #\d+|saved at \S)", bundle.group(1).strip()):
@@ -2899,7 +2952,8 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
         pushed = re.match(r"aas-evidence/(\S+)\s+@\s+([0-9a-f]{7,64})\b", value)
         if not branch or not (pushed or re.match(r"not pushed\s*\(\S", value)):
             problems.append("the Evidence line names no evidence branch (`evidence branch: aas-evidence/<slug> @ "
-                            "<sha>` or `evidence branch: not pushed (<reason>)`): it is a piece of the tier")
+                            "<sha>` or `evidence branch: not pushed (<reason>)`): it is a piece of every tier, tier "
+                            "XS included (handover.md, \"Evidence bundle\")")
         elif pushed and slug and pushed.group(1) != slug:
             problems.append(f"the evidence branch aas-evidence/{pushed.group(1)} is not this task's (aas-evidence/{slug})")
         elif pushed and repo and subprocess.run(["git", "-C", repo, "cat-file", "-e", pushed.group(2) + "^{commit}"],
@@ -2909,6 +2963,42 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
     if one_seat and not re.search(r"plan checked by one challenger", text, re.I):
         problems.append(f"the plan converged with one challenger ({one_seat[:60]}), and no line `plan: plan checked "
                         "by one challenger — <reason>` says so (D4)")
+    if approvals is not None and 7 in at:
+        problems += approvals_shown(free, at[7], approvals, lang)
+    return problems
+
+
+APPROVALS_LABEL = {"en": ("Approvals",), "vi": ("Phê duyệt",)}
+
+
+def flat(text):
+    """Text compared with a report line: NFC, whitespace runs as one space."""
+    return " ".join(unicodedata.normalize("NFC", str(text)).split())
+
+
+def approvals_shown(free, start, approvals, lang):
+    """R3 (round 10): section 7 of the report holds an `Approvals:` line (`Phê duyệt:` under vi) and, for each
+    approval of done-check.json's `approvals`, one line that carries the approval line verbatim and, for each
+    needs_human line it closes, `N<k> needs_human: <its text>` (whitespace normalised). An approval is a journal line
+    the agent can write as well as a human: the report puts each one in front of the user (handover.md, "Human
+    approvals")."""
+    end = next((i for i, line in free if i > start and re.match(r"^\s*#", line)), None)
+    section = [flat(line) for i, line in free if i > start and (end is None or i < end)]
+    labels = APPROVALS_LABEL.get(lang, APPROVALS_LABEL["en"] + APPROVALS_LABEL["vi"])
+    problems = []
+    if not any(re.match(rf"(?:{'|'.join(labels)}):", line) for line in section):
+        problems.append(f"section 7 has no `{labels[0]}:` line (`{labels[0]}: none` when the journal has no approval; "
+                        "handover.md, \"Report template\")")
+    for entry in approvals if isinstance(approvals, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        closes = [c for c in entry.get("closes") or [] if isinstance(c, dict)]
+        wanted = [flat(entry.get("line") or "")] + [flat(f"{c.get('id')} needs_human: {c.get('needs_human')}")
+                                                    for c in closes]
+        if not any(all(w in line for w in wanted) for line in section):
+            problems.append(f"section 7's `{labels[0]}:` lines do not show `{flat(entry.get('line'))[:90]}`"
+                            + (" with " + ", ".join(f"`{c.get('id')} needs_human: …`" for c in closes)
+                               if closes else "") + " on one line (handover.md, \"Report template\")")
     return problems
 
 
@@ -2930,6 +3020,167 @@ def bundle_missing(ev, tier, votes, images):
         if not glob.glob(os.path.join(glob.escape(ev), "bundle", f"{n:02d}-*")):
             items.append(f"evidence bundle: piece {n} ({what}) is not in $EV/bundle/ as {n:02d}-<name>.md "
                          "(handover.md, \"Evidence bundle\"; SKILL.md, Runbook per tier: all pieces)")
+    return items
+
+
+def same_or_redacted(original, copy):
+    """True when the bytes `copy` are `original`, or `original` with only some lines replaced by lines that hold
+    `[REDACTED]` (the sanitised copy of handover.md, "Every piece is sanitised"), line count kept."""
+    if original == copy:
+        return True
+    a, b = original.rstrip(b"\n").split(b"\n"), copy.rstrip(b"\n").split(b"\n")
+    return len(a) == len(b) and all(x == y or b"[REDACTED]" in y for x, y in zip(a, b))
+
+
+def xs_evidence_missing(ev, receipt_path, check_files):
+    """B5 (round 10, Grok C10): a tier XS task stages in $EV/bundle/ what its evidence branch aas-evidence/<slug>
+    holds: receipt.txt ($G/receipt.txt), oracle.txt ($G/oracle.txt), mutation-auto.json ($EV/mutation-auto.json)
+    and the check file of each review seat ($EV/<name>.check.json), each a copy of its original or that copy with
+    lines redacted. Proof images and the retro stay local. An item per file that is missing or differs."""
+    g = os.path.dirname(os.path.abspath(receipt_path))
+    wanted = [(name, what, os.path.join(g if name != "mutation-auto.json" else ev, name)) for name, what in XS_EVIDENCE]
+    wanted[0] = (wanted[0][0], wanted[0][1], receipt_path)
+    wanted += [(name, f"the review check file $EV/{name}", os.path.join(ev, name)) for name in check_files
+               if name and "/" not in name]
+    items = []
+    for name, what, source in wanted:
+        copy = os.path.join(ev, "bundle", name)
+        if not os.path.isfile(source):
+            items.append(f"tier XS evidence: {what} is missing, so $EV/bundle/{name} cannot be staged for "
+                         "aas-evidence/<slug> (handover.md, \"Evidence bundle\")")
+        elif not os.path.isfile(copy):
+            items.append(f"tier XS evidence: $EV/bundle/{name} is missing ({what}): copy it there, sanitise it and "
+                         "push the bundle to aas-evidence/<slug> (handover.md, \"Evidence bundle\")")
+        elif not same_or_redacted(raw(source), raw(copy)):
+            items.append(f"tier XS evidence: $EV/bundle/{name} is not {what} (only lines that hold [REDACTED] may "
+                         "differ): copy it again")
+    return items
+
+
+def approvals_of(journal, nh):
+    """R3 (round 10): every `unblocked:` entry of the journal that is exactly an approval form
+    (build_prompt.is_approval), in order: {"line": "unblocked: <text>", "closes": [{"id", "needs_human"}] of the
+    needs_human lines written before it that it names, "unknown_ids": the ids it names that no earlier line has}. A
+    direct approval (`run code of PR #<n> by <author> — …`, `takeover by <agent> — …`) closes none."""
+    approval = s1_predicate("is_approval")
+    out = []
+    for i, (prefix, text) in enumerate(journal):
+        if prefix != "unblocked" or not approval(text):
+            continue
+        named = BY_ID.match(text)
+        ids = [n.strip() for n in named.group(1).split(",")] if named else []
+        known = {line["id"]: line for line in nh if line["at"] < i}
+        out.append({"line": f"unblocked: {text}",
+                    "closes": [{"id": n, "needs_human": known[n]["text"]} for n in ids if n in known],
+                    "unknown_ids": [n for n in ids if n not in known]})
+    return out
+
+
+def stamp_window(line):
+    """(start, end) in epoch seconds of what a journal line's time stamp can mean, at its precision (`T10:00Z`: a
+    minute, `T10:00:05Z`: a second), or None without a stamp."""
+    start = stamp_of(line)
+    if start is None:
+        return None
+    found = re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}(:\d{2})?(:\d{2})?", str(line))
+    width = 1 if found and found.group(2) else 60 if found and found.group(1) else 3600
+    return start, start + width
+
+
+def pii_records(ev):
+    """The records `done_check.py pii-scan --log "$EV/pii-scan.jsonl"` appended, one JSON object per line; a line
+    that is not such a record is skipped."""
+    path = os.path.join(ev, PII_LOG)
+    out = []
+    if not os.path.isfile(path):
+        return out
+    for line in read(path, "pii-scan log").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(record, dict) and record.get("tool") == "done_check.py pii-scan"
+                and isinstance(record.get("time"), (int, float)) and isinstance(record.get("files"), list)):
+            out.append(record)
+    return out
+
+
+def scanned_clean(record):
+    """[(name, sha256)] of the files a pii-scan record read as text with no hit."""
+    return [(f.get("name"), f.get("sha256")) for f in record.get("files") or []
+            if isinstance(f, dict) and f.get("readable") is True and f.get("hits") == 0
+            and isinstance(f.get("sha256"), str)]
+
+
+def pii_problems(ev, journal_path, journal_text, nh, config, forge):
+    """R9 (round 10): personal data before anything is published. $EV/repo-visibility.json (`gh repo view --json
+    visibility`, through run_logged.py) must exist when there is a forge; a repo that is not PRIVATE or INTERNAL, or
+    whose visibility cannot be read, is public. On a public repo: (1) a pii-scan record (`--log`) that read a
+    `pr-body.md` with no hit was written before the PR was opened (the first `pr:` line, at its time stamp's
+    precision), unless the task adopted someone's PR; (2) $EV/pr-body.md as it is now was scanned clean (it is the
+    body on the forge, r9 B3); (3) unless `evidence: local`, every file of $EV/bundle/ as it is now was scanned clean.
+    A human's `needs_human: check the published PR body for personal data — …` ends (1) and (2), `needs_human: check
+    the evidence bundle for personal data — …` ends (3), each closed in the approval form."""
+    items = []
+    vis_path = os.path.join(ev, "repo-visibility.json")
+    if not os.path.isfile(vis_path):
+        if not forge:
+            return items
+        items.append("PII: $EV/repo-visibility.json is missing: read the repo's visibility before the first push "
+                     "(`gh repo view --json visibility` through run_logged.py; handover.md, \"Personal data on a "
+                     "public repo\"); until it is read the repo counts as public")
+        visibility = "not read"
+    else:
+        try:
+            data = json.loads(read(vis_path, "repo visibility"))
+        except (BadInput, ValueError):
+            data = None
+        visibility = str(data.get("visibility") or "").upper() if isinstance(data, dict) else ""
+        if visibility in ("PRIVATE", "INTERNAL"):
+            return items
+        visibility = visibility or "not readable"
+    approval = s1_predicate("is_approval")
+
+    def approved(pattern):
+        return any(pattern.match(line["text"]) and line["closed_by"] is not None and approval(line["closed_by"])
+                   for line in nh)
+    records = pii_records(ev)
+    clean = {sha for record in records for _, sha in scanned_clean(record)}
+    body_ok, bundle_ok = approved(PII_BODY_ASKED), approved(PII_BUNDLE_ASKED)
+    fix_body = ("or a human checks the published body: `needs_human: check the published PR body for personal data "
+                "— <PR url>`, closed in the approval form")
+    if forge and not body_ok and not re.fullmatch(r"pr-\d+\.md", os.path.basename(journal_path)):
+        raw_lines = _journal.lines_of(journal_text)
+        opened = next((i for i, prefix, _ in _journal.journal_entries(journal_text, with_index=True)
+                       if prefix == "pr"), None)
+        window = stamp_window(raw_lines[opened]) if opened is not None and opened < len(raw_lines) else None
+        if opened is None:
+            items.append(f"PII: the repo is public ({visibility}) and the journal has no `pr: #<n> <url>` line: "
+                         f"whether the PR body was scanned before the PR was opened cannot be told; {fix_body}")
+        elif window is None:
+            items.append(f"PII: the repo is public ({visibility}) and the `pr:` line has no time stamp: whether the "
+                         f"PR body was scanned before the PR was opened cannot be told; {fix_body}")
+        elif not any(record["time"] < window[1] and any(name == "pr-body.md" for name, _ in scanned_clean(record))
+                     for record in records):
+            items.append(f"PII: the repo is public ({visibility}) and no clean `done_check.py pii-scan --log "
+                         f"\"$EV/{PII_LOG}\"` of pr-body.md came before the PR was opened (the `pr:` line): the "
+                         f"visibility read and the scan come before `git push` and `gh pr create`; {fix_body}")
+    body = os.path.join(ev, "pr-body.md")
+    if forge and not body_ok and os.path.isfile(body) and sha256(body) not in clean:
+        items.append(f"PII: the repo is public ({visibility}) and $EV/pr-body.md as it is now was not scanned clean: "
+                     f"run `done_check.py pii-scan --log \"$EV/{PII_LOG}\" \"$EV/pr-body.md\"` before `gh pr edit`; "
+                     f"{fix_body}")
+    bundle = os.path.join(ev, "bundle")
+    if os.path.isdir(bundle) and not bundle_ok and str(config.get("evidence", "")).strip().lower() != "local":
+        files = sorted(os.path.relpath(os.path.join(d, f), bundle) for d, _, names in os.walk(bundle) for f in names)
+        unscanned = [f for f in files if sha256(os.path.join(bundle, f)) not in clean]
+        if unscanned:
+            items.append(f"PII: the repo is public ({visibility}) and {len(unscanned)} file(s) of $EV/bundle/ as they "
+                         f"are now were not scanned clean ({', '.join(unscanned[:5])}"
+                         + (", …" if len(unscanned) > 5 else "") + f"): run `done_check.py pii-scan --log "
+                         f"\"$EV/{PII_LOG}\" \"$EV/bundle\"` before the push, or a human checks them: `needs_human: "
+                         "check the evidence bundle for personal data — <file>:<line> (<kind>), …`, closed in the "
+                         "approval form (the evidence then stays local)")
     return items
 
 
@@ -2959,13 +3210,19 @@ def report_check(argv):
     if first not in ("DONE", "DONE WITH WATCH", "NOT DONE"):
         print("done_check.py report-check: the done-check output has no report_first_line", file=sys.stderr)
         return 2
+    approvals = dc.get("approvals")
+    if not isinstance(approvals, list):         # R3 (round 10): an older done-check.json; never read as "none"
+        print("done_check.py report-check: the done-check output has no `approvals` list: run done_check.py again",
+              file=sys.stderr)
+        return 2
     states = [re.search(r"(?:→|->)\s*([a-z_]+)", t) for p, t in journal if p == "state"]
     blocked = bool(states and states[-1] and states[-1].group(1) == "blocked")
     standin = any(str(b).startswith(("a stand-in was seated", "one reviewer: PASS (one independent reviewer) (a stand-in"))
                   for b in dc.get("merge_blockers") or [])
     slug = re.sub(r"\.md$", "", os.path.basename(args.journal)) if args.journal else None
     problems = report_problems(args.report, tier.group(1) if tier else None, first, single, lang, blocked, standin,
-                               slug, args.repo or (journal_checkout(args.journal) if args.journal else None))
+                               slug, args.repo or (journal_checkout(args.journal) if args.journal else None),
+                               approvals)
     print(json.dumps({"report": args.report, "tier": tier.group(1) if tier else None, "first_line": first,
                       "problems": problems, "ok": not problems}, indent=2))
     return 0 if not problems else 1
@@ -3085,6 +3342,7 @@ def build(args):
                 blockers.append(f"external consumer not confirmed {line['id']}: {line['text']}")
     reviews_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "review"]
     last_review = reviews_at[-1] if reviews_at else len(journal)
+    approvals = approvals_of(journal, nh)          # R3 (round 10): each approval line, shown in the report's section 7
 
     def of_kind(kind, more=""):
         return [line for line in nh if re.match(APPROVAL[kind] + more, line["text"], re.I)]
@@ -3245,6 +3503,8 @@ def build(args):
         elif not same_body(pr["body"], read(body_path, "PR body")):
             missing.append("the PR body on the forge (pr-view.json `body`) differs from $EV/pr-body.md: run `gh pr edit "
                            "<n> --body-file \"$EV/pr-body.md\"`, save pr-view.json again, run done_check.py again")
+    # R9 (round 10): on a public repo the visibility read and a clean PII scan come before anything is published
+    missing += pii_problems(args.ev, args.journal, journal_text, nh, config, args.no_forge is None)
     if why_not_shown:
         blockers.append(f"no CI check is shown to run the test suite: {why_not_shown}")
         if mode != "full":
@@ -3353,7 +3613,9 @@ def build(args):
                            for f in seen.get("findings_verified") or [])):
                 missing.append(f"a tier XS reviewer found PLAN-TEST ({os.path.basename(path)}): the task goes back to "
                                "station 1 as tier M (SKILL.md, tier table)")
-        # B9: tier XS pushes no evidence branch, so its PR body carries the receipt's sha256 and the decision lines
+        # B5 (round 10, Grok C10): tier XS stages receipt, oracle, mutants and the review checks for its evidence branch
+        missing += xs_evidence_missing(args.ev, args.receipt, [str(seat.get("check_file") or "") for seat in seats])
+        # B9: the PR body carries the receipt's sha256 and the decision lines (the record beside the evidence branch)
         if args.no_forge is None:
             body_path = os.path.join(args.ev, "pr-body.md")
             body = read(body_path, "PR body") if os.path.isfile(body_path) else ""
@@ -3510,9 +3772,31 @@ def build(args):
         if area in NO_AUTO_MERGE_AREAS:
             blockers.append(f"area {area} (production.md §4)")
     reasons = re.search(r"^tier reasons:(.*)$", receipt, re.M)
-    for area in sorted(set(PROMOTED.findall(reasons.group(1) if reasons else ""))):
+    promoted = sorted(set(PROMOTED.findall(reasons.group(1) if reasons else "")))
+    for area in promoted:
         blockers.append(f"area {area}, promoted by the plan (production.md §4)")
     blockers += merge_risk(receipt)
+    # R7 (round 10): a migration rehearsed on fewer rows than data_rehearsal_rows says nothing of the production lock
+    if NOT_AT_VOLUME.search(receipt) and not any(b.startswith("merge risk DATA: cannot tell") for b in blockers):
+        blockers.append("merge risk DATA: cannot tell (lock: not measured at production volume): a human merges")
+    # R5 (round 10): a store critical the scoped diff does not touch is no gate BLOCK, but never auto-merged, and a
+    # human takes it on as its own task (`needs_human: fix pre-existing store issue <id> in its own task`)
+    for found in STORE_PRE.finditer(receipt):
+        # each id as gate_receipt.py prints it, `<CODE> <path>:<line>`, joined by `, ` (E3, C4)
+        ids = list(dict.fromkeys(i.strip() for i in re.split(r",\s+", found.group(1).strip()) if i.strip()))
+        blockers.append(f"store: pre-existing critical (not this diff): {', '.join(ids)[:200]}: a human merges")
+        unread = [i for i in ids if not STORE_ID.match(i)]
+        if not ids or unread:
+            missing.append(f"store: the receipt's pre-existing critical line names no store_check id "
+                           f"(`{(', '.join(unread) or found.group(1).strip())[:80]}`): gate again")
+        for sid in ids:
+            if sid not in unread and not any(
+                    re.match(rf"fix pre-existing store issue {re.escape(sid)} in its own task(?:\s|$)", line["text"])
+                    for line in nh):
+                missing.append(f"store: pre-existing critical {sid} (not this diff): no `needs_human: fix pre-existing "
+                               f"store issue {sid} in its own task` line hands it to a human (store.md, gate.md)")
+    # R6 (round 10): the areas whose change a human watches after the merge, DATA only when promoted
+    watched = sorted((set(areas) & set(WATCH_AREAS)) | ({"DATA"} & set(promoted) & set(areas)))
     for_human, _foreign, unreadable = selfcheck_for_human(args.ev)        # D (r8): a request sentence for the human
     if unreadable:
         blockers.append(f"for the human: {unreadable}: a human merges")
@@ -3522,13 +3806,13 @@ def build(args):
     if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
         blockers.append("PERF: indicative (production.md §5)")
     watches = [line for line in nh if WATCH.match(line["text"]) and line["closed_by"] is None]   # the open hand-over
-    if set(areas) & set(WATCH_AREAS) and watches and not any(WATCH_ABORT.search(line["text"]) for line in watches):
+    if watched and watches and not any(WATCH_ABORT.search(line["text"]) for line in watches):
         # r9 (F5): the watch is handed over with the threshold that stops it (production.md §5)
         missing.append(f"the post-merge watch line ({', '.join(line['id'] for line in watches)}) names no threshold: "
                        "write it as `needs_human: post-merge watch of <signals> for <duration> — abort when <metric> "
                        "<threshold>`, the threshold of `abort when:` in the PR body's `## Operations` section")
-    if set(areas) & set(WATCH_AREAS) and not any(WATCH.match(line["text"]) for line in nh):
-        missing.append(f"area {' and '.join(sorted(set(areas) & set(WATCH_AREAS)))}: no `needs_human: post-merge watch "
+    if watched and not any(WATCH.match(line["text"]) for line in nh):
+        missing.append(f"area {' and '.join(watched)}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
     for area, done_elsewhere in sorted(elsewhere.items()):
         if glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
@@ -3591,8 +3875,8 @@ def build(args):
                                f"{values.get(item, '(absent)')}, not ok (ui.md §3), and no closed "
                                f"`needs_human: measure {item} …` or `needs_human: UI measures for …`")
     # B7 (Grok C8): a store build whose diff touches sign-in needs the store reviewer's demo account (a human's)
-    store = re.search(r"^store:\s*(.*)$", receipt, re.M)
-    if store and not store.group(1).strip().lower().startswith("not applicable"):
+    store = re.search(r"^store:(?![ \t]*pre-existing critical\b)[ \t]*(.*)$", receipt, re.M)   # R5: its own line
+    if (store and not store.group(1).strip().lower().startswith("not applicable")) or STORE_PRE.search(receipt):
         base_sha, head_sha = receipt_base(receipt), (receipt_head.group(1) if receipt_head else args.head)
         sign_in, unreadable = touches_sign_in(resolved, base_sha, head_sha)
         demo = [line for line in nh if DEMO_ASKED.match(line["text"])]
@@ -3834,7 +4118,7 @@ def build(args):
     if args.verdict:
         for problem in report_problems(os.path.join(args.ev, "report.md"), receipt_tier, first_line,
                                        one_challenger(journal_text), report_language(config, journal),
-                                       state == "blocked", any_standin, slug, resolved):
+                                       state == "blocked", any_standin, slug, resolved, approvals):
             blockers.append(f"report: {problem}")
     return {"report": "NOT DONE" if missing else "DONE", "report_first_line": first_line,
             # B6: the `handover:` line's token: DONE_WITH_WATCH keeps a later session from reading a held watch as done
@@ -3852,25 +4136,52 @@ def build(args):
             "merged_result": merged["result"], "receipt_declared": declared,
             "needs_human": [{"id": line["id"], "text": line["text"], "closed_by": line["closed_by"]} for line in nh],
             "needs_human_open": [f"{line['id']}: {line['text']}" for line in nh if line["closed_by"] is None],
-            "unblocked_unknown_ids": unknown_ids, "unblocked_without_id": without_id,
+            "unblocked_unknown_ids": unknown_ids, "unblocked_without_id": without_id, "approvals": approvals,
             "red_signal_amended": amended}
 
 
 def pii_scan(paths):
-    """`done_check.py pii-scan PATH…` (B9; handover.md, "Evidence bundle"): every text file of the paths (a directory
-    is walked) is read with _secrets.pii_hits; prints `<file>:<line> <kind>` per hit, never the value. Images are
-    not read (an image with personal data is never pushed: handover.md); UTF-16/32 with a BOM and gzip are decoded.
-    Exit 0 no hit, 1 a hit, 2 a path that is missing, a file that cannot be read as text (no hit found), or a
-    _secrets.py without pii_hits."""
+    """`done_check.py pii-scan [--log FILE] PATH…` (B9; handover.md, "Evidence bundle"): every text file of the paths
+    (a directory is walked) is read with _secrets.pii_hits; prints `<file>:<line> <kind>` per hit, never the value.
+    Images are not read (an image with personal data is never pushed: handover.md); UTF-16/32 with a BOM and gzip are
+    decoded. Exit 0 no hit, 1 a hit, 2 a path that is missing, a file that cannot be read as text (no hit found), a
+    log that cannot be written, or a _secrets.py without pii_hits.
+
+    --log FILE (R9, round 10; `$EV/pii-scan.jsonl`): one JSON line is appended per scan, {"tool": "done_check.py
+    pii-scan", "time": <epoch seconds>, "exit": <code>, "files": [{"path", "name", "sha256", "readable", "hits"}]}:
+    the build of done_check reads it to tell what was scanned clean, in which form (sha256), and when."""
+    log = None
+    if "--log" in paths:
+        at = paths.index("--log")
+        if at + 1 >= len(paths) or paths[at + 1].startswith("--"):
+            print("error: --log takes the file the scan record is appended to ($EV/pii-scan.jsonl)", file=sys.stderr)
+            return 2
+        log, paths = paths[at + 1], paths[:at] + paths[at + 2:]
+    started = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    code, files = pii_scan_files(paths)
+    if log is not None:
+        record = {"tool": "done_check.py pii-scan", "time": started, "exit": code, "files": files}
+        try:
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as err:
+            print(f"error: cannot append the scan record to {log}: {err.strerror}: nothing may be pushed",
+                  file=sys.stderr)
+            return 2
+    return code
+
+
+def pii_scan_files(paths):
+    """(exit code, [{"path", "name", "sha256", "readable", "hits"}] of the files read) of pii_scan."""
     try:
         import _secrets
         hits_of = _secrets.pii_hits
     except (ImportError, AttributeError) as err:
         print(f"error: _secrets.py has no pii_hits ({type(err).__name__}): nothing may be pushed", file=sys.stderr)
-        return 2
+        return 2, []
     if not paths:
         print("error: pii-scan takes the bundle directory and any other file to scan", file=sys.stderr)
-        return 2
+        return 2, []
     files = []
     for path in paths:
         if os.path.isdir(path):
@@ -3879,10 +4190,14 @@ def pii_scan(paths):
             files.append(path)
         else:
             print(f"error: {path} does not exist", file=sys.stderr)
-            return 2
-    found, unread = 0, []
+            return 2, []
+    found, unread, records = 0, [], []
     for path in files:
-        text = pii_text(raw(path), path)
+        data = raw(path)
+        text = pii_text(data, path)
+        record = {"path": os.path.abspath(path), "name": os.path.basename(path),
+                  "sha256": hashlib.sha256(data).hexdigest(), "readable": text is not None, "hits": 0}
+        records.append(record)
         if text is None:
             unread.append(path)
             print(f"{path}: cannot be read as text (not a real image, not UTF-8/16/32, not gzip of text): "
@@ -3891,8 +4206,9 @@ def pii_scan(paths):
         for number, kind in hits_of(text):
             print(f"{path}:{number} {kind}")
             found += 1
+            record["hits"] += 1
     print(f"{found} hit(s) in {len(files)} file(s)" + (f", {len(unread)} unreadable" if unread else ""), file=sys.stderr)
-    return 1 if found else 2 if unread else 0
+    return (1 if found else 2 if unread else 0), records
 
 
 IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),

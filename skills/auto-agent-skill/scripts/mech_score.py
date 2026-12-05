@@ -35,11 +35,27 @@ error.
 Every summary on the `store:` line counts: the tracked files' and each
 `merged manifest:` one.
 
-A Critical finding on a CLEAR receipt is an error, except a SEC-001 or
+A Critical finding on a scored receipt (CLEAR, or BLOCKED only on a lock or
+area evidence) is an error, except a SEC-001 or
 SEC-002 hit that the receipt names on a `SEC-00<n> confirmed by a human:
-<path>:<line> (N<k>)` line. A secret scanner that did not run is a blocking
-reason of the receipt (gate.md step 3), never a deduction here: a CLEAR
-receipt whose `secret scanner:` line says `not run` is an error.
+<path>:<line> (N<k>)` line, and a DATA-002 hit (a migration that drops or
+renames a column, R8) that a human set aside, named on a `DATA-002 confirmed
+by a human: <path>:<line> (N<k>)` line. A DATA-002 that a merged expand step
+clears is an `info` line of the static file (`expand=<slug|#n>`) and costs
+nothing.
+A store critical is counted only on a scored receipt (CLEAR, or BLOCKED only
+on a lock or area evidence; on any other the score is 0 and usable, exit 0):
+there it is an error, as a static critical is. R5, mode scoped: a
+pre-existing critical in a file the diff does not touch is not on the
+`store:` line's counts but on its own line `store: pre-existing critical (not
+this diff): <ids>` (a merge blocker of done_check, not a gate block); that
+line is not read as a summary, and on a receipt not in mode scoped it is an
+error.
+A `store: did not run` line is read (an UNVERIFIED receipt's) and is an
+error only on a scored receipt. A secret scanner that did not run is a
+blocking reason of the receipt (gate.md step 3; area evidence a human runs,
+so a waiting receipt may carry it), never a deduction here: a CLEAR receipt
+whose `secret scanner:` line says `not run` is an error.
 
 Prints one JSON object: `mechanical`, `computed`, `state`, `deductions`,
 `counts`, `errors`. Save it as `$EV/mech-score.json`.
@@ -55,10 +71,13 @@ import os
 import re
 import sys
 
-CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002"}
-FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base)=(\S+))?$")
+CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002", "DATA-002"}
+FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base|expand)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
-SEC_OK = re.compile(r"^(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
+# R8 (round 10): a DATA-002 hit a human set aside (gate_receipt.py --data002-set-aside) is named the same way.
+SEC_OK = re.compile(r"^(SEC-00[12]|DATA-002) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
+# R5 (round 10): the receipt line of store criticals in files the diff does not touch (scoped mode only).
+STORE_PRE = re.compile(r"^store: pre-existing critical \(not this diff\):\s*\S")
 # One store summary; the receipt's `store:` line holds one for the tracked files and, when step 7 built the app,
 # `· merged manifest: <summary>[; <summary>…]` (gate_receipt.py). Every summary counts.
 STORE = re.compile(r"(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)")
@@ -140,8 +159,9 @@ def main(argv):
     elif summary is not None and tuple(int(n) for n in on_receipt.groups()) != summary:
         errors.append("receipt: its `static checks:` numbers differ from the static file")
 
-    store_line = next((line for line in lines if line.startswith("store:")), None)
-    store = {"warn": 0, "pre_existing": 0, "unresolved": 0}
+    store_line = next((line for line in lines if line.startswith("store:") and not line.startswith("store: pre-existing ")),
+                      None)
+    store = {"warn": 0, "pre_existing": 0, "unresolved": 0, "critical": 0}
     if store_line is None:
         errors.append("receipt: no `store:` line")
     else:
@@ -151,11 +171,13 @@ def main(argv):
             match = STORE.fullmatch(part)
             if part == "not applicable":
                 continue
+            if re.fullmatch(r"did not run(?: \(exit \S+\))?", part):
+                store["did_not_run"] = True     # an UNVERIFIED receipt's line; on a CLEAR one an error (below)
+                continue
             if not match:
                 errors.append(f"receipt: cannot read the `store:` line ({part!r})")
                 continue
-            if int(match.group(1)):
-                errors.append("receipt: the store line has a critical finding; the gate cannot be CLEAR")
+            store["critical"] += int(match.group(1))
             if int(match.group(3) or 0) > int(match.group(1)):
                 errors.append(f"receipt: the store line counts more pre-existing findings than critical ones ({part!r}); "
                               "pre-existing findings are criticals")
@@ -169,11 +191,27 @@ def main(argv):
             state = "CLEAR"
         elif gate.group(1) == "BLOCKED" and any(WAITING.search(line) for line in lines):
             state = "waiting"
-    # A SEC-001 or SEC-002 hit a human confirmed as a false positive (gate.md step 3) is named on the receipt.
+    # H1 (round 10): a store critical is an error only on a scored receipt (CLEAR, or BLOCKED only on a lock or area
+    # evidence: it can hold no other blocking reason), like a static one; on any other receipt the score is 0 and
+    # usable (exit 0). R5: in mode scoped a critical in a file the diff does not touch is left out of the `store:`
+    # counts and named on `store: pre-existing critical (not this diff): <ids>` (gate_receipt.py).
+    scored = state in ("CLEAR", "waiting")
+    says = "says CLEAR" if state == "CLEAR" else "says lock or area evidence is the only blocking reason"
+    if scored and store.get("did_not_run"):
+        errors.append(f"receipt: the store checks did not run but the receipt {says}")
+    if scored and store["critical"]:
+        errors.append("receipt: the store line has a critical finding; the gate cannot be CLEAR"
+                      if state == "CLEAR" else f"receipt: the store line has a critical finding but the receipt {says}")
+    if any(map(STORE_PRE.match, lines)) and (not gate or gate.group(2) != "scoped"):
+        errors.append("receipt: a `store: pre-existing critical (not this diff)` line on a receipt not in mode scoped")
+    # A SEC-001 or SEC-002 hit a human confirmed as a false positive (gate.md step 3), and a DATA-002 hit a human
+    # set aside, are named on the receipt.
     confirmed = {m.groups() for m in map(SEC_OK.match, lines) if m}
     unconfirmed = [f for f in counts.pop("critical_at", []) if f not in confirmed]
-    if state == "CLEAR" and unconfirmed:
-        errors.append("static file has a critical finding but the receipt says CLEAR")
+    if scored and unconfirmed:
+        errors.append(f"static file has a critical finding but the receipt {says}")
+    # A scanner that did not run is handed over as area evidence (`needs_human: run <tool> for SECRETS`): a waiting
+    # receipt may carry it; a CLEAR one may not.
     if state == "CLEAR" and any(line.startswith("secret scanner:") and "not run" in line for line in lines):
         errors.append("receipt: a secret scanner did not run but the receipt says CLEAR")
 

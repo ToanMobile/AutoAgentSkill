@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gate step 3: static checks on the lines a branch adds.
 
-Usage: static_check.py <base-sha> [<head>] [--repo DIR] [--production-path PATH]... [--json]
+Usage: static_check.py <base-sha> [<head>] [--repo DIR] [--production-path PATH]... [--journal FILE] [--json]
 
 Reads `git diff -U0 <base> <head>` of the repository at --repo DIR (default:
 the current directory; from $ROOT pass the task worktree, "$WT") and reports
@@ -12,8 +12,44 @@ secret does not end up in a log or receipt.
 
 Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file only for a
 fixture placeholder value)
-LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) LOG-001
-TEST-SKIP UI-001 ALLOW-001.
+LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) DATA-002
+(critical) LOG-001 TEST-SKIP UI-001 ALLOW-001.
+
+DATA-002 (critical; R8, expand/contract) is a migration that drops or
+renames a column or field, on a line the diff adds to a production file
+(not a test file, not docs, not a comment line):
+  SQL, in a .sql file or in a string of any language: `DROP COLUMN`,
+  `RENAME COLUMN`, an `ALTER TABLE` clause `DROP <name>` (MySQL, SQLite) or
+  `RENAME <name> TO` (PostgreSQL) unless the word after DROP/RENAME is a
+  CONSTRAINT, INDEX, KEY, PRIMARY, FOREIGN, CHECK, DEFAULT, NOT, TO …,
+  `CHANGE [COLUMN] <old> <new>` with two names, `sp_rename … 'COLUMN'`;
+  Rails `remove_column(s)`, `rename_column`, `remove_reference`,
+  `remove_belongs_to`, `remove_timestamps`; Django `RemoveField`/`RenameField`;
+  Alembic `op.drop_column`, `alter_column(… new_column_name=…)`; EF Core
+  `DropColumn`/`RenameColumn`; GRDB `.drop(column:`/`.rename(column:`;
+  Liquibase `dropColumn`/`renameColumn`;
+  in a migration file only (a folder migrations, migration, migrate, alembic,
+  liquibase, flyway, changelog(s), changesets, or a file name holding
+  `migration`): Rails `t.remove`/`t.rename`…, knex/TypeORM/Sequelize/Laravel
+  `dropColumn(s)`, `renameColumn`, `removeColumn`, `dropTimestamps`,
+  `dropSoftDeletes`…, Ecto `remove :x`/`rename table(…)`, Kotlin/Java
+  `dropColumn(`/`renameColumn(`;
+  Prisma: a model of a changed `.prisma` file that keeps fewer columns than
+  on base (a scalar field removed or renamed, or its @map changed; a
+  relation field has no column; a model removed whole is not counted),
+  reported at the HEAD line of `model <Name> {`.
+The statement is read in the HEAD file, so `ALTER TABLE t` on a context line
+and `DROP c` on an added line counts; the line reported is the one holding
+DROP/RENAME/CHANGE or the call. No `aaf:allow` marker turns it off. With
+--journal FILE (the task journal, read through _journal.py), an
+`expand_task: <slug|PR #n> — …` entry naming an expand step merged on the
+base makes every DATA-002 an `info` line `DATA-002 info path:line
+expand=<slug|#n>` (costs nothing): a PR is merged when a commit of the base
+has the subject `Merge pull request #<n> …` or one ending `(#<n>)`; a task
+when one carries the trailer `Task: <slug>` or merges `task/<slug>`. An entry
+that is not merged prints `data: expand_task <ref> is not merged on the base
+<sha>; DATA-002 stays critical`. Otherwise only a human's set-aside clears it
+(gate_receipt.py names it on the receipt).
 
 UI-001 (warn, never a blocker) is token drift: when the repository holds a
 design-token file on the head (`*tokens.json`, `theme.ts|tsx|js|mjs|cjs`,
@@ -69,7 +105,13 @@ production line: Rust `.unwrap(`, `.expect(`, `.unwrap_unchecked(`,
 Swift `try!`, `as!` and an implicitly unwrapped `Type!` after a `:` (a
 declaration or a parameter), TypeScript's non-null `!` before `.`, `[` or
 `(` (`a!.b`, `m.get(k)![0]`, `f!()`). Only the code of the line counts:
-string literals and comments are left out. A test file is exempt (a file
+string literals and comments are left out, read in the whole HEAD file
+(round 10): a line inside a block comment (nested in Rust, Kotlin and
+Swift), a Rust or Swift/Kotlin multi-line string, a Rust raw string or a
+TypeScript template literal is no code, while the code inside a string
+interpolation (`${a!.b}` in TypeScript and Kotlin, `\\(x!)` in Swift) is.
+When that reading does not close at the end of the file, each line is read
+alone (as before). A test file is exempt (a file
 named by --production-path is not one), and so is a line inside a Rust
 file's `#[cfg(test)]` module on the head (read as oracle.py reads those
 modules); comment lines and docs never match.
@@ -162,6 +204,7 @@ UNWRAP = [
     ((".swift",), re.compile(r"\btry!|\bas!|:\s*(?:\[[^\]\n]*\]|[A-Za-z_][\w.]*(?:<[^>\n]*>)?)!(?![=\w.(])")),
     ((".ts", ".tsx", ".mts", ".cts"), re.compile(r"(?<=[\w)\]$])!(?=[.\[(])")),
 ]
+UNWRAP_EXT = tuple(ext for exts, _rx in UNWRAP for ext in exts)
 # A marker that silences a SAST tool the gate runs (gate.md step 3): each is reported like an aaf:allow marker.
 SAST_MARKERS = [
     ("nosec", re.compile(r"(?i)(?:#|//|/\*)\s*#?\s*nosec(?![\w-])")),                     # bandit, gosec
@@ -398,6 +441,363 @@ def code_lines(path, text):
     return "\n".join(out)
 
 
+# ---- ERR-UNWRAP: the code of a whole file (round 10, H2) -----------------------------------------------------------
+# The four languages of UNWRAP, read over the whole HEAD file so that a line inside a block comment, a multi-line
+# string or a template literal is not code, while the code of an interpolation inside a string is (`${a!.b}`,
+# `"\(x!)"`, `"${y!!}"`): a force there crashes the same way.
+NESTED_COMMENT = (".rs", ".kt", ".kts", ".swift")       # `/* /* */ */` nests in these
+TEMPLATE_EXT = (".ts", ".tsx", ".mts", ".cts")
+
+
+def _blank(out, a, b):
+    for k in range(a, b):
+        if out[k] != "\n":
+            out[k] = " "
+
+
+def unwrap_code(path, text):
+    """`text` (a whole file of an UNWRAP language) with comments and string literals blanked, line breaks and
+    columns kept; the code of a string interpolation is kept as code. Returns (code, closed): `closed` is False
+    when a comment or string is still open at the end of the file (the reading lost its way)."""
+    out, n, i = list(text), len(text), 0
+    rust, kotlin, swift = path.endswith(".rs"), path.endswith((".kt", ".kts")), path.endswith(".swift")
+    ts = path.endswith(TEMPLATE_EXT)
+    nested = path.endswith(NESTED_COMMENT)
+    # A frame: ["code", closer, depth] (closer None at top level; ")" or "}" inside an interpolation),
+    # ["block", depth], or ["str", close, escape, interpolation opener, multi-line].
+    stack = [["code", None, 0]]
+    while i < n:
+        top = stack[-1]
+        kind = top[0]
+        if kind == "block":
+            if text.startswith("*/", i):
+                _blank(out, i, i + 2)
+                i += 2
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+            elif nested and text.startswith("/*", i):
+                _blank(out, i, i + 2)
+                i += 2
+                top[1] += 1
+            else:
+                _blank(out, i, i + 1)
+                i += 1
+            continue
+        if kind == "str":
+            close, esc, interp, multi = top[1], top[2], top[3], top[4]
+            if text.startswith(close, i):
+                _blank(out, i, i + len(close))
+                i += len(close)
+                stack.pop()
+            elif text[i] == "\n" and not multi:
+                stack.pop()                                  # an unclosed one-line string ends with its line
+            elif interp and text.startswith(interp, i):
+                _blank(out, i, i + len(interp))
+                i += len(interp)
+                stack.append(["code", "}" if interp.endswith("{") else ")", 0])
+            elif esc and text.startswith(esc, i):
+                end = min(n, i + len(esc) + 1)
+                _blank(out, i, end)
+                i = end
+            else:
+                _blank(out, i, i + 1)
+                i += 1
+            continue
+        # code
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            _blank(out, i, j)
+            i = j
+            continue
+        if text.startswith("/*", i):
+            _blank(out, i, i + 2)
+            i += 2
+            stack.append(["block", 1])
+            continue
+        if top[1] is not None:                              # inside an interpolation
+            opener = "{" if top[1] == "}" else "("
+            if c == top[1] and top[2] == 0:
+                _blank(out, i, i + 1)
+                i += 1
+                stack.pop()
+                continue
+            if c == opener:
+                top[2] += 1
+            elif c == top[1]:
+                top[2] -= 1
+        frame = None
+        if rust:
+            raw = re.match(r"(?<![\w])b?r(#*)\"", text[i:i + 260]) if c in "br" and (i == 0 or not (
+                text[i - 1].isalnum() or text[i - 1] == "_")) else None
+            if raw:
+                frame, length = ["str", '"' + raw.group(1), None, None, True], len(raw.group(0))
+            elif c == '"':
+                frame, length = ["str", '"', "\\", None, True], 1
+            elif c == "'":
+                literal = re.match(r"'(?:\\.[^'\n]{0,8}|[^\\'\n])'", text[i:i + 12])
+                if literal:
+                    _blank(out, i, i + len(literal.group(0)))
+                    i += len(literal.group(0))
+                    continue
+        elif kotlin:
+            if text.startswith('"""', i):
+                frame, length = ["str", '"""', None, "${", True], 3
+            elif c == '"':
+                frame, length = ["str", '"', "\\", "${", False], 1
+            elif c == "'":
+                literal = re.match(r"'(?:\\.[^'\n]{0,8}|[^\\'\n])'", text[i:i + 12])
+                if literal:
+                    _blank(out, i, i + len(literal.group(0)))
+                    i += len(literal.group(0))
+                    continue
+        elif swift:
+            found = re.match(r"(#*)(\"\"\"|\")", text[i:i + 260]) if c in '#"' else None
+            if found:
+                hashes, quotes = found.group(1), found.group(2)
+                frame = ["str", quotes + hashes, "\\" + hashes, "\\" + hashes + "(", quotes == '"""']
+                length = len(found.group(0))
+        elif ts:
+            if c == "`":
+                frame, length = ["str", "`", "\\", "${", True], 1
+            elif c in "'\"":
+                frame, length = ["str", c, "\\", None, False], 1
+        if frame:
+            _blank(out, i, i + length)
+            i += length
+            stack.append(frame)
+            continue
+        i += 1
+    return "".join(out), len(stack) == 1
+
+
+# ---- DATA-002: a migration that drops or renames a column (round 10, R8) --------------------------------------------
+# Expand/contract: a column or field the old code still reads is dropped or renamed only after an earlier, merged
+# task expanded the schema (`expand_task:` in the journal); otherwise the finding is critical.
+DATA_SQL_EXT = (".sql", ".ddl", ".psql", ".pgsql", ".mysql", ".sqlite")
+DATA_DIRS = {"migrations", "migration", "migrate", "alembic", "liquibase", "flyway", "changelog", "changelogs",
+             "changesets"}
+# SQL, on any production line (a .sql file, or SQL in a string of any language: Room, Doctrine, TypeORM, raw).
+SQL_DROP_RENAME = re.compile(r"(?i)\b(?:DROP|RENAME)\s+COLUMN\b|\bsp_rename\b[^;\n]*,\s*N?'COLUMN'")
+SQL_ALTER = re.compile(r"(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"
+                       r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+)(?:\s*\.\s*(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+))*")
+# The clauses of ALTER TABLE that are no column: a bare `DROP <name>` (MySQL, SQLite) or `RENAME <name> TO`
+# (PostgreSQL) names a column unless one of these words follows.
+SQL_NOT_COLUMN = {"CONSTRAINT", "INDEX", "KEY", "PRIMARY", "FOREIGN", "CHECK", "PARTITION", "DEFAULT", "NOT",
+                  "IDENTITY", "EXPRESSION", "TRIGGER", "ROW", "SYSTEM", "PERIOD", "UNIQUE", "FULLTEXT", "SPATIAL",
+                  "STATISTICS", "ATTRIBUTE", "TO", "AS", "COLUMNSTORE", "CLUSTERED", "NONCLUSTERED", "COLUMN"}
+SQL_IDENT = r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+)"
+# Migration DSLs whose names say what they do, in any production file of their language.
+DATA_CALLS = [
+    ((".rb",), re.compile(r"\b(?:remove_column|remove_columns|rename_column|remove_reference|remove_references|"
+                          r"remove_belongs_to|remove_timestamps)\b")),
+    ((".py",), re.compile(r"\b(?:RemoveField|RenameField)\s*\(|\b(?:op|batch_op)\s*\.\s*drop_column\s*\(|"
+                          r"\.\s*alter_column\s*\([^)]*\bnew_column_name\s*=")),
+    ((".cs",), re.compile(r"\.\s*(?:DropColumn|RenameColumn)\s*(?:<[^>\n]*>)?\s*\(")),
+    ((".swift",), re.compile(r"\.\s*(?:drop|rename)\s*\(\s*column\s*:")),
+    ((".xml", ".yaml", ".yml", ".json"), re.compile(r"<\s*(?:dropColumn|renameColumn)\b|[\"']?\b(?:dropColumn|"
+                                                    r"renameColumn)[\"']?\s*:")),
+]
+# Names a UI or a data grid may use too: only in a migration file (a migrations/migrate/alembic… folder, or a file
+# whose name holds `migration`).
+DATA_CALLS_IN_MIGRATIONS = [
+    ((".rb",), re.compile(r"\bt\s*\.\s*(?:remove|rename|remove_references?|remove_belongs_to|remove_timestamps)\b")),
+    ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".php"),
+     re.compile(r"(?:\.|->)\s*(?:dropColumns?|renameColumn|removeColumn|dropTimestamps(?:Tz)?|dropSoftDeletes(?:Tz)?|"
+                r"dropRememberToken|dropMorphs|dropNullableMorphs)\s*\(")),
+    ((".ex", ".exs"), re.compile(r"^\s*(?:remove|remove_if_exists)\s+:\w+|\brename\s+table\s*\(", re.M)),
+    ((".kt", ".kts", ".java"), re.compile(r"\b(?:dropColumn|renameColumn)\s*\(")),
+]
+PRISMA_BLOCK = re.compile(r"^\s*(model|type|enum|view)\s+(\w+)\s*\{", re.M)
+
+
+def is_migration_path(path):
+    parts = path.split("/")
+    return any(p.lower() in DATA_DIRS for p in parts[:-1]) or "migration" in parts[-1].lower()
+
+
+def sql_blank(text):
+    """SQL `text` with `--` and `/* */` comments blanked (line breaks kept); quoted names and strings stay."""
+    out, i, n = list(text), 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            j = text.find(c, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if text.startswith("--", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = " " * (j - i)
+            i = j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            _blank(out, i, j)
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _top_commas(text):
+    """Offsets of the commas of `text` outside brackets and quotes."""
+    found, depth, i, n = [], 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            j = text.find(c, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "," and depth <= 0:
+            found.append(i)
+        i += 1
+    return found
+
+
+def sql_column_changes(text, stop=";"):
+    """Offsets in `text` (comments already blanked) where a statement drops or renames a column. An ALTER TABLE
+    statement ends at the first character of `stop` (`;`, and in a file of another language the quote that ends
+    the string holding it)."""
+    hits = {m.start() for m in SQL_DROP_RENAME.finditer(text)}
+    for alter in SQL_ALTER.finditer(text):
+        ends = [k for k in (text.find(ch, alter.end()) for ch in stop) if k >= 0]
+        end = min(ends) if ends else len(text)
+        body_start = alter.end()
+        body = text[body_start:end]
+        starts = [0] + [k + 1 for k in _top_commas(body)]
+        for s in starts:
+            clause = re.match(r"\s*", body[s:])
+            at = s + clause.end()
+            rest = body[at:]
+            m = re.match(r"(?i)(DROP|RENAME|CHANGE)\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(" + SQL_IDENT + r")"
+                         r"(?:\s+(" + SQL_IDENT + r"))?", rest)
+            if not m:
+                continue
+            verb, first, second = m.group(1).upper(), m.group(2), m.group(3)
+            bare = first.strip("\"`[]").upper()
+            if verb in ("DROP", "RENAME") and bare in SQL_NOT_COLUMN and \
+                    not re.match(r"(?i)(?:DROP|RENAME)\s+COLUMN\b", rest):
+                continue
+            if verb == "RENAME" and not re.match(r"(?i)RENAME\s+(?:COLUMN\s+)?" + SQL_IDENT + r"\s+TO\b", rest):
+                continue
+            if verb == "CHANGE":
+                if not second or first.strip("\"`[]").lower() == second.strip("\"`[]").lower():
+                    continue
+            hits.add(body_start + at)
+    return sorted(hits)
+
+
+def prisma_fields(text):
+    """{model: ({column}, line of `model X {`)} of a Prisma schema: a field's column is its `@map("…")` or its
+    name; a relation field (its type is a model of the schema, or it carries @relation) has no column."""
+    blocks, models = [], set()
+    for m in PRISMA_BLOCK.finditer(text):
+        if m.group(1) == "model":
+            models.add(m.group(2))
+        close = text.find("\n}", m.end())
+        close = len(text) if close < 0 else close
+        blocks.append((m.group(1), m.group(2), text.count("\n", 0, m.start()) + 1, text[m.end():close]))
+    fields = {}
+    for kind, name, line, body in blocks:
+        if kind != "model":
+            continue
+        columns = set()
+        for raw in body.split("\n"):
+            code = raw.split("//", 1)[0].strip()
+            f = re.match(r"(\w+)\s+(\w+)(\[\])?(\?)?(.*)$", code)
+            if not f or code.startswith("@@"):
+                continue
+            if f.group(2) in models or "@relation" in f.group(5):
+                continue
+            mapped = re.search(r"@map\(\s*(?:name\s*:\s*)?\"([^\"]+)\"", f.group(5))
+            columns.add(mapped.group(1) if mapped else f.group(1))
+        fields[name] = (columns, line)
+    return fields
+
+
+def show(rev, path):
+    done = subprocess.run(["git", "-C", REPO, "show", f"{rev}:{path}"], capture_output=True)
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+
+
+DATA_HINT = re.compile(r"(?i)drop|renam|remov|change")
+
+
+def data_changes(head, path, added):
+    """HEAD line numbers, among `added` (the lines the diff adds), where `path` drops or renames a column
+    (DATA-002): SQL anywhere (a comment aside), a migration DSL call by its language (some only in a migration
+    file)."""
+    sql = path.lower().endswith(DATA_SQL_EXT)
+    calls = [rx for exts, rx in DATA_CALLS if path.lower().endswith(exts)]
+    if is_migration_path(path):
+        calls += [rx for exts, rx in DATA_CALLS_IN_MIGRATIONS if path.lower().endswith(exts)]
+    text = show(head, path)
+    if text is None:
+        return []
+    if sql:
+        code = sql_blank(text)
+    else:   # a comment line is no statement; SQL sits in a string here, so strings stay
+        code = "\n".join(" " * len(l) if is_comment(l) else l for l in text.split("\n"))
+    offsets = sql_column_changes(code, stop=";" if sql else ";\"'`")
+    offsets += [m.start() for rx in calls for m in rx.finditer(code)]
+    return sorted({code.count("\n", 0, o) + 1 for o in offsets} & set(added))
+
+
+def prisma_dropped(base, head, old_path, path):
+    """[(HEAD line of `model X {`, [columns])] for each model of the Prisma schema `path` that keeps fewer columns
+    than it had on base (a field removed, renamed, or its @map changed). A model removed whole is not counted."""
+    before, after = show(base, old_path), show(head, path)
+    if before is None or after is None:
+        return []
+    old, new = prisma_fields(before), prisma_fields(after)
+    found = []
+    for model in sorted(new):
+        if model in old:
+            gone = sorted(old[model][0] - new[model][0])
+            if gone:
+                found.append((new[model][1], gone))
+    return sorted(found)
+
+
+EXPAND_REF = re.compile(r"^(?:PR\s*#(\d+)|#(\d+)|([a-z0-9][a-z0-9-]{0,39}))(?=\s|$)")
+
+
+def expand_refs(journal_text):
+    """The refs of the journal's `expand_task:` entries, in order: ("pr", n) or ("slug", slug) (_journal's entry
+    reader: an `expand_task:` inside another entry's continuation line is no entry)."""
+    import _journal  # noqa: E402
+    refs = []
+    for prefix, text in _journal.journal_entries(journal_text):
+        if prefix != "expand_task":
+            continue
+        m = EXPAND_REF.match(text.split("\n", 1)[0].strip())
+        if m:
+            refs.append(("pr", m.group(1) or m.group(2)) if (m.group(1) or m.group(2)) else ("slug", m.group(3)))
+    return refs
+
+
+def expand_merged(base, ref):
+    """True when the expand step `ref` is merged on `base` (an ancestor of the diff's base): a PR by its merge or
+    squash subject (`Merge pull request #<n> `, `… (#<n>)`), a task by its commit trailer `Task: <slug>` or the
+    merge of its branch `task/<slug>`."""
+    kind, value = ref
+    if kind == "pr":
+        subjects = git("log", "--format=%s", base)
+        return re.search(r"(?m)^Merge pull request #" + value + r"\b|\(#" + value + r"\)\s*$", subjects) is not None
+    bodies = git("log", "--format=%B%x00", base)
+    slug = re.escape(value)
+    return re.search(r"(?m)^Task:[ \t]*" + slug + r"[ \t]*$|^Merge (?:pull request #\d+ from \S*?|branch '(?:\S*/)?)"
+                     r"task/" + slug + r"(?:'|\s|$)", bodies) is not None
+
+
 def rust_test_lines(head, path, cache):
     """HEAD line numbers inside the `#[cfg(test)]` modules of a Rust file (oracle.py's reading of them)."""
     if path not in cache:
@@ -411,12 +811,28 @@ def rust_test_lines(head, path, cache):
     return cache[path]
 
 
-def unwrap_hit(path, text):
-    """True when the code part of the line forces a value out (ERR-UNWRAP)."""
+def unwrap_lines(head, path, cache):
+    """The HEAD file `path` as code lines for ERR-UNWRAP (unwrap_code over the whole file); None when it cannot be
+    read or its reading does not close at the end of the file (each line is then read alone, code_only)."""
+    if path not in cache:
+        text = show(head, path)
+        code, closed = unwrap_code(path, text) if text is not None else ("", False)
+        cache[path] = (text.split("\n"), code.split("\n")) if closed else None
+    return cache[path]
+
+
+def unwrap_hit(path, text, line_no=None, lines=None):
+    """True when the code part of the line forces a value out (ERR-UNWRAP). With `lines` (unwrap_lines of the
+    HEAD file) the line is read in its file: a line inside a block comment, a multi-line string or a template
+    literal is no code, the code of a string interpolation is (H2, round 10); without, the line is read alone."""
     rules = [rx for exts, rx in UNWRAP if path.endswith(exts)]
     if not rules:
         return False
-    code = code_only(path, text)
+    code = None
+    if lines and line_no and line_no <= len(lines[0]) and lines[0][line_no - 1].rstrip("\r") == text:
+        code = lines[1][line_no - 1]
+    if code is None:
+        code = code_only(path, text)
     return any(rx.search(code) for rx in rules)
 
 
@@ -477,10 +893,45 @@ def ui_literal(text):
     return False
 
 
+class Unreadable(Exception):
+    """--journal cannot be read (exit 1)."""
+
+
+def expand_data(findings, base, journal):
+    """R8: with --journal, every DATA-002 finding becomes `info` with `expand=<slug|#n>` when an `expand_task:` entry
+    names an expand step merged on `base` (the first such entry); the lines for entries that are not merged.
+    Without --journal, or with no merged entry, DATA-002 stays critical."""
+    data = [f for f in findings if f["rule"] == "DATA-002"]
+    if not journal:
+        return []
+    import _journal  # noqa: E402
+    text = _journal.read_journal(journal)
+    if text is None:
+        raise Unreadable(f"--journal {journal}: cannot be read")
+    if not data:
+        return []
+    notes, merged = [], None
+    short = git("rev-parse", "--short=12", base).strip()
+    for kind, value in expand_refs(text):
+        shown = f"#{value}" if kind == "pr" else value
+        if expand_merged(base, (kind, value)):
+            merged = merged or shown
+        else:
+            notes.append(f"data: expand_task {'PR ' if kind == 'pr' else ''}{shown} is not merged on the base "
+                         f"{short}; DATA-002 stays critical")
+    if merged:
+        for f in data:
+            f["severity"], f["expand"] = "info", merged
+        return []
+    return notes
+
+
 def check(base, head, production=frozenset()):
     findings, suppressions = [], 0
     opener = {}  # path -> (line_no of the last line seen, text of the pending opener line)
-    base_files, rust_tests = {}, {}
+    base_files, rust_tests, unwrap_files = {}, {}, {}
+    data_lines, data_hint = {}, set()  # DATA-002: path -> {added line numbers}; the paths worth reading
+    OLD_PATH.clear()
     tokens = None   # the design-token files on head, read once when a UI file has an added line
 
     for path, line_no, text in added_lines(base, head):
@@ -501,6 +952,10 @@ def check(base, head, production=frozenset()):
         doc = path.lower().endswith(DOC_EXT)
         test = is_test(path) and path not in production
         comment = is_comment(text)
+        if not doc and not test:
+            data_lines.setdefault(path, set()).add(line_no)
+            if not comment and DATA_HINT.search(text):
+                data_hint.add(path)
         prose = doc or comment
         allowed = suppressed_rules(text)
 
@@ -538,7 +993,8 @@ def check(base, head, production=frozenset()):
                 )
             if hit:
                 report("ERR-001", "critical", allowed)
-            if not test and unwrap_hit(path, text) and not (
+            if not test and UNWRAP_EXT and path.endswith(UNWRAP_EXT) and unwrap_hit(
+                    path, text, line_no, unwrap_lines(head, path, unwrap_files)) and not (
                     path.endswith(".rs") and line_no in rust_test_lines(head, path, rust_tests)):
                 report("ERR-UNWRAP", "critical", allowed)
             if not test and any(re.search(p, text) for p in LOGGING):
@@ -573,6 +1029,18 @@ def check(base, head, production=frozenset()):
         for name in sast:
             findings.append({"rule": "ALLOW-001", "severity": "warn", "path": path, "line": line_no,
                              "suppresses": f"sast:{name}"})
+    # DATA-002 (R8, round 10): a migration that drops or renames a column or field. Critical; never suppressed by a
+    # marker; main() makes it `info` when the journal names a merged expand step, gate_receipt.py takes a human's
+    # set-aside.
+    for path in sorted(data_hint):
+        for line_no in data_changes(head, path, data_lines[path]):
+            findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no})
+    for path, old in sorted(OLD_PATH.items()):
+        if old and path.lower().endswith(".prisma") and not (is_test(path) and path not in production) \
+                and not in_skip_dir(path):
+            for line_no, columns in prisma_dropped(base, head, old, path):
+                findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no,
+                                 "columns": columns})
     return findings, suppressions
 
 
@@ -584,6 +1052,8 @@ def main(argv):
     parser.add_argument("--repo", default=".", metavar="DIR", help="the repository to read (default: here)")
     parser.add_argument("--production-path", action="append", default=[], metavar="PATH",
                         help="a changed file that is production although its name reads as a test (repeatable)")
+    parser.add_argument("--journal", metavar="FILE",
+                        help="the task journal: an `expand_task:` line naming a merged expand step makes DATA-002 info")
     parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_intermixed_args(argv)
@@ -608,6 +1078,10 @@ def main(argv):
         for rev in (args.base, args.head):
             git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
         findings, suppressions = check(args.base, args.head, frozenset(production))
+        notes = expand_data(findings, args.base, args.journal)
+    except Unreadable as err:
+        print(f"static_check.py: {err}", file=sys.stderr)
+        return 1
     except subprocess.CalledProcessError as err:
         detail = err.stderr.decode("utf-8", "replace").strip() or "not a commit in this repository"
         print(f"git failed: {detail}", file=sys.stderr)
@@ -616,7 +1090,7 @@ def main(argv):
     warn = sum(1 for f in findings if f["severity"] == "warn")
     info = len(findings) - critical - warn
     if args.json:
-        print(json.dumps({"production_paths": production, "critical": critical, "warn": warn, "info": info,
+        print(json.dumps({"production_paths": production, "notes": notes, "critical": critical, "warn": warn, "info": info,
                           "suppressions": suppressions, "findings": findings}))
     else:
         print(f"production paths: {', '.join(production) or 'none'}")
@@ -626,7 +1100,11 @@ def main(argv):
                 tail = f" suppresses={f['suppresses']}"
             elif "base_line" in f:
                 tail = f" base={f['base_line']}"
+            elif "expand" in f:
+                tail = f" expand={f['expand']}"
             print(f"{f['rule']} {f['severity']} {f['path']}:{f['line']}{tail}")
+        for note in notes:
+            print(note)
         print(f"static checks: {critical} critical · {warn} warn · suppressions: {suppressions}")
     return 2 if critical else 0
 

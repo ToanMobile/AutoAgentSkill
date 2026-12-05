@@ -3,6 +3,7 @@
 
 Usage: store_check.py [--repo <checkout>] [--scoped-base <sha>] [--merged-manifest <file>]…
                       [--set-aside "<path>:<line>=N<k>"… --journal <task journal>]
+                      [--changed <path>]… [--diff-paths <file>] [--json <file>]
 
 Reads only the files git tracks in <repo> (default: the current directory),
 never build output, plus each --merged-manifest given (the merged
@@ -12,9 +13,12 @@ AndroidManifest.xml a build of this gate wrote). Prints one line per finding:
 
 then the summary line that the gate receipt copies:
 
-    store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>
+    store: <c> critical · <w> warn[ (<p> pre-existing)] · unresolved: <u>[ · pre-existing critical (not this diff): <ids>]
 
-or `store: not applicable` for a repo with no mobile app. A repo is a mobile app
+or `store: not applicable` for a repo with no mobile app. <c> counts the critical
+findings that block; <ids> (`<CODE> <path>:<line>`, joined by ", ") are the
+scoped run's pre-existing critical findings the diff does not touch (below),
+which are printed, never counted in <c>, and never block here. A repo is a mobile app
 when mobile_kind() says so (gate_receipt.py imports it to decide whether
 store.txt is required): `flutter` (a pubspec.yaml on the Flutter SDK), `expo`
 (an app.json with an "expo" key, or an app.json / app.config.* beside or under
@@ -29,6 +33,12 @@ app.json or app.config.{js,ts,mjs,cjs,json}); IOS-001 a usage-description string
 that is empty or a placeholder (in an Info.plist, a .strings file, Expo's
 app.json or app.config.*, or an INFOPLIST_KEY_NS…UsageDescription build setting
 in a .pbxproj or .xcconfig);
+IOS-003 a third-party binary SDK with no privacy manifest of its own (binary_sdks():
+a tracked .xcframework or .framework with no PrivacyInfo.xcprivacy inside it, an
+.xcframework in every slice; a .a with none beside it or in a .bundle beside it;
+a Package.swift .binaryTarget fetched from a URL or whose path holds no tracked
+file; a podspec's vendored_frameworks / vendored_libraries matching no tracked
+file), test and build directories skipped: cleared only by a human set-aside;
 IOS-002 a required-reason API in iOS code with no PrivacyInfo.xcprivacy of
 the app target: read in the code only (comments and string literals blanked
 by static_check.code_only, a /* … */ comment over several lines included),
@@ -72,27 +82,46 @@ finding that is the same code and text as a tracked manifest's finding is
 printed with ` [same as a tracked line]` and, when it is a warn or unresolved
 one, not counted again; a critical one is always counted.
 --scoped-base: a critical finding on a tracked line that `git diff <sha> HEAD`
-does not add is marked [pre-existing] and stays critical: it is counted, exits
-2 and blocks the gate exactly as in full mode (store.md §2 says what to do).
-The summary's `(<p> pre-existing)` counts those findings, which are among the
-<c> critical ones. A --merged-manifest critical finding that is the same code
+does not add (an IOS-003 bundle or library: whose files the diff does not
+touch) is pre-existing. R5 (round 10): it blocks, marked [pre-existing], when
+the diff touches its file (git diff --name-only --no-renames, both sides of a
+rename, plus every --changed path and each line of --diff-paths <file>) or any
+store surface (STORE_SURFACE, store.md §1: AndroidManifest.xml, a Gradle file,
+gradle.properties, a version catalog, Info.plist, project.pbxproj, an .xcconfig,
+PrivacyInfo.xcprivacy, an .entitlements file, app.json, app.config.*): counted
+in <c> and in `(<p> pre-existing)`, exit 2. Otherwise it is marked
+[pre-existing, not this diff], is not counted and is listed in the summary's
+`pre-existing critical (not this diff):` part (the gate turns it into a merge
+blocker and a `needs_human: fix pre-existing store issue <id> in its own task`
+line, store.md §2). Without --scoped-base (full mode) every critical finding
+blocks; --changed and --diff-paths then only fill `touched` in --json.
+--json <file>: the same findings as JSON: per finding code, kind, path, line,
+text, id (`<CODE> <path>:<line>`), pre_existing, file_touched (the diff touches
+its file or bundle; null without a diff), touched (file_touched or a store
+surface touched; null without a diff) and blocks; and store_surface_touched,
+pre_existing_not_this_diff (the ids), summary and exit. A --merged-manifest critical finding that is the same code
 and text as a tracked line's pre-existing one is marked [pre-existing: same as
 a tracked line]. The diff is read with core.quotePath=false through
 static_check.py's header-aware parser, so a path with spaces or non-ASCII
 letters, or a `+++` line inside a hunk, is read right.
 --set-aside: an IOS-002 candidate that is not the API of the table (your own
-`creationDate` property), as a human confirmed it: N<k> is the k-th
-`needs_human:` line of --journal, `set aside IOS-002 at <path>:<line> — <why>`,
-closed by an `unblocked: N<k> — …` line (written as an approval,
-`— approved by <human>`). Printed as
-`IOS-002 set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002
-candidates can be set aside.
+`creationDate` property), or an IOS-003 binary SDK whose privacy manifest a human
+has checked, as a human confirmed it: N<k> is the k-th `needs_human:` entry of
+--journal, `set aside IOS-002|IOS-003 at <path>:<line> — <why>`, closed by an
+`unblocked:` entry that build_prompt.is_approval() accepts whole,
+`unblocked: N<k>[, N<k>…] — approved by <human>` (E2, round 10: the journal is
+read through _journal.read_journal and journal_entries, so a continuation line
+never opens an entry; any other `unblocked:` wording closes nothing). Printed as
+`<CODE> set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002 and
+IOS-003 findings can be set aside, each only by a line naming its own code.
 
-Exit: 0 no critical finding; 2 a critical finding, or bad input (then no
-summary line is printed, so the receipt says the store checks did not run).
+Exit: 0 no critical finding that blocks (pre-existing ones not this diff's may
+be listed); 2 a critical finding that blocks, or bad input (then no summary
+line is printed, so the receipt says the store checks did not run).
 """
 
 import argparse
+import fnmatch
 import json
 import os
 import plistlib
@@ -104,6 +133,20 @@ from xml.parsers import expat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import static_check  # noqa: E402  (its header-aware diff parser and code_only)
 from _paths import is_test  # noqa: E402  (one reading of what a test file is)
+import _journal  # noqa: E402  (the one journal reader: entries open at column 0, split on LF only)
+
+
+def _approval():
+    """build_prompt.is_approval, the one approval rule (S1): the whole `unblocked:` entry exactly
+    `N<k>[, N<k>…] — approved by <human>`. A build_prompt without it gives a predicate that is always False (fail
+    closed: nothing is set aside)."""
+    try:
+        sys.dont_write_bytecode = True
+        import build_prompt  # noqa: E402
+        found = getattr(build_prompt, "is_approval", None)
+    except Exception:  # noqa: BLE001
+        found = None
+    return found if callable(found) else (lambda text: False)
 
 DEFAULT_FLOOR = 36
 FLOOR_READ = "2026-12-03"
@@ -297,18 +340,23 @@ def mobile_kind(repo, files=None):
 
 
 def closed_asks(journal):
-    """The journal's needs_human lines in order, as [text, closed by an `unblocked: N<k> — …` line]."""
+    """The journal's needs_human entries in order, as [text, closed by an approval]. E2 (round 10): read through
+    _journal (read_journal, journal_entries: an entry opens only at column 0, a continuation line never forges one),
+    and an `unblocked:` entry closes N<k> only when build_prompt.is_approval() accepts the whole entry
+    (`unblocked: N<k>[, N<k>…] — approved by <human>`, one line); any other `unblocked:` text closes nothing."""
+    text = _journal.read_journal(journal)
+    if text is None:
+        raise Bad("--journal cannot be read: " + journal)
+    approved = _approval()
     asked = []
-    with open(journal, encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"^(?:\S+\s+)?(needs_human|unblocked):\s*(.*?)\s*$", line)
-            if m and m.group(1) == "needs_human":
-                asked.append([m.group(2), False])
-            elif m:
-                ids = re.match(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S", m.group(2))
-                for k in re.findall(r"N(\d+)", ids.group(1)) if ids else []:
-                    if 1 <= int(k) <= len(asked):
-                        asked[int(k) - 1][1] = True
+    for prefix, body in _journal.journal_entries(text):
+        if prefix == "needs_human":
+            asked.append([body, False])
+        elif prefix == "unblocked" and approved(body):
+            ids = re.match(r"^(N\d+(?:, N\d+)*) — approved by ", body)
+            for k in re.findall(r"N(\d+)", ids.group(1)) if ids else []:
+                if 1 <= int(k) <= len(asked):
+                    asked[int(k) - 1][1] = True
     return asked
 
 
@@ -574,6 +622,96 @@ def purpose(code_path, ln, key, value, add):
         add("IOS-102", "warn", code_path, ln, "%s = %r" % (key, v))
 
 
+# R5 (round 10): the store surfaces of store.md §1, by file. In scoped mode a diff that touches one of them makes
+# every pre-existing critical finding block, wherever it is.
+STORE_SURFACE = re.compile(r"(^|/)(AndroidManifest\.xml|gradle\.properties|libs\.versions\.toml|[^/]*\.gradle(\.kts)?"
+                           r"|Info\.plist|project\.pbxproj|[^/]*\.xcconfig|PrivacyInfo\.xcprivacy|[^/]*\.entitlements"
+                           r"|app\.json|app\.config\.(js|ts|mjs|cjs|json))$")
+# E4 (round 10): a third-party binary SDK. A bundle's root is its outermost .xcframework or .framework directory.
+SDK_ROOT = re.compile(r"^(.*?[^/]+\.(?:xcframework|framework))/")
+SDK_BUILT = re.compile(r"(^|/)(DerivedData|build|\.build|[^/]*(Tests|UITests|Specs?))/", re.I)    # never shipped
+BINARY_TARGET = re.compile(r'\.binaryTarget\s*\(\s*name\s*:\s*"([^"]*)"\s*,\s*(path|url)\s*:\s*"([^"]*)"')
+VENDORED = re.compile(r"""\.vendored_(frameworks|libraries)\s*=\s*(.*)""")
+
+
+def changed_paths(repo, base):
+    """Every path `git diff <base> HEAD` touches, both sides of a rename and deleted files included."""
+    out = git(repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+    return {p for p in out.split("\0") if p}
+
+
+def binary_sdks(files, read):
+    """IOS-003 candidates: [(path, line, text, root)]. A tracked .xcframework or .framework bundle (root: that
+    directory) with no tracked PrivacyInfo.xcprivacy inside it (an .xcframework: inside every slice that holds a
+    framework or a library); a tracked static library (.a, root: that file) with none in its directory or in a
+    .bundle beside it; a Package.swift `.binaryTarget` fetched from a URL, or with a path that holds no tracked
+    file; a podspec's vendored_frameworks / vendored_libraries value that matches no tracked file (the binary
+    comes at `pod install`). Test and build directories never ship and are skipped. root is "" for a finding on a
+    line of a Package.swift or podspec."""
+    base = os.path.basename
+    ships = [f for f in files if not is_test(f) and not SDK_BUILT.search("/" + f)]
+    manifests = [f for f in ships if base(f) == "PrivacyInfo.xcprivacy"]
+    tracked_set = set(files)
+    out, roots = [], {}
+    for f in ships:
+        m = SDK_ROOT.match(f)
+        if m:
+            roots.setdefault(m.group(1), []).append(f)
+    for root, inner in sorted(roots.items()):
+        has = [mf for mf in manifests if mf.startswith(root + "/")]
+        if root.endswith(".xcframework"):
+            slices = sorted({x[len(root) + 1:].split("/", 1)[0] for x in inner
+                             if re.search(r"^[^/]+/(.*\.framework/|[^/]*\.a$)", x[len(root) + 1:])})
+            bare = [sl for sl in slices if not any(mf.startswith("%s/%s/" % (root, sl)) for mf in has)]
+            if not slices and not has:
+                bare = ["the whole bundle"]
+            if bare:
+                out.append((root, 1, "binary SDK %s with no privacy manifest (without one: %s)"
+                            % (base(root), ", ".join(bare)), root))
+        elif not has:
+            out.append((root, 1, "binary SDK %s with no privacy manifest" % base(root), root))
+    for f in ships:
+        if f.endswith(".a") and not SDK_ROOT.match(f):
+            d = os.path.dirname(f)
+            near = [mf for mf in manifests if os.path.dirname(mf) == d or
+                    (os.path.dirname(os.path.dirname(mf)) == d and os.path.dirname(mf).endswith(".bundle"))]
+            if not near:
+                out.append((f, 1, "binary static library %s with no privacy manifest beside it" % base(f), f))
+    for f in ships:
+        if base(f) == "Package.swift":
+            raw = read(f)
+            code = code_text(f, raw)
+            for m in re.finditer(r"\.binaryTarget\s*\(", code):
+                t = BINARY_TARGET.match(raw, m.start())
+                ln = line_of(raw, m.start())
+                if not t:
+                    out.append((f, ln, "binary target whose name and source cannot be read", ""))
+                elif t.group(2) == "url":
+                    out.append((f, ln, "binary target %s fetched from a URL: its privacy manifest cannot be read here"
+                                % t.group(1), ""))
+                else:
+                    path = os.path.normpath(os.path.join(os.path.dirname(f), t.group(3)))
+                    if path not in tracked_set and not any(x.startswith(path + "/") for x in files):
+                        out.append((f, ln, "binary target %s at %s, which holds no tracked file: its privacy "
+                                    "manifest cannot be read here" % (t.group(1), t.group(3)), ""))
+        elif f.endswith(".podspec"):
+            raw = read(f)
+            d = os.path.dirname(f)
+            for m in VENDORED.finditer(raw):
+                ln = line_of(raw, m.start())
+                if raw[raw.rfind("\n", 0, m.start()) + 1:m.start()].lstrip().startswith("#"):
+                    continue
+                values = re.findall(r"""["']([^"']+)["']""", m.group(2))
+                if not values:
+                    out.append((f, ln, "vendored %s whose paths cannot be read" % m.group(1), ""))
+                for v in values:
+                    pat = os.path.normpath(os.path.join(d, v))
+                    if not any(fnmatch.fnmatch(x, pat) or fnmatch.fnmatch(x, pat + "/*") for x in files):
+                        out.append((f, ln, "vendored binary %s, which matches no tracked file (fetched at pod "
+                                    "install): its privacy manifest cannot be read here" % v, ""))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".")
@@ -581,6 +719,9 @@ def main():
     ap.add_argument("--merged-manifest", action="append", default=[])
     ap.add_argument("--set-aside", action="append", default=[])
     ap.add_argument("--journal")
+    ap.add_argument("--changed", action="append", default=[])
+    ap.add_argument("--diff-paths")
+    ap.add_argument("--json")
     try:
         a = ap.parse_args()
     except SystemExit as e:
@@ -607,11 +748,12 @@ def run(a):
             raise Bad("--set-aside wants <path>:<line>=N<k>: " + s)
         k = int(m.group(3))
         ask = asked[k - 1] if 1 <= k <= len(asked) else None
-        if not ask or not ask[1] or not re.match(r"set aside IOS-002 at %s:%s\b" % (re.escape(m.group(1)), m.group(2)),
-                                                ask[0], re.I):
-            raise Bad("--set-aside %s: N%d is not a closed `needs_human: set aside IOS-002 at %s:%s — …` line"
-                      % (s, k, m.group(1), m.group(2)))
-        aside[(m.group(1), int(m.group(2)))] = "N%d" % k
+        said = re.match(r"set aside (IOS-00[23]) at %s:%s\b" % (re.escape(m.group(1)), m.group(2)), ask[0], re.I) \
+            if ask and ask[1] else None
+        if not said:
+            raise Bad("--set-aside %s: N%d is not a closed `needs_human: set aside IOS-002|IOS-003 at %s:%s — …` line "
+                      "(closed by `unblocked: N%d — approved by <human>`)" % (s, k, m.group(1), m.group(2), k))
+        aside[(m.group(1), int(m.group(2)))] = ("N%d" % k, said.group(1).upper())
     files = tracked(repo)
     base = os.path.basename
     android = [f for f in files if base(f) == "AndroidManifest.xml"]
@@ -624,10 +766,18 @@ def run(a):
     floor, source = floor_of(repo)
     print("floor: targetSdk %d (%s)" % (floor, source))
     scoped = added_lines(repo, a.scoped_base) if a.scoped_base else None
+    touched = set(changed_paths(repo, a.scoped_base)) if a.scoped_base else None
+    extra = set(a.changed)
+    if a.diff_paths:
+        with open(a.diff_paths, encoding="utf-8") as f:
+            extra |= {ln.rstrip("\r") for ln in f.read().split("\n") if ln.strip()}
+    if extra:
+        touched = (touched or set()) | extra
+    judge = Judge(scoped, touched)
     found = []
 
-    def add(code, kind, path, ln, what):
-        found.append([code, kind, path, ln, what, ""])
+    def add(code, kind, path, ln, what, root=""):
+        found.append([code, kind, path, ln, what, "", root])
 
     def read(path):
         with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as f:
@@ -640,7 +790,7 @@ def run(a):
     for p in android:
         manifest_rules(p, read(p), add)
     if a.merged_manifest:
-        return merged_only(a, found, scoped, add)
+        return merged_only(a, found, judge, add)
     for p in files:
         if re.search(r"\.gradle(\.kts)?$|(^|/)gradle\.properties$|libs\.versions\.toml$|(^|/)app\.json$"
                      r"|(^|/)app\.config\.(js|ts|mjs|cjs|json)$", p):
@@ -709,8 +859,8 @@ def run(a):
         def hit(p, ln, what, cats, string):
             mine = covering(p)
             declared = set().union(*(declared_in[m] for m in mine)) if mine else set()
-            if (p, ln) in aside:
-                print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))))
+            if aside.get((p, ln), ("", ""))[1] == "IOS-002":
+                print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))[0]))
             elif not mine:
                 add("IOS-002", "unresolved" if string else "critical", p, ln, "%s (%s)" % (what, ", ".join(cats)))
             elif not set(cats) & declared:
@@ -730,55 +880,119 @@ def run(a):
             for ln, value in string_literals(raw):
                 if value.strip() in API_NAMES:
                     hit(p, ln, '"%s" in a string' % value.strip(), API_NAMES[value.strip()], True)
+        # E4: a third-party binary SDK with no privacy manifest of its own: critical, cleared only by a human
+        # set-aside (`needs_human: set aside IOS-003 at <path>:<line> — <why>`, closed in the approval form)
+        for p, ln, what, root in binary_sdks(files, read):
+            if aside.get((p, ln), ("", ""))[1] == "IOS-003":
+                print("IOS-003 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))[0]))
+            else:
+                add("IOS-003", "critical", p, ln, what, root)
     if aside:
-        raise Bad("--set-aside names no IOS-002 candidate: " + ", ".join("%s:%d" % k for k in aside))
-    pre = 0
+        raise Bad("--set-aside names no candidate of its code (IOS-002 or IOS-003): " +
+                  ", ".join("%s:%d (%s)" % (k[0], k[1], v[1]) for k, v in aside.items()))
     for f in found:
-        # a critical finding the diff does not add is labelled, never lowered: it blocks in both modes
-        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
-            f[5] = " [pre-existing]"
-            pre += 1
+        judge.mark(f, " [pre-existing]", " [pre-existing, not this diff]")
     for f in found:
         print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
-    crit = sum(1 for f in found if f[1] == "critical")
-    warn = sum(1 for f in found if f[1] == "warn")
-    unres = sum(1 for f in found if f[1] == "unresolved")
-    print("store: %d critical · %d warn%s · unresolved: %d" % (crit, warn, " (%d pre-existing)" % pre if pre else "",
-                                                               unres))
-    return 2 if crit else 0
+    return summary(a, found, judge, [f for f in found if not f[5].endswith("not this diff]")])
 
 
-def merged_only(a, tracked_found, scoped, add):
+class Judge(object):
+    """R5 (round 10): which critical finding blocks. In full mode (no --scoped-base) every one. In scoped mode a
+    critical finding the diff adds (its line is added; for a binary SDK, the diff touches its bundle or library)
+    blocks; a pre-existing one blocks when the diff touches its file (its bundle) or any store surface
+    (STORE_SURFACE), and otherwise is `not this diff`: printed, never counted, listed on the summary line."""
+
+    def __init__(self, scoped, touched):
+        self.scoped, self.touched = scoped, touched
+        self.surface = sorted(p for p in touched if STORE_SURFACE.search(p)) if touched is not None else []
+        self.rows = []
+
+    def file_touched(self, f):
+        if self.touched is None:
+            return None
+        root = f[6]
+        return any(p == root or p.startswith(root + "/") for p in self.touched) if root else f[2] in self.touched
+
+    def pre_existing(self, f):
+        if self.scoped is None:
+            return False
+        if f[6]:
+            return not self.file_touched(f)
+        return f[3] not in self.scoped.get(f[2], ())
+
+    def mark(self, f, blocking, not_this_diff, twin=None):
+        """Sets f's marker and records its JSON row; twin: the tracked finding a merged-manifest one repeats."""
+        ft = self.file_touched(f) if twin is None else twin["file_touched"]
+        pre = (self.pre_existing(f) if twin is None else twin["pre_existing"]) and f[1] == "critical"
+        hit = None if ft is None else bool(ft or self.surface)
+        blocks = f[1] == "critical" and (not pre or self.scoped is None or bool(hit))
+        if pre:
+            f[5] = blocking if blocks else not_this_diff
+        row = {"code": f[0], "kind": f[1], "path": f[2], "line": f[3], "text": f[4], "pre_existing": pre,
+               "file_touched": ft, "touched": hit, "blocks": blocks,
+               "id": twin["id"] if twin else "%s %s:%d" % (f[0], f[2], f[3])}
+        self.rows.append(row)
+        return row
+
+
+def summary(a, found, judge, counted):
+    """Prints the summary line, writes --json, returns the exit code: 2 when a counted critical finding blocks."""
+    crit = sum(1 for f in counted if f[1] == "critical")
+    warn = sum(1 for f in counted if f[1] == "warn")
+    unres = sum(1 for f in counted if f[1] == "unresolved")
+    pre = sum(1 for f in counted if f[1] == "critical" and f[5].startswith(" [pre-existing"))
+    aside = [r["id"] for r in judge.rows if r["pre_existing"] and not r["blocks"]]
+    line = "store: %d critical · %d warn%s · unresolved: %d%s" % (
+        crit, warn, " (%d pre-existing)" % pre if pre else "", unres,
+        " · pre-existing critical (not this diff): " + ", ".join(aside) if aside else "")
+    print(line)
+    code = 2 if crit else 0
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump({"scoped": judge.scoped is not None, "merged_manifest": bool(a.merged_manifest),
+                       "store_surface_touched": judge.surface, "findings": judge.rows,
+                       "pre_existing_not_this_diff": aside, "summary": line, "exit": code}, f, indent=2)
+            f.write("\n")
+    return code
+
+
+def merged_only(a, tracked_found, judge, add):
     """The --merged-manifest run: the merged manifests' findings only. The tracked manifests' findings (read
-    above, never printed or counted here) decide only what is the same finding: labelled pre-existing with a
-    pre-existing tracked one (still critical), or, a warn or unresolved one, not counted again."""
-    pre_keys, seen = set(), {}      # the tracked critical findings the diff does not add
+    above, never printed or counted here) decide only what is the same finding: a critical one repeating a
+    pre-existing tracked one is labelled so and judged as that one (blocks, or not this diff), a warn or unresolved
+    one a tracked manifest already has is not counted again."""
+    twins, seen = {}, {}
+    probe = Judge(judge.scoped, judge.touched)
     for f in tracked_found:
-        if f[1] == "critical" and scoped is not None and f[3] not in scoped.get(f[2], ()):
-            pre_keys.add((f[0], f[4]))
+        row = probe.mark(list(f), "", "")
+        if f[1] == "critical" and row["pre_existing"]:
+            twins.setdefault((f[0], f[4]), row)
         seen.setdefault((f[0], f[4]), f)
     del tracked_found[:]
     for p in a.merged_manifest:
         with open(p, encoding="utf-8", errors="replace") as f:
             manifest_rules(p, f.read(), add)
-    found, pre, dup = tracked_found, 0, 0
+    found = tracked_found
     for f in found:
         key = (f[0], f[4])
-        if f[1] == "critical" and key in pre_keys:
-            f[5] = " [pre-existing: same as a tracked line]"
-            pre += 1
+        if f[1] == "critical" and key in twins:
+            judge.mark(f, " [pre-existing: same as a tracked line]",
+                       " [pre-existing: same as a tracked line, not this diff]", twin=twins[key])
         elif f[1] != "critical" and key in seen:
             f[5] = " [same as a tracked line %s:%d]" % (seen[key][2], seen[key][3])
-            dup += 1
+            judge.rows.append({"code": f[0], "kind": f[1], "path": f[2], "line": f[3], "text": f[4],
+                               "pre_existing": False, "file_touched": None, "touched": None, "blocks": False,
+                               "id": "%s %s:%d" % (f[0], f[2], f[3]), "same_as": "%s:%d" % (seen[key][2], seen[key][3])})
+        else:
+            # a merged finding with no pre-existing tracked twin is this build's: a critical one blocks
+            ours = None if judge.touched is None else True
+            judge.mark(f, "", "", twin={"file_touched": ours, "pre_existing": False,
+                                        "id": "%s %s:%d" % (f[0], f[2], f[3])})
     for f in found:
         print("%s %s %s:%d %s%s" % (f[0], f[1], f[2], f[3], f[4], f[5]))
-    counted = [f for f in found if not f[5].startswith(" [same as a tracked line ")]
-    crit = sum(1 for f in counted if f[1] == "critical")
-    warn = sum(1 for f in counted if f[1] == "warn")
-    unres = sum(1 for f in counted if f[1] == "unresolved")
-    print("store: %d critical · %d warn%s · unresolved: %d" % (crit, warn, " (%d pre-existing)" % pre if pre else "",
-                                                               unres))
-    return 2 if crit else 0
+    counted = [f for f in found if not f[5].startswith(" [same as a tracked line ") and not f[5].endswith("not this diff]")]
+    return summary(a, found, judge, counted)
 
 
 if __name__ == "__main__":

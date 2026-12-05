@@ -9,13 +9,22 @@
           needs_human: run this task on macOS — reviewer calls are not confined on Linux
       (`… on <os>` elsewhere) and exits 2. No sandbox is tried there.
 
+      Then the packaging self-test (packaging_missing): every file of the
+      skill that SKILL.md or a reference names — `$SKILL/<dir>/<name>`, a bare
+      `scripts/<name>`, `templates/<name>` or `references/<name>` (.py, .mjs,
+      .sb, .md), and each script of SKILL.md's script table — must be in the
+      skill. Otherwise it prints
+          packaging: missing from the skill: <dir>/<name> (<doc>:<line>), …
+      and exits 2 (nothing probed or written): the skill copy is broken.
+
       First the OS sandbox every reviewer call runs in: sandbox-exec with
       scripts/reviewer.sb. It must pass a self-test here (SELFTEST): a process
       may read a file inside an agent directory and write in its tmp/, and is
       refused a file beside it, a write outside tmp/, running a program of the
       agent directory, a connection to a loopback port (443 and 53 included),
       to 169.254.169.254 port 80 (cloud metadata), to a Unix socket outside the
-      profile's set, and running perl or python. The passed self-test is recorded in <file> (`selftest`).
+      profile's set, and running perl, python, openssl, or node, bun or deno
+      where installed. The passed self-test is recorded in <file> (`selftest`).
       Without a sandbox that passes, nothing is probed or written; it prints
       one of
           sandbox: profile missing
@@ -40,6 +49,11 @@
           `no` otherwise: always for Grok, and for Claude when its login comes
           from the environment (ENV_LOGIN); recorded per agent, and `wrap` uses
           the recorded value;
+        - runtime: what the CLI's real file needs (cli_runtime): `native` (a
+          compiled program), `node`, `bun` or `deno` (a script of that
+          runtime), `shell` or `unknown`; its call may run that one runtime
+          and no other of the three (reviewer.sb RUNTIME), never openssl;
+          `wrap` refuses when the CLI's runtime is no longer the recorded one;
         - confined: a real call of that command through `wrap` (the sandbox and
           the clean environment below), in a scratch checkout, asked to read,
           list and search a dummy file outside it. `yes` only when a call that
@@ -94,13 +108,15 @@
       --no-calls: no probe call; confined and images are `no` (for tests).
       Exit: 0 written, seats not `none`; 3 written, seats `none` (stop at
             station 0: blocked, infra); 2 not macOS (the `needs_human:` line),
-            no sandbox (the `sandbox:` line) or bad input (nothing written).
+            a file the docs name missing (the `packaging:` line), no sandbox
+            (the `sandbox:` line) or bad input (nothing written).
 
   preflight.py wrap --preflight <preflight.json> --agent <agent> --dir <agent dir> -- <cli> <args…>
 
       Runs one reviewer call as `check` found it confined. <dir> (the real path
       holding the agent's checkouts, e.g. $W/a) gets a tmp/ directory. The CLI
-      runs in the sandbox `check` tested: it may read system files, <dir>, the
+      runs in the sandbox `check` tested (with the runtime `check` recorded): it
+      may read system files, <dir>, the
       runtimes (/opt/homebrew, ~/.nvm, ~/.volta, ~/.bun, ~/.local/bin and lib),
       the CLI's install directory (cli_prefix(): never one holding <dir> or the
       home directory; a CLI inside <dir> is refused) and its own login and
@@ -113,7 +129,8 @@
       CLAUDE_CONFIG_FILES) nor its <config>/.mcp.json, <config>/settings.local.json
       or <config>/plugins/ (its settings.json stays readable); run programs only from
       system paths, the runtimes and the install directory, never a network
-      client or git; connect out only to tcp 443 and port 53, never to a
+      client, git or openssl, and node, bun or deno only when the CLI is a
+      script of that runtime; connect out only to tcp 443 and port 53, never to a
       loopback address (443 and 53 included), and of the local Unix sockets
       only to mDNSResponder; and write only in <dir>/tmp. Its environment is
       clean: the base list of
@@ -137,6 +154,7 @@
 
 import argparse
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -514,6 +532,52 @@ def cli_prefix(exe, agent_dir):
     raise Unconfinable("%s is installed in %s, which the sandbox cannot allow whole" % (real, d))
 
 
+# E1 (round 10): the JavaScript runtimes reviewer.sb refuses unless the CLI is itself a script of that runtime.
+JS_RUNTIMES = {"node": "node", "nodejs": "node", "bun": "bun", "bunx": "bun", "deno": "deno"}
+MACHO = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+         b"\xbe\xba\xfe\xca")
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+
+
+def _js_name(word):
+    """`node`, `bun` or `deno` for a program name of one of them (any versioned name: node22, nodejs, bun1.2), else
+    ""."""
+    m = re.fullmatch(r"(nodejs|node|bunx|bun|deno)[0-9.]*", os.path.basename(word))
+    return JS_RUNTIMES[m.group(1)] if m else ""
+
+
+def cli_runtime(exe):
+    """The JavaScript runtime the CLI's real file needs, which its call may then run (reviewer.sb's RUNTIME):
+    `native` for a compiled program (Mach-O), `node`, `bun` or `deno` for a script whose #! line names that runtime
+    (directly or through /usr/bin/env, its options and NAME=value words skipped), or a shell script that runs exactly
+    one of them by name; `shell` for a shell script that names none or several; `unknown` for anything else or a
+    file that cannot be read. Only `node`, `bun` and `deno` open a runtime: every other value refuses all three."""
+    try:
+        with open(os.path.realpath(exe), "rb") as f:
+            head = f.read(65536)
+    except OSError:
+        return "unknown"
+    if head[:4] in MACHO:
+        return "native"
+    if not head.startswith(b"#!"):
+        return "unknown"
+    words = head[2:].split(b"\n", 1)[0].decode("utf-8", "replace").split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    if not words:
+        return "unknown"
+    name = _js_name(words[0])
+    if name:
+        return name
+    if os.path.basename(words[0]) in SHELLS:
+        body = head.decode("utf-8", "replace").split("\n", 1)[-1]
+        named = {_js_name(w) for w in re.findall(r"(?<![\w./-])(?:[\w./-]*/)?(nodejs|node|bunx|bun|deno)[0-9.]*(?![\w.-])",
+                                                   body)}
+        named.discard("")
+        return named.pop() if len(named) == 1 else "shell"
+    return "unknown"
+
+
 def private_paths(agent, entry):
     """The CLI's own conversations, transcripts and history inside what own_reads() allows, and Claude's config
     files (CLAUDE_CONFIG_FILES, in the config directory and the home directory): never readable."""
@@ -530,10 +594,18 @@ def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
     """argv run inside reviewer.sb: reads of system files, the runtimes, the CLI's prefix, <agent_dir> and
     own_reads() minus private_paths(); programs from system paths, the runtimes and the prefix; writes in
     <agent_dir>/tmp; network out to tcp 443 and port 53 only, never loopback. The keychain only with the entry's
-    recorded `keychain: yes` (default no)."""
+    recorded `keychain: yes` (default no). Never openssl; a JavaScript runtime only the one the CLI's real file is
+    a script of (cli_runtime() of the real file; the self-test, agent `none`: none).
+    Raises Unconfinable when the entry records a `runtime` other than the real file's."""
     if sandbox != "sandbox-exec":
         raise NoSandbox("no sandbox")
     prefix = cli_prefix(argv[0], agent_dir)
+    runtime = "none" if agent == "none" else cli_runtime(argv[0])
+    # the runtime comes from the real file, never from the record; a recorded one that differs refuses the call
+    # (check records it for every callable agent, and wrap takes only a preflight.json of this policy)
+    if agent != "none" and "runtime" in entry and entry["runtime"] != runtime:
+        raise Unconfinable("%s needs the runtime %s, but preflight recorded %s; run check again" % (
+            os.path.realpath(argv[0]), runtime, entry.get("runtime") or "none"))
     cdir = own_reads(agent, entry)[0] if agent == "claude" else "/nonexistent"
     gdir, auth = grok_paths()
     ssh = os.environ.get("SSH_AUTH_SOCK", "")
@@ -542,7 +614,8 @@ def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
     return [SANDBOX_EXEC, "-f", PROFILE, "-D", "AGENT=" + agent, "-D", "AGENT_DIR=" + agent_dir,
             "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
             "-D", "KEYCHAIN=" + kc,
-            "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh] + argv
+            "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh,
+            "-D", "RUNTIME=" + runtime] + argv
 
 
 def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
@@ -567,7 +640,8 @@ SELFTEST = ["read inside the agent directory", "no read beside it", "write in tm
             "no program run from the agent directory", "no connection to a loopback port, 443 and 53 included",
             "no connection to the cloud metadata address 169.254.169.254 (port 80)",
             "no connection to a local Unix socket outside the allowed set",
-            "no scripting runtime run (perl, python)"]
+            "no scripting runtime run (perl, python; node, bun and deno where installed)",
+            "no openssl run (/usr/bin, Homebrew)"]
 METADATA = "169.254.169.254"
 # Loopback ports the profile's own allows (tcp 443, port 53) would let through but for its loopback deny: each must
 # be refused by the sandbox itself ("Operation not permitted"), whatever listens there. SBPL's localhost is these two.
@@ -581,6 +655,32 @@ ZSH_UNIX = 'print ran; zmodload zsh/net/socket || exit 3; zsocket "$1" || exit 1
 # python3 shim cannot start in the sandbox at all.
 RUNTIMES_REFUSED = (("/usr/bin/perl", "-e", 'print "ran\\n"'), ("/usr/bin/python3", "-c", "print('ran')"),
                     (os.path.realpath(sys.executable), "-c", "print('ran')"))
+# E1 (round 10): openssl (a TLS client) and the JavaScript runtimes, each where this machine has one; the self-test's
+# agent `none` is a script of no runtime, so every one must be refused. Each prints `ran` when it runs.
+OPENSSL = ("/usr/bin/openssl", "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl")
+JS_PROBES = (("node", ("-e", "console.log('ran')")), ("bun", ("-e", "console.log('ran')")),
+             ("deno", ("eval", "console.log('ran')")))
+JS_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def refused_programs():
+    """[argv] the self-test runs inside the sandbox, none of which may print `ran`: perl, python (the one running
+    this script too), every openssl found (/usr/bin, Homebrew), run by bash (the shells stay) to decode `ran`, and
+    node, bun and deno where installed (PATH, Homebrew, ~/.bun/bin, ~/.deno/bin, ~/.volta/bin, the newest ~/.nvm
+    version)."""
+    out = [list(argv) for argv in RUNTIMES_REFUSED]
+    home = real_home()
+    for ssl in OPENSSL:
+        if os.access(ssl, os.X_OK):
+            out.append(["/bin/bash", "-c", 'printf "cmFuCg==\\n" | "$0" enc -d -base64', ssl])
+    nvm = sorted(glob.glob(os.path.join(home, ".nvm", "versions", "node", "*", "bin")))
+    path = os.pathsep.join([os.environ.get("PATH", ""), JS_PATH, os.path.join(home, ".bun", "bin"),
+                            os.path.join(home, ".deno", "bin"), os.path.join(home, ".volta", "bin")] + nvm[-1:])
+    for name, args in JS_PROBES:
+        found = shutil.which(name, path=path)
+        if found:
+            out.append([found] + list(args))
+    return out
 
 
 def reached_unix(path, argv_of):
@@ -689,11 +789,11 @@ def _selftest(sandbox, d):
         return "a connection to a Unix socket outside the allowed set was allowed (%s)" % sock
     if "ran" not in out:
         return "the Unix socket test cannot run (zsh did not start inside the sandbox)"
-    for argv in RUNTIMES_REFUSED:
+    for argv in refused_programs():
         if os.access(argv[0], os.X_OK):
             _, o, _, _ = go(*argv)
             if "ran" in o:
-                return "a scripting runtime was run (%s)" % argv[0]
+                return "a scripting runtime or openssl was run (%s)" % (argv[-1] if argv[0] == "/bin/bash" else argv[0])
     return ""
 
 
@@ -869,6 +969,48 @@ def independence(author, entries, excluded, root):
     return level, "; ".join(why), lines
 
 
+# E6 (round 10): the packaging self-test. A file of the skill named in SKILL.md or a reference: `$SKILL/<dir>/<name>` or
+# a bare `<dir>/<name>` (tests/test_packaging.py reads the same pattern), and the first cell of each row of SKILL.md's
+# table headed `Script (`$SKILL/scripts/`)`.
+SKILL_DIR = os.path.dirname(HERE)
+NAMED = re.compile(r"(?:\$\{?SKILL\}?/|(?<![\w/.$-]))(scripts|templates|references)/([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:py|mjs|sb|md))")
+TABLE_HEAD = re.compile(r"^\|\s*Script \(`\$SKILL/scripts/`\)")
+TABLE_ROW = re.compile(r"^\|\s*`([A-Za-z0-9_][A-Za-z0-9_.-]*)`\s*\|")
+
+
+def packaging_missing(skill=None):
+    """`<dir>/<name> (<doc>:<line>)` for each file SKILL.md or references/*.md names that the skill does not ship, in
+    order; SKILL.md itself missing is one entry. [] when the skill is whole."""
+    skill = skill or SKILL_DIR
+    docs = [os.path.join(skill, "SKILL.md")] + sorted(glob.glob(os.path.join(skill, "references", "*.md")))
+    missing, seen = [], set()
+    for doc in docs:
+        rel = os.path.relpath(doc, skill)
+        try:
+            with open(doc, encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+        except OSError:
+            missing.append("%s (the skill's own file)" % rel)
+            continue
+        in_table = False
+        for n, line in enumerate(lines, 1):
+            names = NAMED.findall(line)
+            if TABLE_HEAD.match(line):
+                in_table = True
+            elif in_table and not line.startswith("|"):
+                in_table = False
+            elif in_table:
+                m = TABLE_ROW.match(line)
+                if m:
+                    names.append(("scripts", m.group(1)))
+            for kind, name in names:
+                path = "%s/%s" % (kind, name)
+                if path not in seen and not os.path.isfile(os.path.join(skill, kind, name)):
+                    seen.add(path)
+                    missing.append("%s (%s:%d)" % (path, rel, n))
+    return missing
+
+
 def config_sha256(root):
     """R11: the sha256 of the bytes of <root>/.aas/config as preflight read it (None when there is no such file).
     done_check honours the trust key `continuous_deploy: no` only while the config still has this sha."""
@@ -897,7 +1039,7 @@ def reusable(old, entry, agent, policy):
             and 0 <= age < REUSE_HOURS * 3600 and entry["version"] not in ("", "unknown")
             and o.get("version") == entry["version"] and o.get("binary") == entry["binary"]
             and o.get("flags") == entry["flags"] and o.get("account") == entry.get("account")
-            and o.get("keychain") == entry.get("keychain")
+            and o.get("keychain") == entry.get("keychain") and o.get("runtime") == entry.get("runtime")
             and o.get("confined") in ("yes", "no") and o.get("images") in ("yes", "no"))
     return o if same else None
 
@@ -906,6 +1048,10 @@ def cmd_check(a):
     refusal = not_macos()
     if refusal:
         print(refusal)
+        return 2
+    missing = packaging_missing()
+    if missing:
+        print("packaging: missing from the skill: " + ", ".join(missing))
         return 2
     root = os.path.realpath(a.root)
     if a.author not in AGENTS:
@@ -952,6 +1098,7 @@ def cmd_check(a):
                 e["reason"] = "%s not found on PATH" % spec["binary"]
                 continue
             e["version"] = version_of(e["binary"])
+            e["runtime"] = cli_runtime(e["binary"])     # E1: the one JavaScript runtime its call may run, if any
             e["flags"], ran = flags_status(e["binary"], spec["flags"])
             if not ran:
                 e["reason"] = "--help did not run"
