@@ -8,7 +8,7 @@ Uploading and submitting to a store is always human work (`SKILL.md`, Hard rules
 
 ## 1. Working with gate findings
 
-- **Store surfaces** (`STORE_SURFACE` in `store_check.py`): `AndroidManifest.xml`, a Gradle file (`*.gradle`, `*.gradle.kts`), `gradle.properties`, a version catalog (`libs.versions.toml`), `Info.plist`, `project.pbxproj`, an `.xcconfig`, `PrivacyInfo.xcprivacy`, an `.entitlements` file, Expo's `app.json` and `app.config.*`. A diff that touches one of them owns every store finding: in scoped mode each pre-existing critical one then blocks the gate like the diff's own.
+- **Store surfaces** (`STORE_SURFACE` in `store_check.py`, per platform, any case): Android `AndroidManifest.xml`, `*.gradle[.kts]`, `gradle.properties`, `*.versions.toml`; iOS `*Info.plist`, `project.pbxproj`, `*.xcconfig`, `*.xcprivacy`, `*.strings`, `*.xcstrings`, `*.entitlements`; both: Expo's `app.json`, `app.config.*`. A diff that touches one owns every store finding: in scoped mode each pre-existing critical one then blocks the gate like the diff's own.
 - Fix the **cause in the source file**. Do not edit a generated file, do not turn the scan off, do not lower the minimum `targetSdk` to get through.
 - Gate again after every fix; the report states the status before and after.
 - A finding you believe is wrong: put it in the report with file and line. Never drop it silently.

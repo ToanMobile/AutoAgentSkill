@@ -19,7 +19,9 @@ ORACLE.json, written from the approved plan:
                          "pinned_at": "<sha of the commit that added it>"}],
    "production_paths": ["src/model/PodSpec.java"]}
 
-  timeout     seconds for each run of each command (default 600).
+  timeout     seconds for each run of each command (default 600); a run
+              killed there, or that exits 124 (a `timeout` wrapper), is a
+              timeout (exit 124 below).
   setup       optional. A command run once in each of the two temporary
               worktrees, before the tests of that tree (see the phases below). A fresh worktree holds tracked files
               only: no node_modules, no virtualenv, no build cache. Every `cmd`
@@ -211,6 +213,9 @@ Result line and exit code:
                                                        rerun that may be or was a cache replay,
                                                        a test file whose tests are not read, a run
                                                        that wrote into the --deps-from links)
+  timeout cap: <run> killed at <N>s — needs_human: raise the oracle spec's timeout or split the suite
+                                                 124  (after the UNVERIFIED line, when a run
+                                                       timed out: a direct exit, never a retry)
 Usage error, bad spec, a refused --pass-env or --deps-from, git error or interruption by a
 signal: 1 (the oracle did not run). Temporary worktrees are removed on every exit, including
 SIGTERM and SIGINT; leftovers of a run that was SIGKILLed are swept by the
@@ -250,7 +255,8 @@ in the clean environment above, until one is killed:
   refused: <why>                           2  also: usage error, bad spec, git
                                               error, no test with that ac_ref,
                                               a mutation that does not build
-  mutation: AC-<n> inconclusive (<why>)    3  setup failed, a timeout or kill,
+  mutation: AC-<n> inconclusive (<why>)    3  setup failed, a timeout (exit 124
+                                              and the `timeout cap:` line) or kill,
                                               0 tests ran, or a failure whose
                                               output names no test of the AC
   mutation: AC-<n> inconclusive — build cache may replay the unmutated
@@ -295,7 +301,7 @@ comments is never mutated), one operator each:
     level, no `?:`, one value): the same seven languages, also instead of
     null;
     `return string -> empty` also in Python, Ruby, Lua, JavaScript,
-    TypeScript, PHP, Dart and Groovy (r9): a return of one non-empty
+    TypeScript, PHP, Dart and Groovy: a return of one non-empty
     single- or double-quoted literal (in JS/TS also a template literal with
     no `${`), its quotes emptied (`return 'home'` -> `return ''`), instead
     of null;
@@ -367,7 +373,9 @@ reads per_ac); 2 refused (`refused: <why>`: usage, bad spec, no test with an
 ac_ref and no --tests, a bad --tests file, an --out whose folder does not
 exist, git error, worktree_copy_files refused); 3 `mutation: auto
 inconclusive (<why>)`: a test not green on the unmutated HEAD, a shared
-worktree that cannot be made clean, or interrupted by a signal (no file).
+worktree that cannot be made clean, or interrupted by a signal (no file); 124
+when that came from a setup or unmutated-HEAD run killed at the timeout, with the
+`timeout cap:` line (a mutant's run at the timeout only makes it inconclusive).
 """
 import argparse
 import hashlib
@@ -398,7 +406,7 @@ COMPILE_RED = [
     r"SyntaxError", r"ImportError", r"ModuleNotFoundError", r"Cannot find module", r"undefined: \w+",
     r"unresolved (import|reference)", r"does not exist in the current context",
 ]
-# SA m19 (r9): a SyntaxError a test raises while it runs (JSON.parse of an empty string, ast.parse) is a test failure,
+# A SyntaxError a test raises while it runs (JSON.parse of an empty string, ast.parse) is a test failure,
 # not a build that failed. Read so only when a test ran and failed by name, no other COMPILE_RED sign is present and
 # nothing says the test file failed to load (runtime_syntax_error).
 LOAD_ERROR = [
@@ -406,7 +414,7 @@ LOAD_ERROR = [
     r"Error while loading", r"Failed to load", r"failed to load", r"SyntaxError while", r"Unable to load",
     r"unittest\.loader", r"_FailedTest", r"Error: Cannot find", r"while importing",
 ]
-# H3 (r9): a compile_red that names only public symbols this diff adds, in a compiled language, is the one
+# A compile_red that names only public symbols this diff adds, in a compiled language, is the one
 # compile_red the oracle can still prove: the tests of a new API cannot build against the base. It counts as a red
 # only when the test then kills a mechanical mutant in each file that declares one of those symbols (new_symbol_red).
 COMPILED_EXT = (".go", ".rs", ".java", ".kt", ".kts", ".scala", ".swift", ".cs", ".fs", ".c", ".h", ".cc", ".cpp",
@@ -502,7 +510,7 @@ class DepsWritten(Exception):
     """A run wrote into a dependency dir linked from --deps-from (UNVERIFIED, exit 3)."""
 
 
-# ---- --deps-from: the human-installed dependency dirs of the task's worktree (H5, round 10) -------------------------
+# ---- --deps-from: the human-installed dependency dirs of the task's worktree -------------------------------------
 # When the install needs package scripts or a native build, a human runs it in $WT (SKILL.md, station 2) and the
 # oracle's fresh worktrees get these dirs as links: never a copy that could differ, never written (checked after
 # every run), and refused when they would bring $WT's own code into a tree that must run its own.
@@ -725,13 +733,34 @@ def say(text):
     print(text, flush=True)
 
 
+# The runs killed at the spec's `timeout` (or that exited 124, a `timeout` wrapper's kill), outside a mutant: a
+# step that then ends inconclusive ends at its cap (cap_exit), a direct exit for a human, never a retry.
+CAPPED, IN_MUTANT = [], [False]
+
+
 def run(cmd, cwd, timeout, label, env):
-    """run_command, then, with --deps-from, the check that the run wrote nothing into the linked dependency dirs
-    (DepsWritten otherwise)."""
-    result = run_command(cmd, cwd, timeout, label, env)
+    """run_command (exit 124 read as a timeout: None), then, with --deps-from, the check that the run wrote nothing
+    into the linked dependency dirs (DepsWritten otherwise)."""
+    code, out = run_command(cmd, cwd, timeout, label, env)
+    if code == 124:
+        say(f"  … {label}: exit 124, read as a timeout")
+        code = None
+    if code is None and not IN_MUTANT[0]:
+        CAPPED.append((label, int(timeout)))
     if DEPS["src"] and DEPS["sources"]:
         deps_unchanged()
-    return result
+    return code, out
+
+
+def cap_exit(code):
+    """124 and the line `timeout cap: …` when the step ends inconclusive (3) after a run outside a mutant was
+    killed at its cap; else `code`."""
+    if code != 3 or not CAPPED:
+        return code
+    label, seconds = CAPPED[0]
+    print(f"timeout cap: {label} killed at {seconds}s — needs_human: raise the oracle spec's timeout or split the "
+          "suite")
+    return 124
 
 
 def run_command(cmd, cwd, timeout, label, env):
@@ -1607,7 +1636,7 @@ def new_symbol_proof(test, files, candidates, tree, base, head, clean, timeout, 
     return proofs, None
 
 
-# SA M3 (r9): a test result a build tool replayed from its cache instead of running the test (go test, bazel, gradle).
+# A test result a build tool replayed from its cache instead of running the test (go test, bazel, gradle).
 CACHE_REPLAY = [
     re.compile(r"^ok\s+\S+\s+\(cached\)"),                                  # go test
     re.compile(r"\(cached\)\s+PASSED\b"),                                     # bazel test
@@ -1634,7 +1663,7 @@ def cache_replay(out):
 
 def runtime_syntax_error(name, out):
     """True when the only COMPILE_RED sign of a failed run is a SyntaxError raised inside a test that ran and failed
-    by name (SA m19): a test failure, not a build or load error."""
+    by name: a test failure, not a build or load error."""
     return (re.search(r"SyntaxError", out) is not None
             and not matches([p for p in COMPILE_RED if p != r"SyntaxError"], out)
             and not matches(LOAD_ERROR, out) and not ran_no_tests(out)
@@ -1739,7 +1768,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     if set_up("reverted", reverted_tree):
         return 3
     compile_red = False
-    new_symbols, added = {}, None   # H3: test name -> {symbol: file} of a compile_red caused only by new symbols
+    new_symbols, added = {}, None   # test name -> {symbol: file} of a compile_red caused only by new symbols
     for test in tests:
         name, cmd, red_signal = test["name"], test["cmd"], test["red_signal"]
 
@@ -1809,11 +1838,11 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     head_clean = tree_state(head_tree) if new_symbols and not compile_red else None
     for test in tests:
         name, cmd = test["name"], test["cmd"]
-        # H2 (r9): two runs on HEAD; a test that is not green either time is not proven green.
+        # Two runs on HEAD; a test that is not green either time is not proven green.
         for attempt in (1, 2):
             which = "run on the HEAD tree" if attempt == 1 else "run 2 on the HEAD tree"
             if attempt == 2:
-                # SA M3 (r9): the rerun must execute the test. Go's test cache is turned off through GOFLAGS; a
+                # The rerun must execute the test. Go's test cache is turned off through GOFLAGS; a
                 # build tool whose cache only the command line can turn off must carry its flag.
                 flag = cache_flag(cmd)
                 if flag:
@@ -1844,7 +1873,7 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
 
     proven_new = []
     if new_symbols and not compile_red:
-        # H3: each new-symbol compile red is proven by a kill in every file that declares one of its symbols.
+        # Each new-symbol compile red is proven by a kill in every file that declares one of its symbols.
         problem = restore_state(head_tree, head, head_clean)
         candidates = auto_candidates(root, base, head, production_paths) if not problem else {}
         for test in tests:
@@ -2382,7 +2411,7 @@ def return_spans(path, text, bare, strings=False):
 
 
 STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)+"')
-# r9 (X2): in the null languages where both quote kinds make a string (and JS/TS template literals with no `${`), a
+# In the null languages where both quote kinds make a string (and JS/TS template literals with no `${`), a
 # return of one non-empty string literal gets `return string -> empty` (its own quotes, emptied) instead of
 # `return -> <null>`, which these returns never got (`return 'home'` had no mutant at all). C# and Scala are left
 # out: their `'x'` is a char, and `''` would not build.
@@ -2787,7 +2816,11 @@ def recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label):
     is inconclusive. Return None, or why the tree could not be put back afterwards."""
     for ac, name in kills:
         test = next(t for t in by_ac[ac] if t["name"] == name)
-        code, out = run(test["cmd"], tree, timeout, f"{label}: recheck {ac} {name} on the unmutated tree", env)
+        IN_MUTANT[0] = True
+        try:
+            code, out = run(test["cmd"], tree, timeout, f"{label}: recheck {ac} {name} on the unmutated tree", env)
+        finally:
+            IN_MUTANT[0] = False
         problem = restore_state(tree, head, clean)
         if code != 0 or ran_no_tests(out) or not named(name, out) or failure_line(name, out):
             say(f"  {label}: {ac} {name} is not green on the unmutated tree after the kill "
@@ -2892,7 +2925,11 @@ def auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label, between
     bump_mtime(os.path.join(tree, mutant["file"]))
     unclear, kills = [], []
     for ac in acs:
-        verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label, between)
+        IN_MUTANT[0] = True
+        try:
+            verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label, between)
+        finally:
+            IN_MUTANT[0] = False
         if verdict == "killed":
             entry["killed_by"].append(ac)
             kills.append((ac, detail))
@@ -2945,8 +2982,8 @@ def main_mutate(argv):
         with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
         if args.auto:
-            return mutate_auto(args, timeout, setup, tests, production_paths, root, work, env)
-        return mutate(args, timeout, setup, tests, production_paths, root, work, env)
+            return cap_exit(mutate_auto(args, timeout, setup, tests, production_paths, root, work, env))
+        return cap_exit(mutate(args, timeout, setup, tests, production_paths, root, work, env))
     except (Refused, SpecError) as err:
         print(f"refused: {err}")
         return 2
@@ -3019,7 +3056,7 @@ def main(argv):
         work = tempfile.mkdtemp(prefix="aas-oracle.")
         with open(os.path.join(work, "pid"), "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
-        return oracle(args, timeout, setup, tests, guards, production_paths, root, work, env)
+        return cap_exit(oracle(args, timeout, setup, tests, guards, production_paths, root, work, env))
     except SpecError as err:
         print(f"oracle did not run: {err}", file=sys.stderr)
         return 1

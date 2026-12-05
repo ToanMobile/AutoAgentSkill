@@ -27,7 +27,7 @@ resume but is not exactly the form. An approval followed by a continuation
 line carries the user's words.
 
 The journal is split into entries by _journal.journal_entries, the reader
-every other script uses (R8): lines split on "\n" only, an entry opening at
+every other script uses: lines split on "\n" only, an entry opening at
 column 0 with its time first; an indented or bulleted line is a
 continuation of the entry above, never an entry of its own.
 
@@ -129,6 +129,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -138,7 +139,7 @@ TIER_MINUTES = {"XS": 120, "S": 120, "M": 180, "L": 360}   # unblock.md, Budget:
 TIERS = ("XS", "S", "M", "L")
 CALL_CAP = 960          # the 900 s limit of one call (reviewers.md) plus a minute of slack
 TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
-# R8 (round 9, SA m23): an entry opens at column 0 only, its time first; an indented or bulleted line is a
+# An entry opens at column 0 only, its time first; an indented or bulleted line is a
 # continuation, as _journal.journal_entries reads it.
 LINE = re.compile(rf"^({TIME})\s+(.*)$")
 INDENTED_STAMP = re.compile(rf"^\s*(?:[-*]\s+)?{TIME}\s")
@@ -148,16 +149,16 @@ RESUME_HEAD = re.compile(r"^(quota|infra|t3)\b", re.I)
 STEP = re.compile(r"^unblock\[T(\d)\]")
 # The prefixes of SKILL.md's journal table (t_budget.py checks this list against the table).
 PREFIXES = ("session:", "state:", "request:", "preflight:", "derived:", "spec:", "plan_round:", "plan_approved:",
-            "steer:", "snapshot:", "gate:", "review:", "call:", "vote_self:", "repro:", "CI:", "exited:",
+            "steer:", "snapshot:", "gate:", "review:", "call:", "vote_self:", "repro:", "CI:", "exited:", "stashed:",
             "worktree_files:", "red_seen:", "guard_pinned:", "red_signal_amended:", "tmp:", "reviewer_down:",
             "root_cause:", "narrowed:", "audit_rework:", "unblock[T", "gate_diagnostic:", "ladder reset:",
             "no_change:", "budget_exceeded:", "decision:", "friction:", "needs_human:", "unblocked:", "handover:",
             "reviewer_up:", "rebased:", "split:", "merge_verdict:", "land_queue:", "land_item:", "pr:", "expand_task:")
-try:        # the one journal prefix list (G1, scripts/_journal.py); the table's list above is a subset of it
+try:        # the one journal prefix list (scripts/_journal.py); the table's list above is a subset of it
     from _journal import LINE_STARTS as _SHARED_STARTS
 except Exception:   # noqa: BLE001  an older checkout without _journal.py
     _SHARED_STARTS = ()
-try:        # R8 (round 9): the one entry reader, so budget.py and every other reader end an entry at the same line
+try:        # the one entry reader, so budget.py and every other reader end an entry at the same line
     from _journal import journal_entries as _journal_entries
 except Exception:   # noqa: BLE001  an older checkout without _journal.py: the fallback below
     _journal_entries = None
@@ -203,7 +204,7 @@ class BadInput(Exception):
     pass
 
 
-try:        # S1, one definition of the approval and the resume forms (build_prompt.py)
+try:        # one definition of the approval and the resume forms (build_prompt.py)
     from build_prompt import is_approval, is_resume
 except Exception:   # noqa: BLE001  build_prompt.py unreadable: anything that looks like either form resets nothing
     def is_approval(text):
@@ -258,16 +259,31 @@ def clipped_seconds(spans, origin, waits):
     return max(0.0, total)
 
 
-def alive(pid):
+try:        # run_logged's test of a reused pid: <work>/pid_start against `ps -o lstart=`
+    from run_logged import reused as _reused
+except Exception:   # noqa: BLE001  an older checkout without it: the same test here
+    def _reused(pid, work):
+        try:
+            recorded = " ".join(open(os.path.join(work, "pid_start")).read().split())
+            done = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                                  timeout=20)
+        except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+            return False
+        now = " ".join(done.stdout.split()) if done.returncode in (0, 1) else None
+        return bool(recorded and now and now != recorded)
+
+
+def alive(pid, work=None):
+    """pid runs; with work, it is still the supervisor <work>/pid_start recorded (a reused pid is not the run)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
     except (OSError, OverflowError, ValueError):
         return False
-    return True
+    return not (work and _reused(pid, work))
 
 
 def key(path):
@@ -299,7 +315,7 @@ def read_register(path, now):
         exit_file = os.path.join(work, "exit")
         if os.path.exists(exit_file):
             ended = epoch(os.path.getmtime(exit_file))
-        elif not gone and alive(pid):
+        elif not gone and alive(pid, work):
             ended = max(now, started)
         runs[key(work)] = (registered, started, ended, gone)
     return runs
@@ -426,17 +442,17 @@ def _fallback_entries(text):
 
 
 def journal_lines(text):
-    """The journal's lines as every reader splits them: on "\n" only (R8, _journal.lines_of)."""
+    """The journal's lines as every reader splits them: on "\n" only (_journal.lines_of)."""
     return (_lines_of if _lines_of is not None and _journal_entries is not None else _fallback_lines_of)(text)
 
 
 def parse(lines, continued=None):
-    """The journal's (time, text) entries, split into entries by _journal.journal_entries (R8: the one reader; an
+    """The journal's (time, text) entries, split into entries by _journal.journal_entries (the one reader; an
     entry opens at column 0, a line split on "\n" only). Also used by retro.py. BadInput for a line that opens
     an entry or carries a journal prefix with no readable time at column 0 before it (it would be dropped
-    silently, or read differently by another reader): an indented or bulleted `<time> <prefix>:` line included
-    (SA m23). `continued`, a set, receives the index of each entry that has a continuation line (a non-blank
-    line that opens no entry), which makes an approval the user's words (S1)."""
+    silently, or read differently by another reader): an indented or bulleted `<time> <prefix>:` line included.
+    `continued`, a set, receives the index of each entry that has a continuation line (a non-blank
+    line that opens no entry), which makes an approval the user's words."""
     text = "\n".join(str(x).rstrip("\n") for x in lines)
     raw_lines = journal_lines(text)
     if _journal_entries is not None and _lines_of is not None:
@@ -465,7 +481,7 @@ def parse(lines, continued=None):
 
 
 def user_words(text, continued=False):
-    """S1 (SKILL.md, journal table, `unblocked:`): True for an `unblocked:` line with the user's words, the only
+    """(SKILL.md, journal table, `unblocked:`) True for an `unblocked:` line with the user's words, the only
     kind that resets the budget and the ladder. An approval (`… — approved by <human>`) and a resume
     (`quota|infra|t3 — resumed by <agent>`), each exactly its form on one line (build_prompt.is_approval and
     is_resume), are not; an approval with a continuation line is (its words are the user's); a line that opens
@@ -814,7 +830,7 @@ def compute(lines, subtasks, now, runs, subs=(), path=None, sub_paths=None):
 
 
 def read_journal(path):
-    """The journal's lines, read by _journal.read_journal (as stored, newline="") and split on "\n" only (R8): a
+    """The journal's lines, read by _journal.read_journal (as stored, newline="") and split on "\n" only: a
     lone "\r" or U+2028 stays inside its line. Also used by retro.py."""
     if _read_journal is not None and _lines_of is not None and _journal_entries is not None:
         text = _read_journal(path)

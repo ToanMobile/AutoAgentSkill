@@ -38,14 +38,14 @@ Every summary on the `store:` line counts: the tracked files' and each
 A Critical finding on a scored receipt (CLEAR, or BLOCKED only on a lock or
 area evidence) is an error, except a SEC-001 or
 SEC-002 hit that the receipt names on a `SEC-00<n> confirmed by a human:
-<path>:<line> (N<k>)` line, and a DATA-002 hit (a migration that drops or
-renames a column, R8) that a human set aside, named on a `DATA-002 confirmed
+<path>:<line> (N<k>)` line, and a DATA-002 hit (a migration step that loses
+or locks data) that a human set aside, named on a `DATA-002 confirmed
 by a human: <path>:<line> (N<k>)` line. A DATA-002 that a merged expand step
 clears is an `info` line of the static file (`expand=<slug|#n>`) and costs
 nothing.
 A store critical is counted only on a scored receipt (CLEAR, or BLOCKED only
 on a lock or area evidence; on any other the score is 0 and usable, exit 0):
-there it is an error, as a static critical is. R5, mode scoped: a
+there it is an error, as a static critical is. In mode scoped a
 pre-existing critical in a file the diff does not touch is not on the
 `store:` line's counts but on its own line `store: pre-existing critical (not
 this diff): <ids>` (a merge blocker of done_check, not a gate block); that
@@ -74,9 +74,9 @@ import sys
 CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002", "DATA-002"}
 FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base|expand)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
-# R8 (round 10): a DATA-002 hit a human set aside (gate_receipt.py --data002-set-aside) is named the same way.
+# A DATA-002 hit a human set aside (gate_receipt.py --data002-set-aside) is named the same way.
 SEC_OK = re.compile(r"^(SEC-00[12]|DATA-002) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
-# R5 (round 10): the receipt line of store criticals in files the diff does not touch (scoped mode only).
+# The receipt line of store criticals in files the diff does not touch (scoped mode only).
 STORE_PRE = re.compile(r"^store: pre-existing critical \(not this diff\):\s*\S")
 # One store summary; the receipt's `store:` line holds one for the tracked files and, when step 7 built the app,
 # `· merged manifest: <summary>[; <summary>…]` (gate_receipt.py). Every summary counts.
@@ -191,9 +191,9 @@ def main(argv):
             state = "CLEAR"
         elif gate.group(1) == "BLOCKED" and any(WAITING.search(line) for line in lines):
             state = "waiting"
-    # H1 (round 10): a store critical is an error only on a scored receipt (CLEAR, or BLOCKED only on a lock or area
+    # A store critical is an error only on a scored receipt (CLEAR, or BLOCKED only on a lock or area
     # evidence: it can hold no other blocking reason), like a static one; on any other receipt the score is 0 and
-    # usable (exit 0). R5: in mode scoped a critical in a file the diff does not touch is left out of the `store:`
+    # usable (exit 0). In mode scoped a critical in a file the diff does not touch is left out of the `store:`
     # counts and named on `store: pre-existing critical (not this diff): <ids>` (gate_receipt.py).
     scored = state in ("CLEAR", "waiting")
     says = "says CLEAR" if state == "CLEAR" else "says lock or area evidence is the only blocking reason"

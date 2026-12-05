@@ -3,7 +3,8 @@
 
 Usage:
   check_plan.py selfcheck <plan> --journal <journal> [--repo <dir>] [--base <rev>] [--head <rev>]
-  check_plan.py check <plan> --answer <file> --run-dir <dir> --journal <journal> [--previous <plan-round json>]
+  check_plan.py check <plan> --answer <file> --run-dir <dir> --prompt <file> --journal <journal>
+                      [--previous <plan-round json>]
                       [--repo <dir>] [--base <rev>] [--no-search-tool --callers <file>] [--stand-in]
   check_plan.py merge --selfcheck <file> --a <check out> [--b <check out> | --single <reason>]
                       [--previous <plan-round json>]
@@ -17,125 +18,68 @@ repository root (`<root>/.aas/tasks/<slug>.md`) and the evidence directory
 (`<slug>.evidence/`). It reads these journal lines: `request:`, `steer:`,
 the newest `spec:`, `derived:`, `state:`, `narrowed:`, `plan_round:`,
 `plan_approved:`, `guard_pinned:`, `red_seen:`, `red_signal_amended:`,
-`gate:`, `decision:`, `reviewer_down:`, `reviewer_up:`, `expand_task:`. The
-newest land steer (`steer: land=merge|pr`; merge only as the bare one-line
-`land=merge`) decides whether an adopted PR is under a landing request (D3). The `spec:` line
-carries `kind=… priority=P<n> scope=<path>,<path> base=<branch>` before its
-first AC (then author, the configuration pairs and `continuous_deploy=`;
-`key=value` metadata after the ACs is read as metadata, but kind, priority,
-scope and base there are an error), `request_ref=<file> sha256=<hash>`
-anywhere on the line, then `AC-<n>: <text> | trace: "<verbatim sentence>"`
-per AC (the trace is read to its closing quote: the quote after which only
-metadata comes before the next marker), `AC-NFR-<PERF|RELY|PRIV>: <number or
-policy "<name>"> | trace: "…"` (or `| derived: <source>`) per active area of
-those three, then `not covered: "<sentence>" — <why>` for each sentence of the
-request and of each REQUEST_REF file (fenced code, HTML comments,
-issue-template labels, attestation checklists and, in REQUEST_REF, log lines
-aside) no AC traces, `nfr: <targets>` (or `nfr: none stated — production.md
-defaults`; required when PERF, RELY, UI or DATA is active) and
-`non-goals: …`. One `derived:` line per spec field (scope,
-priority, kind, base) reads `derived: <field> = <value> — from "<source sentence>"` or
-`derived: <field> = <value> — default`.
+`gate:`, `decision:`, `reviewer_down:`, `reviewer_up:`, `expand_task:`,
+`needs_human:`, `unblocked:` (_journal.py's entry reader). The newest land
+steer (`steer: land=merge|pr`; merge only as the bare one-line `land=merge`)
+decides whether an adopted PR is under a landing request. The `spec:` line
+(kind, priority, scope and base before the first AC, `request_ref=<file>
+sha256=<hash>`, `AC-<n>: <text> | trace: "<verbatim sentence>"`,
+`AC-NFR-<AREA>`, `not covered: "<sentence>" — <why>`, `nfr:`, `non-goals:`)
+and the `derived:` lines are read as plan.md section 4 and SKILL.md station
+0 give them.
 
-selfcheck  plan.md section 4: every deterministic item, by name. It also
-           prints `tier: <XS|S|M|L> (predicted)` by the rules of section 3
-           (the plan's `tier` must equal it; a predicted XS may be planned as
-           M), the challengers needed, the round-1 read budget and the
-           contract hash (sha256 of the JSON block without `dispositions` and
-           `open_questions`). A json block that does not parse is named by
-           line and column of the plan file. Challenger citations of a
-           `not covered:` sentence are read from the plan-check-*.json files
-           in $EV. Prints one JSON object (save it as
-           $EV/plan-selfcheck-w<wave>-r<round>.json).
-           --repo defaults to the root above the journal; --base defaults to
-           origin/<spec base>, else <spec base>. --head <rev> (an adopted
-           PR): every file of merge-base(base, rev)..rev must be in
-           files_to_change (item `files`); safe docs are judged on the base
-           and on --head (else the checkout's HEAD). It also prints `priority_words`
-           (item `priority`: impact words that hold P2/P3 to P1),
-           `context_sentences` (the `not covered: "<s>" — context (…)`
-           sentences, which the report lists, and which the reviewer's
-           SPEC-DRIFT quotes on every tier), `conditional_context` (those
-           holding when/if), `foreign_request`
-           and `for_human` (a request mostly in another language than English
-           or Vietnamese), `red_signals` and `cmd_sources` (where each test's
-           cmd comes from). Exit 2 with `diff_too_large` (R6): more than 20
-           production files in files_to_change (gate_receipt.is_production
-           with the plan's production_paths); the JSON is still printed, with
-           `"errors": ["diff_too_large: …"]` and `"diff_too_large": true`.
-           r10: a test's cmd_source must be on the base (D2), and a migration
-           that drops or renames a column or field needs `expand_task:` or a
-           big decision (item `expand-contract`, D4).
-check      one challenger answer (plan.md section 5), fail closed (exit 2 on
-           a repo-root scope without tier L and its decision line). The answer
-           file is named plan-w<wave>-r<round>-<agent>[-retry].out (agent
-           claude, grok, antigravity or agy) and is byte for byte the out.log of
-           --run-dir, a finished run_logged.py run whose cmdline calls that
-           agent's CLI through `preflight.py wrap … --` (else exit 2); a run
-           that exited non-zero is TRANSPORT. A `-retry`
-           answer is the re-asked one (final). Verdicts: CONVERGED, REVISE,
-           NEEDS_DECISION (the effective verdict: a CONVERGED with a failed
-           item, a P0/P1 issue or an upheld P0/P1 counts as REVISE), MALFORMED
-           (a required ID, field, vote or proof of search missing, or no JSON
-           block in a non-empty answer: ask once more; a final MALFORMED seat
-           never converges) and TRANSPORT (empty answer). From round 2,
-           --previous (the plan-round JSON of the round before) names the
-           issues still open. --no-search-tool with --callers <callers.txt>:
-           the PLAN-COMPLETENESS pass must cite each command and count of that
-           file; the seat's caller search is then `author_file`, not its own.
-           Prints one JSON object (save it as
-           $EV/plan-check-w<wave>-r<round>-<agent>[-retry].json).
+selfcheck  plan.md section 4: every deterministic item, by name (`failed_checks`:
+           {item, detail}), the predicted tier (section 3), the challengers
+           needed, the round-1 read budget, the contract hash (sha256 of the
+           JSON block without `dispositions` and `open_questions`) and the
+           lists the report and the reviewers read (priority_words,
+           context_sentences, conditional_context, foreign_request,
+           for_human, red_signals, cmd_sources, spec_mark). --repo defaults
+           to the root above the journal, --base to origin/<spec base>, else
+           <spec base>; --head <rev> (an adopted PR) holds files_to_change to
+           merge-base(base, rev)..rev. Exit 2 with `diff_too_large` when
+           files_to_change holds more than 20 production files (the JSON is
+           still printed). Save it as $EV/plan-selfcheck-w<wave>-r<round>.json.
+check      one challenger answer, plan.md section 5. The answer file is named
+           plan-w<wave>-r<round>-<agent>[-retry].out (claude, grok,
+           antigravity or agy), byte for byte the out.log of
+           --run-dir, a finished run_logged.py run of that agent's CLI through
+           `preflight.py wrap … --`. --prompt is a prompt that run recorded,
+           byte for byte what build_prompt.py --station plan writes for its
+           blocks: REQUEST, SPEC and DECISIONS as build_prompt builds them
+           from the journal before the seat's `call:` line, PLAN beginning
+           with the plan file and naming every issue still open, each
+           REQUEST_REF of the spec, a Read budget not under the round's
+           (`prompt_sha256`). Else exit 2, as for a repo-root scope without
+           tier L and its decision line. Verdicts: CONVERGED, REVISE,
+           NEEDS_DECISION, MALFORMED, TRANSPORT (a run that exited non-zero,
+           or an empty answer). --previous (from round 2) names the issues
+           still open; --no-search-tool with --callers holds PLAN-COMPLETENESS
+           to that file's commands and counts. Save it as
+           $EV/plan-check-w<wave>-r<round>-<agent>[-retry].json.
 merge      plan.md sections 6 and 7 on one or two check outputs and the
-           selfcheck of the same plan: drops, merges and promotes issues,
-           closes earlier ones, applies the five convergence conditions,
-           detects the deadlock type, computes the next round's read budget,
-           and prints the JSON object to save as $EV/plan-round-w<k>-r<n>.json,
-           refusing a seat whose run no longer holds its answer,
-           whose `plan_round_line` is the journal line to write verbatim.
-           Round 1 is refused when its selfcheck fails any item but
-           `not-covered`. --single <reason> when only one challenger sat:
-           the policy reason (`not in providers`, `file access not
-           confined …`, `web search not accepted (config)`) of a
-           `reviewer_down:` line in force in the journal beside the plan;
-           its plan_round line ends `(one challenger) challengers=1 —
-           <reason>` and the JSON says `"one_challenger": true`.
-           A decision: line closes a promoted P2 only when its class field
-           is big (`class: big` or `class=big`).
-           A seat whose agent .aas/config takes out (not in `providers`,
-           antigravity without `web_search_ok: antigravity`) is refused.
-           Each seat's provider is derived from its run's command line: a
-           seat of an author's provider (spec `author=`, `session: start`,
-           preflight.json) is a stand-in, refused unless checked with
-           --stand-in; two seats of one provider, and any stand-in on tier
-           L, P0, `standin: deny` (spec line or .aas/config) or a --single
-           round, are refused.
+           selfcheck of the same plan: the round's result, conditions, open
+           issues, deadlock type, next read budget and `plan_round_line` (the
+           journal line, verbatim); save it as $EV/plan-round-w<k>-r<n>.json.
+           It refuses a seat whose run no longer holds its answer or its
+           `prompt_sha256`, a TRANSPORT seat, a MALFORMED one not asked again,
+           a seat .aas/config takes out, two seats of one provider, a seat of
+           an author's provider not checked with --stand-in, and a stand-in on
+           tier L, P0, `standin: deny` or a --single round; round 1 when its
+           selfcheck fails any item but `not-covered`. --single <reason>: the
+           policy reason of a `reviewer_down:` line in force; the line ends
+           `(one challenger) challengers=1 — <reason>`. A decision: line closes
+           a promoted P2 only when its first class field is big.
 oracle-spec
-           prints ORACLE.json for gate step 8 from the approved plan: one entry
-           per red->green test (name, ac_ref, test_path, cmd, red_signal; the
-           red_signal replaced only by one `red_signal_amended:` line written
-           after the approval whose old value is the plan's, whose observed
-           line is quoted exactly from a failure line of the red log and holds
-           the new value, and whose new value is neither generic, a compiler
-           message, nor part of the test's name or cmd), unchanged_guards
-           with `pinned_at` from the newest `guard_pinned:` line of each guard
-           test, production_paths, and --timeout / --setup when given. Refuses
-           when the plan's sha256 is not the one on the newest `plan_approved:`
-           line, when a `spec:` or `narrowed:` line or a re-plan `state: … →
-           ready` line follows it (a `blocked → ready` resume whose reason
-           names no spec change, re-plan, SPEC-DRIFT, narrowing or steer keeps
-           the approval), when no plan-round JSON with result
-           CONVERGED (tier XS or S: a PASS selfcheck) holds the plan's
-           contract hash with its plan_round line in the journal, on a second
-           amendment for one test or one written after the wave's first
-           `gate:` line, on a red->green test without a `red_seen: <test>
-           <sha> exit <non-zero>` line since the approval or whose
-           $EV/red-<test>.log (characters outside A-Za-z0-9._- as `_`) is
-           empty, lacks the red_signal in force or the amendment's observed
-           line, and on a guard test with no pin. An adopted PR's task
-           (journal pr-<n>.md) may write one `red_seen: adopted <head sha>`
-           instead: it stands for every red->green test with no line of its
-           own, with no red log (the oracle proves red on the base).
-           Nothing is printed on stdout when it refuses.
+           prints ORACLE.json for gate step 8 from the approved plan (plan.md
+           sections 2 and 8): each red->green test (name, ac_ref, test_path,
+           cmd, red_signal as one valid `red_signal_amended:` line may replace
+           it), unchanged_guards with `pinned_at` from `guard_pinned:`,
+           production_paths, --timeout and --setup. It refuses (exit 2,
+           nothing on stdout) a plan verify-approved does not approve, a
+           red->green test without its `red_seen:` line and red log (an
+           adopted PR's `red_seen: adopted <head sha>` aside), an amendment
+           that breaks plan.md section 2, and a guard test with no pin.
 verify-approved
            the approval part of oracle-spec, for every kind and tier: the
            plan's sha256 is on the newest plan_approved: line, no later line
@@ -178,8 +122,8 @@ try:  # one definition of each list: the locked files, the oracle's signals, the
     AREA_WORDS, AREA_SUBSTR, AREA_GLOBS, UI_DIRS = GR.AREA_WORDS, GR.AREA_SUBSTR, GR.AREA_GLOBS, GR.UI_DIRS
     LOCKFILES, ALWAYS_PROMOTED = {n.lower() for n in GR.LOCKFILES}, set(GR.PROMOTE_L)
     UI_STATES = tuple(GR.UI_STATES)
-    STANDARD_MANIFEST, MACHINE_SOURCE = GR.STANDARD_MANIFEST, GR.machine_source   # gate.md step 7 (C6)
-    import _docs as DOCS   # SA m18 (r9): which docs are not safe docs, shared with gate_receipt.py embedded()
+    STANDARD_MANIFEST, MACHINE_SOURCE = GR.STANDARD_MANIFEST, GR.machine_source   # gate.md step 7
+    import _docs as DOCS   # which docs are not safe docs, shared with gate_receipt.py embedded()
     DOCS.not_safe, DOCS.EMBED_LINES, DOCS.RUN_ALL_LINES, DOCS.NOT_DOCS, GR.is_production
 except (ImportError, AttributeError) as _err:  # fail closed: the lists are the definition
     sys.stderr.write(f"check_plan.py: cannot load the locked-file, oracle, gate or safe-doc definitions: {_err}\n")
@@ -260,7 +204,7 @@ appears gets got becomes became stays fails failed works worked crashes crashed 
 returns returned shows showed throws threw takes took stops stopped""".split())
 DETERMINERS = frozenset("""the a an this that these those it them all every each any some no my your our their his her
 its me us him one both either""".split())
-# D3: words skipped before the first word is read (`Also export …`, `Kindly, save …`), descriptive verb forms that make
+# Words skipped before the first word is read (`Also export …`, `Kindly, save …`), descriptive verb forms that make
 # the word before them a noun subject (`Export runs nightly`, `Sign-in uses OAuth`), their plural forms after a plural
 # noun (`Open source projects use …`), and the words after which a past form is a participle (`results returned by`)
 LEAD_ADVERBS = frozenset("""also then just kindly additionally please pls plz simply now next finally lastly first
@@ -321,7 +265,7 @@ ENGLISH_STOP = frozenset("""the a an and or of to in on at for with from by is a
 those as not no but if when then so we you i they he she my our your their its should must can will would please do
 does did have has had there which what who all any some into out up about after before than also just only""".split())
 VI_ONLY = set(ch for ch in VI_LETTERS if ord(ch) > 0xff)   # Vietnamese letters outside Latin-1 (ả, ạ, ă, đ, ơ, ư, …)
-# SA m17 (r9): common Vietnamese function words as written without their marks (không, được, cho, của, nhưng, với,
+# Common Vietnamese function words as written without their marks (không, được, cho, của, nhưng, với,
 # thêm, sửa, này, như, phải, cũng, nếu, thì, là, và, các, một); mostly_vietnamese counts them against ENGLISH_STOP
 VI_FUNCTION = frozenset("""khong duoc cho cua nhung voi them sua nay nhu phai cung neu thi la va cac mot""".split())
 FOR_HUMAN = re.compile(r"^for the human\b")
@@ -339,7 +283,7 @@ USER_VISIBLE_WORDS = (
     r"users? (?:gets?|got|hits?|receives?|experiences?|sees?|saw|face|faces)", r"crash(?:es|ed|ing)?", r"hangs",
     r"freezes", r"froze", r"displayed wrong(?:ly)?", r"status (?:code )?[1-5]\d\d")
 USER_VISIBLE = re.compile(r"(?i)(?<![\w/.-])(?:" + "|".join(USER_VISIBLE_WORDS) + r")(?![\w/-]|\.\w)")
-# D10, gate.md (C6): where a test `cmd` comes from: a machine-readable source of the repo, or the toolchain's default
+# gate.md step 7: where a test `cmd` comes from: a machine-readable source of the repo, or the toolchain's default
 CMD_SOURCE_FILES = re.compile(r"(?:^|/)(?:package\.json|deno\.jsonc?|[Mm]akefile|GNUmakefile|[Jj]ustfile|\.justfile|"
                               r"Taskfile(?:\.dist)?\.ya?ml|[^/]+\.mk|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|pom\.xml|build\.sbt|"
                               r"pyproject\.toml|tox\.ini|noxfile\.py|setup\.cfg|pytest\.ini|Cargo\.toml|go\.mod|"
@@ -361,7 +305,7 @@ CMD_INFER = ((re.compile(r"^(?:npm|npx|yarn|pnpm|bun)\b"), ("package.json",)),
              (re.compile(r"^tox\b"), ("tox.ini",)), (re.compile(r"^nox\b"), ("noxfile.py",)),
              (re.compile(r"^(?:bundle|rake)\b"), ("Gemfile", "Rakefile")),
              (re.compile(r"^(?:composer|vendor/bin/)"), ("composer.json",)))
-# E2E-14, plan.md section 2: a red_signal the oracle would class compile_red — its COMPILE_RED list, and the messages
+# plan.md section 2: a red_signal the oracle would class compile_red — its COMPILE_RED list, and the messages
 # whose output line carries one of those (`cannot import name` comes with ImportError, `No module named` with
 # ModuleNotFoundError, `invalid syntax` with SyntaxError, `Cannot find name` with error TS…, a Rust `cannot find
 # value` with error[E…], Kotlin's `Unresolved reference`, Swift's `cannot find '…' in scope`)
@@ -439,7 +383,7 @@ AFFECTS = re.compile(r"\bAC-(?:\d+|NFR-[A-Z]+)\b|(?i:\boracle\b|\bred_signal\b)"
 ANSWER_NAME = re.compile(r"^plan-w(\d+)-r(\d+)-([A-Za-z0-9_.]+?)(-retry)?\.out$")
 QUESTION = re.compile(r"^\s*(Q\d+):\s*(.+?)\s*((?:\|\s*\(\d+\)\s*[^|]+)+)$", re.S)
 ORDER = {"P0": 0, "P1": 1, "P2": 2}
-LOOK_CAP = 20   # check_review.py LOOK_CAP: the most changed production files one review may be held to (R6)
+LOOK_CAP = 20   # check_review.py LOOK_CAP: the most changed production files one review may be held to
 
 
 class BadInput(Exception):
@@ -499,9 +443,9 @@ def load_json(path, what):
     return obj
 
 
-# D5 (r9, agy C1): the journal's one prefix set and entry reader live in _journal.py, shared with build_prompt.py,
+# The journal's one prefix set and entry reader live in _journal.py, shared with build_prompt.py,
 # next_step.py, done_check.py, check_review.py and budget.py, so no two scripts disagree on where an entry ends (an
-# untimed `call:` or `needs_human:` line no longer runs into the `request:` or `decision:` above it). The fallback,
+# untimed `call:` or `needs_human:` line does not run into the `request:` or `decision:` above it). The fallback,
 # for a copy of this script without _journal.py beside it, is the same set and the same reading.
 try:
     import _journal as _JOURNAL
@@ -513,7 +457,7 @@ except (ImportError, AttributeError):
         "session", "state", "request", "preflight", "derived", "spec", "plan_round", "plan_approved", "steer",
         "snapshot", "gate", "review", "call", "vote_self", "repro", "CI", "exited", "worktree_files", "red_seen",
         "rebased", "guard_pinned", "red_signal_amended", "tmp", "reviewer_down", "reviewer_up", "root_cause",
-        "narrowed", "split", "audit_rework", "gate_diagnostic", "ladder reset", "no_change", "budget_exceeded",
+        "narrowed", "split", "stashed", "audit_rework", "gate_diagnostic", "ladder reset", "no_change", "budget_exceeded",
         "decision", "friction", "needs_human", "unblocked", "merge_verdict", "pr", "handover", "land_queue",
         "land_item", "expand_task")
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*\s+")
@@ -565,7 +509,7 @@ def paths_from_journal(journal, repo=None, ev=None):
 
 
 def spec_mark(entries):
-    """E2E-3: the newest `spec:` or `narrowed:` line of the journal — {"line": <its line number, from 1>, "prefix":
+    """The newest `spec:` or `narrowed:` line of the journal — {"line": <its line number, from 1>, "prefix":
     …, "sha256": <hash of its text>} — or None. A selfcheck and a merged round record it; plan_approved: counts only
     a selfcheck or round whose mark is the journal's (approval())."""
     found = [e for e in entries if e[1] in ("spec", "narrowed")]
@@ -605,7 +549,7 @@ NFR_NONE = re.compile(r"^none stated\s*(?:—|--|-)\s*production\.md defaults\.?
 # an `nfr:` target: a comparison, a number and a unit (`p95 under 200 ms`, `error rate <= 0.1 %`), or a named policy
 NFR_TARGET = re.compile(r"(?i)(?:<=?|>=?|≤|≥|=|\bunder\b|\bbelow\b|\bover\b|\babove\b|\bat most\b|\bat least\b|"
                         r"\bwithin\b)\s*\d+(?:[.,]\d+)?\s*(?:ms|µs|us|s|sec|seconds?|min|minutes?|h|%|rps|qps|req/s|"
-                        r"MB|GB|KB|TB|users|rows|items|requests?|calls?|quer(?:y|ies))(?![A-Za-z])")   # E2E minor 23: calls, queries
+                        r"MB|GB|KB|TB|users|rows|items|requests?|calls?|quer(?:y|ies))(?![A-Za-z])")
 
 
 def meta_keys(text):
@@ -881,23 +825,26 @@ def parse_questions(plan):
     return out, bad
 
 
-# D4 (r10, ruling R8; production.md, DATA: expand → migrate → contract): a migration that drops or renames a column or
-# field is the contract step, its own task after a merged expand step. In the code of a diff (--head) it is what
-# static_check.py's DATA-002 finds: SQL DROP COLUMN / RENAME COLUMN / ALTER … DROP, Rails remove_column /
-# rename_column, Django RemoveField / RenameField (and Alembic, Knex, Laravel, Sequelize forms), a Prisma field
-# removed. In a plan, before the code exists, it is the words of a DATA file's `responsibility` (or of the DATA area).
+# production.md, DATA: expand → migrate → contract. A migration that drops, renames, retypes or truncates a column,
+# field or table is the contract step, its own task after a merged expand step. In a diff (--head) it is what
+# static_check.py's DATA-002 finds (its check, read here); in a plan, before the code exists, the words of a DATA file's
+# `responsibility` or of the DATA area's `how`: DROP_CODE (the code forms of DATA-002: DROP COLUMN/TABLE, RENAME,
+# TRUNCATE, ALTER … TYPE, SET NOT NULL, Rails, Django, Alembic, Knex, Laravel forms) or DROP_WORDS (prose).
 DROP_CODE = re.compile(r"(?i)\bdrop\s+column\b|\brename\s+column\b|\balter\s+table\b[^;]*?\bdrop\b|"
                        r"\b(?:remove|rename)_columns?\b|\b(?:Remove|Rename)Field\b|\b(?:drop|rename)_?column\b|"
-                       r"\b(?:removeColumn|renameColumn|dropColumns?)\b|\balter_column\b[^)\n]*\bnew_column_name\b")
-DROP_WORDS = re.compile(r"(?i)\b(?:drop(?:s|ped|ping)?|remov(?:e|es|ed|ing)|renam(?:e|es|ed|ing)|delet(?:e|es|ed|ing))\b"
-                        r"(?:[^\w.;]+\w+){0,4}?[^\w.;]+(?:columns?|fields?|attributes?)\b|"
-                        r"\b(?:columns?|fields?|attributes?)\b(?:[^\w.;]+\w+){0,3}?[^\w.;]+"
-                        r"(?:drop(?:s|ped)?|remov(?:e|es|ed)|renam(?:e|es|ed)|delet(?:e|es|ed))\b")
+                       r"\b(?:removeColumn|renameColumn|dropColumns?)\b|\balter_column\b[^)\n]*\bnew_column_name\b|"
+                       r"\bdrop\s+table\b|\btruncate\b|\b(?:alter|modify)\s+column\b[^;\n]*\b(?:type|not\s+null)\b|"
+                       r"\bset\s+not\s+null\b|\bchange_column(?:_null)?\b|\bdrop_?table\b|\bSchema::drop|"
+                       r"\b(?:DeleteModel|DropTable)\b|\balter_column\b[^)\n]*\b(?:type_|nullable\s*=\s*False)")
+DROP_WORDS = re.compile(r"(?i)\b(?:drop(?:s|ped|ping)?|remov(?:e|es|ed|ing)|renam(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|"
+                        r"truncat(?:e|es|ed|ing))\b(?:[^\w.;]+\w+){0,4}?[^\w.;]+(?:columns?|fields?|attributes?|tables?)\b|"
+                        r"\b(?:columns?|fields?|attributes?|tables?)\b(?:[^\w.;]+\w+){0,3}?[^\w.;]+"
+                        r"(?:drop(?:s|ped)?|remov(?:e|es|ed)|renam(?:e|es|ed)|delet(?:e|es|ed)|truncat(?:e|es|ed))\b|"
+                        r"\b(?:chang|alter)\w*\b(?:[^\w.;]+\w+){0,4}?[^\w.;]+(?:type|not\s+null)\b")
 # `expand_task: <slug|PR #n> — <what it expanded>` (its first line); the ref read as static_check.py's EXPAND_REF
 EXPAND_TASK = re.compile(r"(?:PR\s*#([1-9]\d*)|#([1-9]\d*)|([a-z0-9][a-z0-9-]{0,39})) — \S.*")
-CONTRACT_WORDS = re.compile(r"(?i)\b(?:drop|dropp|remov|renam|contract|expand)\w*")
-
-
+# A human's set-aside of DATA-002 before any code, as gate_receipt.py reads one at the gate (`<path>:<line>` there)
+SET_ASIDE = re.compile(r"set aside DATA-002 at (\S+?)(?::\d+)? — \S.*", re.I)
 def prisma_removed_fields(diff_text):
     """Field names of a `*.prisma` diff's removed lines (`-  name  Type …`) that no added line declares again."""
     field = re.compile(r"^\s*([A-Za-z_]\w*)\s+[A-Za-z_]\w*(?:\[\])?\??(?:\s|$)")
@@ -912,86 +859,137 @@ def prisma_removed_fields(diff_text):
     return sorted(gone - back)
 
 
-def expand_merged(repo, text):
-    """D4 (r10): the ref of an `expand_task:` entry (its first line in the exact form), when that expand step is
-    merged on the base, else None. The rule of static_check.py's expand_merged (which clears DATA-002 at the gate): a
-    PR by its merge or squash subject (`Merge pull request #<n> `, `… (#<n>)`), a task by its commit trailer `Task:
-    <slug>` or the merge of its branch `task/<slug>`."""
-    m = EXPAND_TASK.fullmatch(str(text or "").split("\n", 1)[0].strip())
-    if not m:
+def static_check():
+    """static_check.py beside this script, which holds the gate's rule for an expand step (expand_merged) and for the
+    table and column names of a change (data_names); None when it cannot be imported (nothing is then cleared)."""
+    try:
+        import static_check as SC  # noqa: E402
+        SC.expand_merged, SC.data_names  # noqa: B018  the two functions this script calls
+    except (ImportError, AttributeError):
         return None
-    pr = m.group(1) or m.group(2)
-    if pr:
-        subjects = (repo.git("log", "--format=%s", repo.sha) or b"").decode("utf-8", "replace")
-        found = re.search(r"(?m)^Merge pull request #" + pr + r"\b|\(#" + pr + r"\)\s*$", subjects)
-        return f"PR #{pr}" if found else None
-    bodies = (repo.git("log", "--format=%B%x00", repo.sha) or b"").decode("utf-8", "replace")
-    slug = re.escape(m.group(3))
-    found = re.search(r"(?m)^Task:[ \t]*" + slug + r"[ \t]*$|^Merge (?:pull request #\d+ from \S*?|branch '(?:\S*/)?)"
-                      r"task/" + slug + r"(?:'|\s|$)", bodies)
-    return m.group(3) if found else None
+    return SC
+
+
+def drop_names(text):
+    """The table and column names a drop or rename names (static_check.data_names, prose words included)."""
+    sc = static_check()
+    try:
+        return sorted(sc.data_names(text or "", prose=True)) if sc else []
+    except (TypeError, ValueError, re.error):
+        return []
+
+
+def expand_merged(repo, text, names):
+    """(ref, None) when static_check.expand_merged, the rule that clears DATA-002 at the gate, finds the `expand_task:`
+    entry `text` merged on the base, its commit changing a migration or schema file, and the entry naming one of the
+    table or column `names`; else (None, why not), also when static_check.py is missing or answers in another form."""
+    sc = static_check()
+    if sc is None:
+        return None, "static_check.py beside check_plan.py has no expand_merged and data_names"
+    try:
+        shown, problem = sc.expand_merged(repo.sha, str(text or ""), list(names), repo=repo.root)
+    except (TypeError, ValueError, AttributeError, OSError, subprocess.CalledProcessError) as err:
+        return None, f"static_check.py expand_merged failed ({err})"
+    if isinstance(shown, str) and shown and problem is None and names:
+        return shown, None
+    return None, f"{shown or str(text or '').split(chr(10))[0][:40]} {problem or 'names no table or column'}"
+
+
+def set_aside_paths(entries):
+    """{path: "N<k>"} for each `needs_human: set aside DATA-002 at <path>[:<line>] — <why>` (the k-th `needs_human:`
+    entry) that an approval closes: `unblocked: N<k>[, N<k>…] — approved by <human>`, exactly build_prompt.is_approval's
+    form. build_prompt.py missing: none (no set-aside is read without it)."""
+    try:
+        from build_prompt import is_approval  # noqa: E402
+    except ImportError:
+        return {}
+    asked = [e[2] for e in entries if e[1] == "needs_human"]
+    closed = set()
+    for e in entries:
+        if e[1] == "unblocked" and is_approval(e[2]):
+            closed |= {int(k) for k in re.findall(r"N(\d+)", e[2].split(" — approved by", 1)[0])}
+    out = {}
+    for k, text in enumerate(asked, 1):
+        m = SET_ASIDE.fullmatch(text.split("\n", 1)[0].strip())
+        if m and k in closed:
+            out.setdefault(m.group(1), f"N{k}")
+    return out
 
 
 def head_drop_hits(repo, start, head, paths):
-    """D4 (r10): {path: [evidence]} of the diff start..head (an adopted PR) for each DATA path: an added line that
-    drops or renames a column or field (DROP_CODE), or a Prisma field removed."""
+    """{path: [(evidence, {table and column names})]} of the diff start..head (an adopted PR): one item per DATA-002
+    finding of static_check.check (the gate's reading, each with its own names, as the gate clears each finding) and,
+    for a DATA path with none, one for its added lines DROP_CODE matches or a Prisma field removed (names read from
+    every added line of the file)."""
     out = {}
+    sc = static_check()
+    if sc is not None:
+        sc.REPO = repo.root
+        try:
+            findings = sc.check(start, head)[0]
+        except Exception:  # noqa: BLE001  the DROP_CODE reading below still runs (never fewer hits)
+            findings = []
+        for f in findings:
+            if isinstance(f, dict) and f.get("rule") == "DATA-002" and f.get("path"):
+                out.setdefault(f["path"], []).append((f"DATA-002 at {f['path']}:{f.get('line')}",
+                                                      {str(n).lower() for n in f.get("names") or []}))
     for path in paths:
         text = (repo.git("diff", "--no-renames", "-U0", start, head, "--", path) or b"").decode("utf-8", "replace")
-        hits = [ln[1:].strip()[:80] for ln in text.splitlines()
-                if ln.startswith("+") and not ln.startswith("+++") and DROP_CODE.search(ln[1:])]
+        added = [ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+        hits = [ln.strip()[:80] for ln in added if DROP_CODE.search(ln)]
         if path.lower().endswith(".prisma"):
             hits += [f"Prisma field {name} removed" for name in prisma_removed_fields(text)]
-        if hits:
-            out[path] = hits
+        if hits and path not in out:
+            out[path] = [(hits[0], set(drop_names("\n".join(added))))]
     return out
 
 
 def expand_contract_problem(plan, entries, repo, head_hits=None):
-    """D4 (r10, R8): None, or why the plan needs the merged expand step. A planned DATA file (not a test, not a doc)
-    whose `responsibility` drops or renames a column or field (DROP_WORDS or DROP_CODE), an active DATA area whose
-    `how` says so, or (--head) a diff line that does (head_drop_hits), is cleared only by an `expand_task: <slug|PR
-    #n> — <what it expanded>` journal line whose expand step is merged on the base (expand_merged, the gate's rule)
-    or a big `decision:` (class big) that names the removal (a word of drop/rename/remove/contract/expand, or the
-    file)."""
+    """None, or why the plan needs the merged expand step. A planned DATA file (not a test, not a doc) whose
+    `responsibility` drops or renames a column or field (DROP_WORDS or DROP_CODE), an active DATA area whose `how` says
+    so, or (--head) a diff line that does (head_drop_hits), is cleared only as the gate clears DATA-002: an
+    `expand_task: <slug|PR #n> — <what it expanded>` journal line that static_check.expand_merged clears for the table
+    or column that drop names (drop_names), or a human's closed set-aside (set_aside_paths) of its file (of every
+    planned DATA file, for the DATA area). A vote never clears it."""
+    data_files = [e.get("path") for e in obj_list(plan.get("files_to_change")) if clean_path(e.get("path"))
+                  and "DATA" in path_areas(e["path"]) and not _IS_TEST(e["path"]) and not is_doc(e["path"])]
     found = []
     for e in obj_list(plan.get("files_to_change")):
-        path = e.get("path")
-        if not clean_path(path) or "DATA" not in path_areas(path) or _IS_TEST(path) or is_doc(path):
-            continue
         text = str(e.get("responsibility") or "")
-        hit = DROP_CODE.search(text) or DROP_WORDS.search(text)
+        hit = e.get("path") in data_files and (DROP_CODE.search(text) or DROP_WORDS.search(text))
         if hit:
-            found.append((path, f"its responsibility says {hit.group(0)!r}"))
+            found.append(([e["path"]], f"{e['path']}: its responsibility says {hit.group(0)!r}", text))
     for entry in obj_list(plan.get("risk_areas")):
         if entry.get("area") == "DATA" and not (isinstance(entry.get("how"), str) and NA.match(entry["how"])):
             text = str(entry.get("how") or "")
             hit = DROP_CODE.search(text) or DROP_WORDS.search(text)
             if hit:
-                found.append(("risk_areas DATA", f"its how says {hit.group(0)!r}"))
-    for path, hits in sorted((head_hits or {}).items()):
-        found.append((path, f"the diff holds {hits[0]!r}"))
-    if not found:
-        return None
+                found.append((data_files, f"risk_areas DATA: its how says {hit.group(0)!r}", text))
+    for path, items in sorted((head_hits or {}).items()):
+        found += [([path], f"{path}: the diff holds {why!r}", sorted(names)) for why, names in items]
     expands = [e[2] for e in entries if e[1] == "expand_task"]
-    if any(expand_merged(repo, text) for text in expands):
+    aside = set_aside_paths(entries) if found else {}
+    open_items, why_not = [], []
+    for files, why, text in found:
+        if files and set(files) <= set(aside):
+            continue
+        names = text if isinstance(text, list) else drop_names(text)
+        tries = [expand_merged(repo, x, names) for x in expands]
+        if not any(ref for ref, _ in tries):
+            open_items.append(why)
+            why_not += [f"{problem} (names read: {', '.join(names[:6]) or 'none; name them in the plan'})"
+                        for _, problem in tries if problem]
+    if not open_items:
         return None
-    names = {p for p, _ in found} | {posixpath.basename(p) for p, _ in found}
-    if any(e[1] == "decision" and big_decision(e[2]) and (CONTRACT_WORDS.search(e[2]) or any(
-            n in e[2] for n in names if n != "risk_areas DATA")) for e in entries):
-        return None
-    where = "; ".join(f"{p}: {why}" for p, why in found[:3])
-    unmerged = ""
-    if expands:
-        unmerged = (" The journal's expand_task: line" + ("s name" if len(expands) > 1 else " names") + " no expand "
-                    f"step merged on the base {repo.sha[:12]} (a PR by its merge or squash subject, a task by its "
-                    "`Task: <slug>` trailer or the merge of task/<slug>), or is not in the form "
-                    "`expand_task: <slug|PR #n> — <what it expanded>`.")
-    return (f"a migration drops or renames a column or field ({where}): that is the contract step of expand → migrate "
+    where = "; ".join(open_items[:3])
+    unmerged = (" The journal's expand_task: lines clear none of it: " + "; ".join(dict.fromkeys(why_not))[:600] + "."
+                if why_not else "")
+    return (f"a migration drops, renames, retypes or truncates a column, field or table ({where}): that is the "
+            "contract step of expand → migrate "
             "→ contract (production.md, DATA), its own task after a merged expand step. Write `expand_task: <slug|PR "
-            "#n> — <what it expanded>` naming the merged expand step, or record a big decision (`decision: … class: "
-            "big …`, voted) that ships the removal here; without either the gate's static finding DATA-002 blocks "
-            "unless a human sets it aside." + unmerged)
+            "#n> — <what it expanded, naming the table or column>` for the merged expand step, or ask a human before "
+            "any code: `needs_human: set aside DATA-002 at <path> — <why>` for each such file, closed by `unblocked: "
+            "N<k> — approved by <human>`. A vote does not clear it: the gate's DATA-002 blocks the same way." + unmerged)
 
 
 def risk_entries(plan):
@@ -1050,7 +1048,7 @@ def risk_entries(plan):
                         errors.append(f"risk_areas UI: screen {name!r} is listed twice in `screens`")
                     else:
                         seen_screens.add(name.lower())
-        if area == "API" and "published" in entry:   # gate_receipt: a removed field on an exported type (C4)
+        if area == "API" and "published" in entry:   # gate_receipt: a removed field on an exported type
             published = entry.get("published")
             found = re.match(r"^(yes|no)\s*(?:—|--|-)\s*(\S.*)$", published.strip(), re.S) \
                 if isinstance(published, str) else None
@@ -1205,8 +1203,8 @@ def priority_confirmed(ev, priority):
 
 def manifest_problem(runner, repo, files):
     """None when `runner` is no stack default of gate_receipt.py's STANDARD_MANIFEST or its manifest is on the base;
-    else what is missing (gate.md step 7, `--source standard`, which reads the base only: D2, r10, a manifest the
-    plan only adds no longer counts; `python -m unittest` needs a .py file on the base, as the gate's does)."""
+    else what is missing (gate.md step 7, `--source standard`, which reads the base only: a manifest the
+    plan only adds does not count; `python -m unittest` needs a .py file on the base, as the gate's does)."""
     words = runner.split()
     for prefix, manifests in STANDARD_MANIFEST:
         head = [os.path.basename(w) if i == 0 else w for i, w in enumerate(words[:len(prefix)])]
@@ -1406,8 +1404,8 @@ def text_source_problem(cmd, test, repo, path):
 
 def script_problem(path, source, repo, files, text=None):
     """None when the declared source runs the repo script `path`: the script is clean, on the base or planned, and
-    the source holds its path ON THE BASE, the version gate_receipt.py reads (D2, r10: a source the plan changes is
-    read on the base too; it no longer passes unread); else why not (part e ruling). `text`: the source's text when
+    the source holds its path ON THE BASE, the version gate_receipt.py reads (a source the plan changes is
+    read on the base too); else why not. `text`: the source's text when
     it is not a file of the base (the gate_cmd: lines of .aas/config)."""
     if not clean_path(path) or path.startswith(".aas/"):
         return f"{path} is not a clean path of the repo"
@@ -1422,8 +1420,8 @@ def script_problem(path, source, repo, files, text=None):
 
 
 def content_problem(source, cmd, runner, test, repo, files):
-    """D10: None when the named source holds the command ON THE BASE, the version gate_receipt.py reads (D2, r10: a
-    source the plan changes is read on the base as well, where it no longer passed unread); a source whose content
+    """None when the named source holds the command ON THE BASE, the version gate_receipt.py reads (a source the
+    plan changes is read on the base as well); a source whose content
     this script does not read (pyproject.toml, gradle, …) passes on its presence on the base."""
     if not repo.exists(source):
         return f"{source} is not on the base"
@@ -1457,7 +1455,7 @@ def aas_config_text(repo):
 
 
 def gate_cmd_problem(path, cmd, test, repo, files):
-    """D2 (r10): None when a `gate_cmd: <command>` line of the main checkout's .aas/config gives the test's command
+    """None when a `gate_cmd: <command>` line of the main checkout's .aas/config gives the test's command
     (a repo script: the line holds the script's path, script_problem; another command: the line holds its words up
     to the test, command_head, as for a CI workflow line); else why not."""
     text = aas_config_text(repo)
@@ -1485,7 +1483,7 @@ def cmd_source(test, repo, files):
     """(source, problem): where a test's `cmd` comes from (gate.md step 7, gate commands from machine-readable
     sources; one definition with gate_receipt.py). The cmd is one command: a shell operator (`;`, `&&`, `||`, `|`,
     `&`) or a command substitution outside quotes is refused. A declared `cmd_source` is a clean path ON THE BASE
-    (D2, r10: one only in files_to_change is refused; `.aas/config` is the main checkout's, its `gate_cmd:` lines,
+    (one only in files_to_change is refused; `.aas/config` is the main checkout's, its `gate_cmd:` lines,
     gate_cmd_problem), that gate_receipt.py's machine_source() accepts (package.json, a Makefile, justfile,
     Taskfile, gradle build, pyproject.toml, tox.ini, noxfile.py, Cargo.toml, a CI workflow, .aas/config) or a stack
     manifest of its STANDARD_MANIFEST (pom.xml, Gemfile, pubspec.yaml, …), and on the base it holds the command
@@ -1539,7 +1537,7 @@ def cmd_source(test, repo, files):
                 return None, f"`cmd_source` .aas/config: {problem}"
             return declared, None
         if not repo.exists(declared):
-            # D2 (r10, agy C2): gate_receipt.py reads a test's source on the base, never on the branch, so a source
+            # gate_receipt.py reads a test's source on the base, never on the branch, so a source
             # that is new (or only in files_to_change) would pass here and fail late at the gate as UNVERIFIED
             where = ("is not on the base (it is only in files_to_change)" if declared in files
                      else "is neither on the base nor in files_to_change")
@@ -1675,7 +1673,7 @@ def mostly_foreign(text):
     (FOREIGN_FUNCTION; a Latin word with a letter neither ASCII nor Vietnamese, `ñ`, `ß`, `ü`, counts as one, and `por
     favor`, `s'il vous plaît` once more) and fewer English stopwords than those.
     No word: False."""
-    text = unicodedata.normalize("NFC", text or "")   # SA m17: NFD letters are Vietnamese letters too
+    text = unicodedata.normalize("NFC", text or "")   # NFD letters are Vietnamese letters too
     found = SCRIPT_WORD.findall(text)
     if not found:
         return False
@@ -1692,7 +1690,7 @@ def mostly_foreign(text):
 
 
 def mostly_vietnamese(text):
-    """D3 (r9, Grok C1) and SA m17: the sentence is Vietnamese (plan.md section 4). It is read in NFC (an NFD `ứ` is
+    """The sentence is Vietnamese (plan.md section 4). It is read in NFC (an NFD `ứ` is
     `ứ`); a word is a run of letters (a number is no word). Vietnamese when
     - at least half of its words carry a Vietnamese letter outside ASCII (`ả`, `ơ`, `đ`, `ê`, `ứ`), and one does; or
     - its Vietnamese words (those that carry such a letter, plus the unaccented function words of VI_FUNCTION:
@@ -1730,7 +1728,7 @@ SPLIT = re.compile(r"^(?:\d{4}-\d{2}-\d{2}T\S*\s+)?split:\s*([A-Za-z0-9._-]+)\b"
 COVERED_BY = re.compile(r"^covered by subtask\s+([A-Za-z0-9._-]+)\s*$")
 RESTATES = re.compile(r'^restates\s+"(.+)"\s*$', re.S)
 LANDING_WHY = re.compile(r"^the landing request \(steer\)\s*$")
-# D3 (r10, agy C10; coordinator ruling, one rule with next_step.py): how the task lands is the NEWEST land steer, not
+# One rule with next_step.py: how the task lands is the NEWEST land steer, not
 # any one of them (SKILL.md: the user retracts an auto-merge with `steer: land=pr`). A land steer is a `steer:` entry
 # that starts `land=merge` or `land=pr` (spaces around `=` allowed); the newest one counts as merge only in the bare
 # one-line form `land=merge` (spaces aside), anything else (`land=pr`, `land=merge` with words or a line after it)
@@ -1876,13 +1874,13 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     tier, tier_reasons, facts = compute_tier(plan, spec, repo, files, adds_only, active, promoted)
     effective = "M" if tier == "XS" and plan.get("tier") == "M" else tier  # plan.md section 3: XS planned as M
     # plan.md section 3: an adopted PR (task pr-<n>) under a landing request is planned at tier M or higher
-    # D3 (r10, agy C10): the newest land steer decides (landing_steer), not any `land=merge` line of the journal
+    # the newest land steer decides (landing_steer), not any `land=merge` line of the journal
     landing = bool(re.fullmatch(r"pr-\d+", os.path.basename(os.path.abspath(journal or ""))[:-3])) and \
         landing_steer(steer_texts)
     docs_s = kind == "docs" and tier == "S"
-    # D2 (r9, agy C2): a docs-only adopted PR (kind docs, every file of its diff a safe doc, so tier S) stays tier S:
+    # a docs-only adopted PR (kind docs, every file of its diff a safe doc, so tier S) stays tier S:
     # no promotion to M, which would ask two challengers for a plan with no AC (build_prompt.py refuses a plan
-    # station without one). A diff that touches code is not tier S and is promoted as before.
+    # station without one). A diff that touches code is not tier S and is promoted.
     promote = landing and not docs_s
     if promote and tier in ("XS", "S"):
         effective = "M"
@@ -1956,7 +1954,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                    "`needs_human: confirm consumer <consumer> of <contract>` before the merge) or `none — <why>`"
                    if need_consumers else "`external_consumers` is a non-empty list of "
                    "{\"consumer\", \"contract\"} or `none — <why>`")
-    # 8c. D4 (r10, R8): a migration that drops or renames a column or field names its merged expand step
+    # 8c. a migration that drops or renames a column or field names its merged expand step
     problem = expand_contract_problem(plan, entries, repo, head_hits)
     if problem:
         c.fail("expand-contract", problem)
@@ -1972,7 +1970,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
             last = re.split(r"::|\.|/| › | > ", t["name"])[-1]
             if t["name"] not in t["cmd"] and last not in t["cmd"]:
                 c.fail("oracle-ready", f"test {label!r}: `cmd` does not name the test")
-        if nonempty(t.get("cmd")) or "cmd_source" in t:   # D10: the command names where it comes from (gate.md)
+        if nonempty(t.get("cmd")) or "cmd_source" in t:   # the command names where it comes from (gate.md)
             source, problem = cmd_source(t, repo, files)
             if problem:
                 c.fail("oracle-ready", f"test {label!r}: {problem}")
@@ -2150,7 +2148,7 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         under = (lambda regions: any(bare in r or (unlabelled and unlabelled in r) for r in regions))
         hoped = under(expected)          # under an `Expected …` label: a request, never context
         in_repro = under(repro)          # under `Steps to reproduce`
-        # D3 (r9): a sentence mostly in Vietnamese, not a reproduction step, is a request on every tier: an AC traces
+        # a sentence mostly in Vietnamese, not a reproduction step, is a request on every tier: an AC traces
         # it, or it is settled as any request (`out of scope per`, a challenger's quote); never `context`
         viet = not alien and not in_repro and mostly_vietnamese(nc["sentence"])
         if FOR_HUMAN.match(nc["why"]):
@@ -2371,7 +2369,7 @@ def context_problem(sentence, tier=None, quoted=False, repro=False, foreign=Fals
 
 def conditional_context(spec_text):
     """The `not covered: "<s>" — context (…)` sentences of a spec: line that hold `when` or `if` (on XS and S they
-    read `context (conditional)`). Since round 10 the reviewer's SPEC-DRIFT evidence quotes EVERY context sentence on
+    read `context (conditional)`). The reviewer's SPEC-DRIFT evidence quotes EVERY context sentence on
     every tier (review.md; check_review.py reads them with parse_spec and adds this subset)."""
     spec = parse_spec(spec_text) if isinstance(spec_text, str) else spec_text
     return [nc["sentence"] for nc in spec.get("not_covered", []) if nc.get("sentence") and nc.get("why")
@@ -2520,11 +2518,11 @@ def cmd_selfcheck(args):
         "red_signals": [t.get("red_signal") for t in obj_list(plan.get("red_green_tests"))
                         if is_red_green(t) and nonempty(t.get("red_signal"))],
         "cmd_sources": getattr(c, "cmd_sources", []),      # where each test's cmd comes from (gate.md)
-        "spec_mark": spec_mark(entries),                   # the spec: or narrowed: line this run read (E2E-3)
+        "spec_mark": spec_mark(entries),                   # the spec: or narrowed: line this run read
     }
     if diff_files is not None:
         out["head_diff_files"] = diff_files
-    # R6 (r9, E2E D4): a plan whose production files_to_change exceed the 20 a reviewer can be held to look at
+    # a plan whose production files_to_change exceed the 20 a reviewer can be held to look at
     # (check_review.py LOOK_CAP, review.md section 3) is never planned: exit 2 at station 1, the class
     # `stuck: diff_too_large` (unblock.md, T4: split), before any challenger call
     production = [p for p in out["files_to_change"] if clean_path(p) and GR.is_production(p, [
@@ -2583,7 +2581,7 @@ def location_kind(loc, plan, spec, repo, files):
         return f"plan field {loc[5:]!r} does not exist"
     if loc.startswith("spec:"):
         name = loc[5:].strip()
-        # D1 (r10, agy C2): an NFR acceptance criterion (`spec:AC-NFR-PERF`) and the `nfr:` field (`spec:nfr`) are spec
+        # an NFR acceptance criterion (`spec:AC-NFR-PERF`) and the `nfr:` field (`spec:nfr`) are spec
         # items too; an issue about them is kept, never dropped as a location that does not exist. The `nfr` field and
         # the target of each area that takes one (AC-NFR-PERF, -RELY, -PRIV) count even when the spec has none: the
         # issue may be that it is missing.
@@ -2630,14 +2628,107 @@ def bind_run(run_dir, data, agent):
     return cmdline, int(code)
 
 
+def recorded_prompts(run_dir):
+    """The prompt sha256s a run recorded: the first word of each line of `<run dir>/prompt` and `<run dir>/stdin`
+    (run_logged.py), as check_review.py reads them."""
+    found = []
+    for name in ("prompt", "stdin"):
+        path = os.path.join(run_dir, name)
+        if os.path.isfile(path):
+            found += [line.split()[0] for line in read_text(path, "the run's prompt record").splitlines() if line.split()]
+    return found
+
+
+def bind_prompt(args, plan, spec, tier, previous, agent):
+    """plan.md section 5: --prompt is a prompt the run read (its sha256 recorded in `<run dir>/prompt` or `/stdin`),
+    byte for byte what build_prompt.py --station plan --agent <agent> writes for its blocks, whose REQUEST, SPEC and
+    DECISIONS are build_prompt's blocks of the journal before this seat's `call:` line (all of it before that line
+    is written), whose PLAN block begins with the plan file and names every issue still open (--previous), with each
+    REQUEST_REF of the spec, and whose `Read budget:` is not under the round's (read_budget, or the previous round's
+    read_budget_next_round). Returns the prompt's sha256; bad input (exit 2) otherwise."""
+    try:
+        import build_prompt as bp  # noqa: E402
+        helpers = (bp.parse_prompt, bp.rebuild, bp.read_budget_of, bp.prompt_block, bp.call_index, bp.request_block,
+                   bp.spec_block, bp.decisions_block, bp.Refused)
+    except (ImportError, AttributeError) as err:
+        raise BadInput(f"build_prompt.py beside check_plan.py cannot rebuild a prompt ({err}): no answer is checked")
+    data = read_bytes(args.prompt, "--prompt")
+    digest = sha256(data)
+    recorded = recorded_prompts(args.run_dir)
+    if digest not in recorded:
+        raise BadInput(f"--prompt {args.prompt} (sha256 {digest[:12]}…) is not a prompt {args.run_dir} read (recorded: "
+                       f"{', '.join(h[:12] + '…' for h in recorded) or 'none'})")
+    text = data.decode("utf-8", "replace")
+    cwd = os.path.join(args.run_dir, "cwd")
+    root = read_text(cwd, "the run's cwd").strip() if os.path.isfile(cwd) else None
+
+    def body(name, source):
+        try:
+            return bp.prompt_block(name, source)[0]
+        except bp.Refused as err:
+            raise BadInput(f"build_prompt.py refuses the {name} block ({err})")
+    try:
+        nonce, blocks, spilled = bp.parse_prompt(text, root=root)
+        budget = bp.read_budget_of(text)
+        again = bp.rebuild("plan", blocks, nonce, spilled, agent=agent, read_budget=budget)
+    except bp.Refused as err:
+        raise BadInput(f"--prompt {args.prompt}: build_prompt.py --station plan refuses its blocks ({err})")
+    except (ValueError, TypeError) as err:
+        raise BadInput(f"--prompt {args.prompt} is not a prompt build_prompt.py wrote: {err}")
+    if again != text:
+        raise BadInput(f"--prompt {args.prompt} is not what build_prompt.py --station plan --agent {agent} writes for "
+                       "its blocks: its rules or wording were changed; build it again and call again")
+    lines = read_text(args.journal, "the journal")
+    until = bp.call_index(lines, run=args.run_dir, answer=args.answer)
+    want = {}
+    try:
+        want["REQUEST"] = bp.request_block(lines, until=until)
+        want["SPEC"] = bp.spec_block(lines, until=until)
+        decisions = bp.decisions_block(lines, until=until)
+    except ValueError as err:
+        raise BadInput(f"build_prompt.py refuses the journal before this seat's call: {err}")
+    if decisions != "none" or "DECISIONS" in blocks:
+        want["DECISIONS"] = decisions
+    wrong = [n for n, t in want.items() if blocks.get(n) != body(n, t)]
+    plan_text = read_text(args.plan, "the plan")
+    held = blocks.get("PLAN")
+    if held is None or not (held + "\n").startswith(body("PLAN", plan_text) + "\n"):
+        wrong.append("PLAN (it begins with the plan file)")
+    open_ids = [i.get("id") for i in as_list((previous or {}).get("open_issues")) if isinstance(i, dict)]
+    lacking = [i for i in open_ids if not re.search(r"(?<![\w-])" + re.escape(str(i)) + r"(?![\w-])", held or "")]
+    if lacking:
+        wrong.append(f"PLAN (the open issues {', '.join(map(str, lacking))})")
+    root_dir, ev = paths_from_journal(args.journal, args.repo)
+    refs, errors = ref_texts_for(spec, root_dir, ev)
+    if errors:
+        raise BadInput("; ".join(errors))
+    sent = [v for k, v in blocks.items() if re.fullmatch(r"REQUEST_REF(?:_\d+)?", k)]
+    wrong += [f"REQUEST_REF {n}" for n, t in zip((r[0] for r in spec["request_refs"]), refs) if body("REQUEST_REF", t)
+              not in sent]
+    if wrong:
+        raise BadInput(f"--prompt {args.prompt}: {', '.join(wrong)} not as build_prompt.py builds it for this task "
+                       "(request-block, spec-block and decisions-block of the journal before this call, the plan "
+                       "draft): build the prompt again from them and call again")
+    # a challenged plan is tier M or L: a predicted XS or S is challenged only as M (plan.md section 3)
+    need = previous.get("read_budget_next_round") if previous else read_budget(
+        tier if tier in ("M", "L") else "M", len(obj_list(plan.get("files_to_change"))))
+    if not isinstance(need, int) or budget is None or budget < need:
+        raise BadInput(f"--prompt {args.prompt} gives `Read budget: {budget}`, under this round's {need} (plan.md "
+                       f"section 5): build it again with --read-budget {need}")
+    return digest
+
+
 def run_bound(out):
-    """A check output whose run directory still holds its answer byte for byte, from a run that exited 0."""
+    """A check output whose run directory still holds its answer byte for byte, from a run that exited 0, and still
+    records the prompt the check bound (`prompt_sha256`)."""
     run_dir = out.get("run_dir")
     if not isinstance(run_dir, str) or out.get("run_exit") != 0:
         return False
     try:
         return sha256(read_bytes(os.path.join(run_dir, "out.log"), "out.log")) == out.get("answer_sha256") \
-            and read_text(os.path.join(run_dir, "exit"), "exit").strip() == "0"
+            and read_text(os.path.join(run_dir, "exit"), "exit").strip() == "0" \
+            and re.fullmatch(r"[0-9a-f]{64}", str(out.get("prompt_sha256"))) is not None \
+            and out["prompt_sha256"] in recorded_prompts(run_dir)
     except BadInput:
         return False
 
@@ -2681,6 +2772,7 @@ def cmd_check(args):
         raise BadInput("round 1 has no --previous")
     answer_raw = read_bytes(args.answer, "the answer")
     run_cmdline, run_exit = bind_run(args.run_dir, answer_raw, agent)
+    prompt_sha = bind_prompt(args, plan, spec, tier, previous, agent)
     text = answer_raw.decode("utf-8", "replace")
     files = [e.get("path") for e in obj_list(plan.get("files_to_change"))]
     out = {"tool": "check_plan.py check", "answer_file": os.path.abspath(args.answer),
@@ -2688,7 +2780,8 @@ def cmd_check(args):
            "wave": wave, "round": rnd, "agent": agent, "final": final, "stand_in": bool(args.stand_in),
            "malformed": [], "notes": [], "checklist_failed": [], "issues": [], "dropped": [], "resolved": {},
            "votes": [], "raised_questions": [], "caller_search": "not_required",
-           "run_dir": os.path.abspath(args.run_dir), "run_cmdline": run_cmdline, "run_exit": run_exit}
+           "run_dir": os.path.abspath(args.run_dir), "run_cmdline": run_cmdline, "run_exit": run_exit,
+           "prompt_sha256": prompt_sha}
     objects = json_objects(text)
     if not text.strip() or run_exit != 0:
         out["verdict"] = "TRANSPORT"
@@ -3017,8 +3110,8 @@ def cmd_merge(args):
             raise BadInput(f"{flag} is not a check_plan.py check output")
         seat["_file"], seat["_sha256"] = os.path.abspath(path), sha256(read_bytes(path, flag))
         if seat.get("verdict") != "TRANSPORT" and not run_bound(seat):
-            raise BadInput(f"{flag}: {seat.get('agent')}'s answer is not bound to its run (check --run-dir; out.log "
-                           "unchanged, exit 0)")
+            raise BadInput(f"{flag}: {seat.get('agent')}'s answer is not bound to its run (check --run-dir and "
+                           "--prompt; out.log unchanged, exit 0, its prompt_sha256 recorded by the run)")
         seats.append(seat)
     if args.b and args.single:
         raise BadInput("--single is for a round with one challenger: no --b")
@@ -3038,7 +3131,7 @@ def cmd_merge(args):
         raise BadInput("--a and --b are the same agent")
     # reviewers.md, "The stand-in": a seat is a stand-in when its run's provider is an author's, whatever it says
     journal = task_journal(sc, "merge")
-    mark = sc.get("spec_mark")   # E2E-3: the round read the spec its selfcheck read; approval() compares it
+    mark = sc.get("spec_mark")   # the round read the spec its selfcheck read; approval() compares it
     authors, why = author_providers(journal)
     if why:
         raise BadInput(f"merge: {why}; a seat cannot be told from a stand-in")
@@ -3078,7 +3171,7 @@ def cmd_merge(args):
         raise BadInput(f"tier {sc.get('tier')}: no challenge (selfcheck only)")
 
     # earlier issues; a P2 made P1 (section 6) also closes when a big decision's `decision:` line names its id.
-    # D1 (r9, agy C2): only a line whose class field says big, in either form (`class: big`, SKILL.md's, or
+    # only a line whose class field says big, in either form (`class: big`, SKILL.md's, or
     # `class=big`; next_step.py's regex), and the first class field counts; a small one, or one with no class field,
     # never closes it, whatever else it says.
     earlier = [i for i in as_list((previous or {}).get("open_issues")) if isinstance(i, dict)]
@@ -3183,7 +3276,7 @@ def cmd_merge(args):
     if caller == "author_file_only":
         line += " callers=author-file"
     if args.single:
-        # D4 (r9, Claude C2): the round was checked by one challenger, and its line says so in words; the report
+        # the round was checked by one challenger, and its line says so in words; the report
         # states it (handover.md). Every later reader keeps finding `challengers=1 — <reason>` at the end.
         line += f" (one challenger) challengers=1 — {args.single.strip()}"
     votes = {}
@@ -3495,6 +3588,7 @@ def main(argv):
     p.add_argument("plan")
     p.add_argument("--answer", required=True)
     p.add_argument("--run-dir", required=True)
+    p.add_argument("--prompt", required=True)
     p.add_argument("--journal", required=True)
     p.add_argument("--previous")
     p.add_argument("--repo")

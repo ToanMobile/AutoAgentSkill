@@ -62,7 +62,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import budget  # noqa: E402  (journal parsing: one parser for both scripts)
 from _secrets import CREDENTIALS  # noqa: E402
-from memory import has_secret_value, secret_spans  # noqa: E402  (_secrets.py's free-text SEC-002 rule, G2)
+from memory import has_secret_value, secret_spans  # noqa: E402  (_secrets.py's free-text SEC-002 rule)
 
 KINDS = ("tool", "rule", "reviewer", "env", "wait")
 DASH = r"\s+(?:—|--|-)\s+"
@@ -192,7 +192,7 @@ def derived_items(slug, entries):
 
 
 def journal_items(path, required):
-    try:        # R8: split on "\n" only, as every other reader of the journal does
+    try:        # split on "\n" only, as every other reader of the journal does
         lines = budget.read_journal(path)
     except budget.BadInput as err:
         raise BadInput(f"{path}: {err}")

@@ -140,7 +140,7 @@ RUNNER = [
     # The toolchain and the build that produce what the tests run against.
     ".cargo/config", ".cargo/config.toml", "rust-toolchain*", "babel.config.*", ".babelrc*", "vite.config.*",
     "webpack.config.*", "rollup.config.*",
-    # r9 (SA M7): what selects the tests a "full" run executes (a narrowed spec/skip list narrows every later run).
+    # What selects the tests a "full" run executes (a narrowed spec/skip list narrows every later run).
     ".mocharc*", ".rspec", ".rspec-local", "*.xctestplan", "bunfig.toml", "pytest.toml", ".pytest.toml",
     "vitest.workspace.*", "vitest.projects.*", "ava.config.*", ".nycrc*", ".c8rc*", "cucumber.js", "cucumber.cjs",
     "cucumber.mjs", "cucumber.json", "cucumber.y*ml", "jasmine.json", "karma.config.*", "karma*.conf.js",
@@ -156,13 +156,13 @@ LOCKFILES = [
     "buildscript-gradle.lockfile", "gradle/dependency-locks/*.lockfile", "packages.lock.json", "pubspec.lock",
     "mix.lock", "flake.lock", "conan.lock", ".terraform.lock.hcl", "Brewfile.lock.json",
     "*.lock",   # any other `<name>.lock`: gate_receipt.py and static_check.py read it as a lockfile too
-    "*.lock.hcl", "*.lock.json",   # r9 (SA m7): Terraform provider pins, Homebrew bundle pins and the like
+    "*.lock.hcl", "*.lock.json",   # Terraform provider pins, Homebrew bundle pins and the like
 ]
 MANIFEST = [
     "Cargo.toml", "package.json", "build.rs", "build.gradle*", "pyproject.toml", "requirements*.txt",
     "setup.py", "go.mod", "Podfile", "Package.swift", "pom.xml", "Gemfile", "composer.json", "pubspec.yaml",
     "*.csproj", "*.versions.toml",  # version catalogs: gradle/libs.versions.toml and its siblings
-    # r9 (SA m7): more manifests and dependency pins, and the package managers' install hooks and settings
+    # More manifests and dependency pins, and the package managers' install hooks and settings
     # (`.pnpmfile.cjs` runs code on install, `.yarnrc.yml` picks the registry and the yarn binary).
     "pnpm-workspace.yaml", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets",
     "*.fsproj", "*.vbproj", "Pipfile", "build.sbt", "*.gemspec", "mix.exs", "constraints*.txt", "Brewfile",

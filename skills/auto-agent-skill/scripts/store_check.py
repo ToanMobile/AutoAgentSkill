@@ -83,12 +83,13 @@ printed with ` [same as a tracked line]` and, when it is a warn or unresolved
 one, not counted again; a critical one is always counted.
 --scoped-base: a critical finding on a tracked line that `git diff <sha> HEAD`
 does not add (an IOS-003 bundle or library: whose files the diff does not
-touch) is pre-existing. R5 (round 10): it blocks, marked [pre-existing], when
+touch) is pre-existing. It blocks, marked [pre-existing], when
 the diff touches its file (git diff --name-only --no-renames, both sides of a
 rename, plus every --changed path and each line of --diff-paths <file>) or any
-store surface (STORE_SURFACE, store.md §1: AndroidManifest.xml, a Gradle file,
-gradle.properties, a version catalog, Info.plist, project.pbxproj, an .xcconfig,
-PrivacyInfo.xcprivacy, an .entitlements file, app.json, app.config.*): counted
+store surface (STORE_SURFACE, per platform, store.md §1: AndroidManifest.xml, a
+Gradle file, gradle.properties, a *.versions.toml catalog, an *Info.plist,
+project.pbxproj, an .xcconfig, an .xcprivacy manifest, .strings or .xcstrings,
+an .entitlements file, app.json, app.config.*; any case): counted
 in <c> and in `(<p> pre-existing)`, exit 2. Otherwise it is marked
 [pre-existing, not this diff], is not counted and is listed in the summary's
 `pre-existing critical (not this diff):` part (the gate turns it into a merge
@@ -109,9 +110,9 @@ letters, or a `+++` line inside a hunk, is read right.
 has checked, as a human confirmed it: N<k> is the k-th `needs_human:` entry of
 --journal, `set aside IOS-002|IOS-003 at <path>:<line> — <why>`, closed by an
 `unblocked:` entry that build_prompt.is_approval() accepts whole,
-`unblocked: N<k>[, N<k>…] — approved by <human>` (E2, round 10: the journal is
-read through _journal.read_journal and journal_entries, so a continuation line
-never opens an entry; any other `unblocked:` wording closes nothing). Printed as
+`unblocked: N<k>[, N<k>…] — approved by <human>` (the journal is read through
+_journal.read_journal and journal_entries, so a continuation line never opens an
+entry; any other `unblocked:` wording closes nothing). Printed as
 `<CODE> set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002 and
 IOS-003 findings can be set aside, each only by a line naming its own code.
 
@@ -204,7 +205,7 @@ def git(repo, *args):
 def code_text(path, text):
     """`text` with its comments and string literals blanked: static_check.code_only line by line, which also
     tells whether a line leaves a /* … */ comment open (that comment then runs on). Lines and columns are kept.
-    Cross pass (round 9): static_check.code_lines when it is there, which also carries a Swift triple-quoted string
+    static_check.code_lines when it is there, which also carries a Swift triple-quoted string
     over its lines (its lines are string, never code: no IOS-002 critical from them; string_literals still reads
     them for an API name, as `unresolved`)."""
     if hasattr(static_check, "code_lines"):
@@ -340,7 +341,7 @@ def mobile_kind(repo, files=None):
 
 
 def closed_asks(journal):
-    """The journal's needs_human entries in order, as [text, closed by an approval]. E2 (round 10): read through
+    """The journal's needs_human entries in order, as [text, closed by an approval]. Read through
     _journal (read_journal, journal_entries: an entry opens only at column 0, a continuation line never forges one),
     and an `unblocked:` entry closes N<k> only when build_prompt.is_approval() accepts the whole entry
     (`unblocked: N<k>[, N<k>…] — approved by <human>`, one line); any other `unblocked:` text closes nothing."""
@@ -622,12 +623,23 @@ def purpose(code_path, ln, key, value, add):
         add("IOS-102", "warn", code_path, ln, "%s = %r" % (key, v))
 
 
-# R5 (round 10): the store surfaces of store.md §1, by file. In scoped mode a diff that touches one of them makes
-# every pre-existing critical finding block, wherever it is.
-STORE_SURFACE = re.compile(r"(^|/)(AndroidManifest\.xml|gradle\.properties|libs\.versions\.toml|[^/]*\.gradle(\.kts)?"
-                           r"|Info\.plist|project\.pbxproj|[^/]*\.xcconfig|PrivacyInfo\.xcprivacy|[^/]*\.entitlements"
-                           r"|app\.json|app\.config\.(js|ts|mjs|cjs|json))$")
-# E4 (round 10): a third-party binary SDK. A bundle's root is its outermost .xcframework or .framework directory.
+# The store surfaces of store.md §1, by file, per platform: the one definition (gate_receipt.py imports it). In
+# scoped mode a diff that touches one of either platform makes every pre-existing critical finding block.
+EXPO = r"|app\.json|app\.config\.(?:js|ts|mjs|cjs|json)"
+STORE_SURFACE = {
+    "AND": re.compile(r"(?:^|/)(?:AndroidManifest\.xml|gradle\.properties|[^/]*\.gradle(?:\.kts)?|[^/]*\.versions\.toml"
+                      + EXPO + r")$", re.I),
+    "IOS": re.compile(r"(?:^|/)(?:[^/]*Info\.plist|project\.pbxproj|[^/]*\.xcconfig|[^/]*\.xcprivacy"
+                      r"|[^/]*\.(?:xc)?strings|[^/]*\.entitlements" + EXPO + r")$", re.I),
+}
+
+
+def store_surface(path):
+    """Whether <path> is a store surface of either platform."""
+    return any(rx.search(path) for rx in STORE_SURFACE.values())
+
+
+# A third-party binary SDK. A bundle's root is its outermost .xcframework or .framework directory.
 SDK_ROOT = re.compile(r"^(.*?[^/]+\.(?:xcframework|framework))/")
 SDK_BUILT = re.compile(r"(^|/)(DerivedData|build|\.build|[^/]*(Tests|UITests|Specs?))/", re.I)    # never shipped
 BINARY_TARGET = re.compile(r'\.binaryTarget\s*\(\s*name\s*:\s*"([^"]*)"\s*,\s*(path|url)\s*:\s*"([^"]*)"')
@@ -880,7 +892,7 @@ def run(a):
             for ln, value in string_literals(raw):
                 if value.strip() in API_NAMES:
                     hit(p, ln, '"%s" in a string' % value.strip(), API_NAMES[value.strip()], True)
-        # E4: a third-party binary SDK with no privacy manifest of its own: critical, cleared only by a human
+        # a third-party binary SDK with no privacy manifest of its own: critical, cleared only by a human
         # set-aside (`needs_human: set aside IOS-003 at <path>:<line> — <why>`, closed in the approval form)
         for p, ln, what, root in binary_sdks(files, read):
             if aside.get((p, ln), ("", ""))[1] == "IOS-003":
@@ -898,14 +910,14 @@ def run(a):
 
 
 class Judge(object):
-    """R5 (round 10): which critical finding blocks. In full mode (no --scoped-base) every one. In scoped mode a
+    """Which critical finding blocks. In full mode (no --scoped-base) every one. In scoped mode a
     critical finding the diff adds (its line is added; for a binary SDK, the diff touches its bundle or library)
     blocks; a pre-existing one blocks when the diff touches its file (its bundle) or any store surface
     (STORE_SURFACE), and otherwise is `not this diff`: printed, never counted, listed on the summary line."""
 
     def __init__(self, scoped, touched):
         self.scoped, self.touched = scoped, touched
-        self.surface = sorted(p for p in touched if STORE_SURFACE.search(p)) if touched is not None else []
+        self.surface = sorted(p for p in touched if store_surface(p)) if touched is not None else []
         self.rows = []
 
     def file_touched(self, f):

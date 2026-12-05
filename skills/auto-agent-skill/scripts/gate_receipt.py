@@ -30,25 +30,21 @@ Computed, never declared:
   (skip-worktree, assume-unchanged); the diff fingerprint (diff_fingerprint.py);
   the change set against the scope of the newest `spec:` journal line
   (`scope=<path>[,<path>…]`, no path with a space; `kind=`, `priority=P<n>` and the `AC-<n>:` ids
-  are read from the same entry); r10: the journal is read through _journal.journal_entries (an entry opens
-  only at column 0 with an optional time stamp before a known prefix; every other line continues the entry
-  above it, so a continuation line is never a `decision:`, `unblocked:` or `spec:` line, and a multi-line
-  `spec:` or `request:` keeps all its lines); a root scope (`.`, `*`, `**`) needs tier L
+  are read from the same entry; the journal through _journal.journal_entries); a root scope (`.`, `*`, `**`) needs tier L
   and a `decision:` line naming `scope=<it>`;
   the risk areas: the plan's `risk_areas` plus the areas a changed path or an
   added production line shows (production.md §1; AREA_CONTENT: SQL, routes,
   payment SDKs, SwiftUI/Compose/Flutter views, outbound HTTP/gRPC client calls
   for RELY, metric and tracing calls (not log calls) for OBS; auth code on added or removed lines
-  for SEC; a removed response or serializer field for API, and (r8) a removed or renamed field of
-  an exported type, struct, class or interface in any production file; (r8) hand-rolled retry,
+  for SEC; a removed response or serializer field for API, and a removed or renamed field of
+  an exported type, struct, class or interface in any production file; hand-rolled retry,
   backoff, timeout, deadline or circuit literals for RELY, metric-style increments and a new error
-  branch in a request handler file for OBS (r9: a worker, queue consumer, job or cron file too); a SQL query for
-  PERF or DATA, either answering it: a SELECT, a WHERE, JOIN, GROUP BY or
-  ORDER BY line in a string, or any changed line within 3 lines of a SQL
-  keyword line in the head or base file); one the plan does not declare active is
+  branch in a request handler file for OBS (a worker, queue consumer, job or cron file too); SQL (sql_kinds):
+  a query for PERF, DDL or a write for DATA, a line with both for both, also from a SQL keyword line within 3
+  lines in the head or base file); one the plan does not declare active is
   `BLOCKED: plan: undeclared risk area`;
   the merge risk per area SEC, DATA, API, ROLLOUT: `found <path:line> (<what>)`,
-  `none` or `cannot tell`, and (r8) RELY and OBS `cannot tell` for an ambiguous word while the area
+  `none` or `cannot tell`, and RELY and OBS `cannot tell` for an ambiguous word while the area
   is not declared; a removed exported field is API `found` with the plan's `published: yes`, `none`
   with `published: no — <why>`, else `cannot tell` (gate.md step 2; ROLLOUT reads the plan's flag on
   added non-comment production lines and needs a literal default off to be
@@ -73,10 +69,10 @@ Computed, never declared:
   a read-only token, local actions checked too, an artifact commit of test
   or golden data only);
   a cmd-* command's duration and --total against gate_total_minutes of
-  .aas/config (default 60; a run killed at it, exit 124, is the direct exit
-  `needs_human: set gate_total_minutes: <n> in .aas/config — <cmd> needs
-  about <m> minutes`, also in receipt.json `needs_human`); an oracle, mutation or CI-watch wait's against
-  3600 s, and an oracle or mutation run killed there (exit 124) is `timeout`;
+  .aas/config (default 60), an oracle, mutation or CI-watch wait's against 3600 s; a cmd-* run killed at its
+  cap (exit 124), an oracle or mutation run killed at 3600 s or at the spec's timeout (oracle.py's `timeout
+  cap:` line), is a direct exit: its needs_human line (`set gate_total_minutes: <n> in .aas/config — …`,
+  `raise the cap or split the suite — …`, oracle.py's own ask) goes in receipt.json needs_human.direct_exit;
   in scoped mode, every test file of the dependants output run by the scoped
   test command;
   the secret scanners: gitleaks and trufflehog when installed, whether or not
@@ -87,20 +83,20 @@ Computed, never declared:
   each command run directory <G>/cmd-<n>[-r<k>] (run_logged.py start): its
   command line, which must begin with the command of a --source line (or the
   standard invocation of the script or target that line defines) of a
-  machine-readable source (r8, machine_source: a prose file counts only when
+  machine-readable source (machine_source: a prose file counts only when
   such a line of the base gives the same command; `standard` needs its
   stack's manifest on the base; `.aas/config:<n>` is a `gate_cmd:` line), exit code,
   duration, environment and the count of tests the runner's own summary
-  reports (r9: else the run's JUnit XML report given as --junit cmd-<n>=<path
+  reports (else the run's JUnit XML report given as --junit cmd-<n>=<path
   inside its run directory, no DTD or entity>, TAP lines whose `1..<n>` plan
   they meet, or the human's
   `count_pattern: <regex>` of .aas/config; no count: UNVERIFIED; exit 0 with a
-  log or report that reports a failed test: BLOCKED); (r9) in mode full a test
+  log or report that reports a failed test: BLOCKED); in mode full a test
   or full-lint command is its source's command as it is: a word after it that
   is not a verbose, cache-bust, no-color, report-file or whole-tree flag (a
   path, -k, -t, --grep, -run, --filter, --tests, -only-testing:, ::, a filter
   after --), a NAME=value the source does not set, or a passed runner-option
-  variable (PYTEST_ADDOPTS, GOFLAGS…) is UNVERIFIED; (r9 fix) so is a full
+  variable (PYTEST_ADDOPTS, GOFLAGS…) is UNVERIFIED; so is a full
   run whose source is not standard, a gate_cmd: line or a CI workflow line
   (unless the plan names that file as a cmd_source), that did not start at
   the worktree's top (<run>/cwd), a `go test` without ./..., a passed name its
@@ -121,7 +117,7 @@ Computed, never declared:
   every PNG in $EV/proof: size, dimensions, sha256, not one colour, of this
   gate; the devices of `adb -s <serial>` and `maestro --device|--udid <id>[,…]`
   in proof.txt, in every run directory's command line and in ORACLE.json
-  against the base's .adb-allowlist and .adb-denylist, and (r8) every
+  against the base's .adb-allowlist and .adb-denylist, and every
   `xcrun simctl <sub> <device>` naming a UDID, never `booted` (a maestro call that
   drives a device without --device, or with --analyze/--api-key/--api-url or
   `maestro cloud|login|logout|list-cloud-devices`, blocks); a maestro test
@@ -136,7 +132,7 @@ Computed, never declared:
   <G>/ORACLE.json [--head HEAD] [--compile-red <oracle_compile_red>]` (no flag
   runs as block, oracle.py's default; its
   exit code and result lines become <G>/oracle.txt);
-  for kind behaviour, a `red_seen:` line of this wave (r9: the commits base..<red_seen commit> change no
+  for kind behaviour, a `red_seen:` line of this wave (the commits base..<red_seen commit> change no
   production file, a package manifest or test-runner configuration aside) and a non-empty
   $EV/red-<test>.log per red→green test (characters outside A-Za-z0-9._-
   written `_`), bound to its run (the out.log of $EV/red-<test>[-r<k>]/, or a
@@ -150,7 +146,7 @@ Computed, never declared:
   the test runner of a --source line or of a plan entry (its program, leading
   options and subcommand), with no shell operator; each existing_unchanged
   test named in a green test log;
-  the mutation runs, only after red_green=proven, tier L and tiers M and (r9) XS of kind
+  the mutation runs, only after red_green=proven, tier L and tiers M and XS of kind
   behaviour, every AC with a plan red→green entry: <G>/mutation-auto
   (`oracle.py mutate --auto … --out $EV/mutation-auto.json`; kills counted
   from its out.log `mutant i/n …` lines, the JSON bound by the `mutation: auto
@@ -158,10 +154,10 @@ Computed, never declared:
   --base <base> --spec <G>/ORACLE.json --ac AC-<n> --patch
   $EV/mutation-AC-<n>.diff`, exit 0 with `mutation: AC-<n> killed by <test>`);
   a changed production file that returns a value (or a Rust tail expression) needs a return mutant in
-  mutation-auto.json or a killing AC patch that changes a return value (r8); (r9) a changed production
+  mutation-auto.json or a killing AC patch that changes a return value; a changed production
   code file of kind behaviour in which oracle.py finds no mutant needs a killing AC patch that changes a
   line of it (never `none needed`);
-  for kind refactor or config, for an adopted PR and (r8) tier XS of kind behaviour, a kill in every changed
+  for kind refactor or config, for an adopted PR and tier XS of kind behaviour, a kill in every changed
   production file that has a mechanical mutant (oracle.py's auto_candidates),
   from <G>/mutation-auto's `mutation file: <path> killed=<k> survived=<s>
   inconclusive=<i>` lines (refactor, config: `--tests $G/guard-tests.json`,
@@ -169,30 +165,31 @@ Computed, never declared:
   run's `oracle: guard tests (--tests):` line repeats);
   area evidence $EV/prod-<AREA>-<n>.log of this gate with run_logged.py's
   exit and clean-env lines in it (PERF: p50=, p95=, p99= or count=, and
-  data_size= or concurrency=; `indicative` prints `PERF: indicative`; r9: p95
+  data_size= or concurrency=; `indicative` prints `PERF: indicative`; p95
   and p99, or count, for base and for head, a head more than perf_budget_pct
-  (.aas/config, default 10; r10) above the base BLOCKED unless the spec's
-  AC-NFR-PERF accepts it; r10 DATA: `rows=<n>` per migrated table (none with a
+  (.aas/config, default 10) above the base BLOCKED unless the spec's
+  AC-NFR-PERF accepts it; DATA: `rows=<n>` per migrated table (none with a
   migration in the diff: UNVERIFIED), the smallest below data_rehearsal_rows
   (.aas/config, default 100000) printing `lock: not measured at production
   volume (…)` and making merge risk DATA `cannot tell`; a value that is not a
   plain number or one with thousands groups of three is UNVERIFIED), or
-  $EV/prod-<AREA>-unavailable.log of this gate (r9 fix: a numbered log older
+  $EV/prod-<AREA>-unavailable.log of this gate (a numbered log older
   than this gate is ignored, listed as `earlier gate's area logs (ignored)`);
   a credential-like passed variable, allowed only by a `decision:` line of
   class big holding `pass_env=<NAME> target=local`;
-  --coverage (r9): its percentage counts only when a coverage tool's summary in the out.log of a cmd-*
+  --coverage: its percentage counts only when a coverage tool's summary in the out.log of a cmd-*
   run of this gate gives the same number as the lines figure of a whole-run total (coverage.py,
   istanbul: nyc, c8, jest, vitest; go tool cover -func, cargo llvm-cov, xccov with one target row) or of a
   changed-lines report (diff-cover); printed as measured, `of changed lines` from diff-cover only, else
-  `of all lines (whole run)`; otherwise `coverage: not measured`; never a reason, except (R2, r10) when the
+  `of all lines (whole run)`; otherwise `coverage: not measured`; never a reason, except when the
   base configures a changed-lines tool (a `coverage_cmd:` line of .aas/config, which is also a --source
   `.aas/config:<n>` but never a full run's, or diff-cover in a CI file): then no changed-lines figure is
   UNVERIFIED;
-  store (R5, r10), scoped mode: a critical finding store_check.py marks pre-existing, in a file the diff does
-  not touch, while the diff touches no store surface of its platform, is no block: the `store:` counts leave
-  it out, `store: pre-existing critical (not this diff): <CODE> <path>:<line>; …` names it, and receipt.json
-  needs_human holds `needs_human: fix pre-existing store issue <CODE> <path>:<line> in its own task`;
+  store, scoped mode: a critical finding store_check.py marks pre-existing, in a file the diff does
+  not touch, while the diff touches no store surface (store_check.STORE_SURFACE), is no block: the `store:`
+  counts leave it out, `store: pre-existing critical (not this diff): <CODE> <path>:<line>; …` names it, and
+  receipt.json needs_human.handover holds `needs_human: fix pre-existing store issue <CODE> <path>:<line> in its
+  own task` (journaled, no stop);
   the result, its reasons, and the "only blocking reason" line.
 
 Declared (printed with `(declared)`): --mode (a tier L task must be full),
@@ -213,11 +210,11 @@ HEAD is a merge of BASE and that commit), and --sec001-confirmed /
 --sec002-confirmed (a SEC-001 or SEC-002 hit of static.txt that a human
 confirmed as a false positive: N<k> must be the journal's k-th `needs_human:`
 line, `confirm SEC-00<n> false positive at <path>:<line>`, closed by an
-`unblocked: N<k> — …` line, r10: exactly the approval form `unblocked:
+`unblocked: N<k> — …` line, exactly the approval form `unblocked:
 N<k> — approved by <human>` (build_prompt.is_approval) as its newest
 closing; the receipt prints `SEC-00<n> confirmed by a human: <path>:<line>
 (N<k>)` and that hit no longer blocks; a secret scanner's findings still
-do), --data002-set-aside (R8, r10: the same for a DATA-002 hit, the line
+do), --data002-set-aside (the same for a DATA-002 hit, the line
 `set aside DATA-002 at <path>:<line> — <why>`; printed `DATA-002 confirmed by
 a human: …`). Every static critical is listed on `static criticals:`. --source FILE:LINE names the line of a command
 source, read at --base; `standard` adds the stack's standard test runners as
@@ -264,9 +261,9 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import locked_files as lf  # noqa: E402
-import _journal  # noqa: E402  C1 (r10): the scripts' one journal entry reader (no regex over physical lines here)
+import _journal  # noqa: E402  the scripts' one journal entry reader (no regex over physical lines here)
 try:
-    import _docs as DOCS  # noqa: E402  SA m18 (r9): which docs are not safe docs, one definition with check_plan.py
+    import _docs as DOCS  # noqa: E402  which docs are not safe docs, one definition with check_plan.py
     DOCS.not_safe, DOCS.EMBED_LINES, DOCS.RUN_ALL_LINES, DOCS.NOT_DOCS
 except (ImportError, AttributeError):   # fail closed: embedded() then takes every doc for embedded (never tier S)
     DOCS = None
@@ -286,7 +283,7 @@ DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 NOT_DOC_DIRS = {"res", "assets", "resources", "raw", "testdata", "fixtures", "golden", "snapshots", "schemas",
                 "test", "tests", "__tests__", "spec", "specs", "templates"}
 NEUTRAL = {"license", "license.md", "license.txt", "changelog", "changelog.md", ".gitignore"}
-# C7 (r9): one lockfile list with locked_files.py (H1: its LOCKFILES, locked in the hard tier, is the source): its plain
+# One lockfile list with locked_files.py (its LOCKFILES, locked in the hard tier, is the source): its plain
 # names joined with this list, so neither can drop a name the other knows (check_plan.py reads this set as
 # GR.LOCKFILES); is_lockfile() also asks lf.is_lockfile(), which reads its patterns (`*.lock`, Gradle per-config locks).
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Package.resolved",
@@ -295,7 +292,8 @@ LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn
     {n for n in getattr(lf, "LOCKFILES", ()) if not set(n) & set("*?[/")}
 # Path triggers of production.md §1, as far as a path can show an area. Words split at / . _ -.
 AREA_WORDS = {
-    "DATA": {"migration", "migrations", "migrate", "alembic", "schema", "schemas", "ddl", "backfill"},
+    "DATA": {"migration", "migrations", "migrate", "alembic", "flyway", "liquibase", "schema", "schemas", "ddl",
+             "backfill"},
     "API": {"openapi", "swagger", "graphql", "rpc", "webhook", "webhooks"},
     "PERF": {"cache", "caches", "caching"},
     "RELY": {"retry", "retries", "queue", "queues", "worker", "workers", "consumer", "consumers", "cron"},
@@ -351,14 +349,14 @@ AREA_CONTENT = {
                          r"\bcom\.android\.billingclient\b")],
     "UI": [re.compile(r"^\s*import\s+SwiftUI\b|:\s*View\s*\{|\bsome\s+View\b|@Composable\b|"
                       r"\bextends\s+(?:StatelessWidget|StatefulWidget)\b|\bWidget\s+build\(")],
-    # A new outbound HTTP or gRPC client call (C5): an HTTP client library call, a bare fetch(, a gRPC channel or stub.
+    # A new outbound HTTP or gRPC client call: an HTTP client library call, a bare fetch(, a gRPC channel or stub.
     "RELY": [re.compile(r"\b(?:requests|httpx|aiohttp|axios|got|ky|superagent|urllib3|reqwest|ureq)\.(?:get|post|put|"
                         r"patch|delete|head|request|options|stream|Session|Client|AsyncClient|ClientSession|PoolManager)"
                         r"\s*\(|(?<![\w.$])(?:fetch|axios)\(|\burlopen\(|\bhttp\.(?:Get|Post|PostForm|Head|NewRequest\w*)\(|"
                         r"\bnew\s+(?:OkHttpClient|RestTemplate|HttpClient|XMLHttpRequest)\b|\bWebClient\.(?:create|builder)\(|"
                         r"\bURLSession\.shared\b|\bAF\.request\(|\bgrpc\.(?:Dial|DialContext|NewClient|insecure_channel|"
                         r"secure_channel)\(|\bManagedChannelBuilder\b|\b\w*pb\.New\w+Client\(|_pb2_grpc\.\w+Stub\(")],
-    # A new metric or tracing call (C5): a metrics or tracing client. A log call alone does not raise OBS.
+    # A new metric or tracing call: a metrics or tracing client. A log call alone does not raise OBS.
     "OBS": [re.compile(r"\b(?:metrics|statsd|meter|prometheus|prom|otel|opentelemetry|tracer|registry)\.(?:\w+\.)*"
                        r"(?:counter|gauge|histogram|timer|summary|increment|incr|decrement|observe|record|inc|"
                        r"start_span|startSpan|start_as_current_span|create_counter|create_histogram)\w*\(")],
@@ -373,21 +371,34 @@ AREA_CONTENT = {
                        r"\bhasAuthority\(|\b(?:check|require|has|is)_?(?:any_?)?[Rr]oles?\b|"
                        r"\brole\s*(?:==|!=|===|!==)|\.roles?\s*(?:==|!=|===|!==|\.includes\(|\.contains\()")],
 }
-# C5: a SQL query (SELECT … FROM on one line, an upper-case SELECT that opens a line or a string, a lower-case
-# `select <x>` that opens a string, or an upper-case WHERE, JOIN, GROUP BY or ORDER BY line inside a string) on a
-# changed production line; either PERF or DATA declared active answers it. SQL_CONTEXT (S-m3): a changed line counts
-# too when the head file (the base file, for a removed line) holds a SQL keyword line within SQL_NEAR lines of it.
+# A SQL query on a changed production line asks for PERF: SELECT … FROM on one line, an upper-case SELECT that opens a
+# line or a string, a lower-case `select <x>` that opens a string, or an upper-case WHERE, JOIN, GROUP BY, ORDER BY or
+# HAVING that opens a line or a string. DDL and writes ask for DATA (AREA_CONTENT, on added and removed lines); a line
+# with both asks for both. A changed line also counts for each SQL keyword line (SQL_CONTEXT, classed by its keyword:
+# INSERT, UPDATE and DELETE are DATA, the rest PERF) or query within SQL_NEAR lines of it in the head file (the base
+# file, for a removed line).
 SQL_QUERY = [re.compile(r"(?i)(?:^|[\"'`(])\s*select\s+(?:distinct\s+)?\S.*?\bfrom\s+[\w\"`\[\].]"),
              re.compile(r"(?:^|[\"'`(])\s*SELECT\s+(?:DISTINCT\s+)?(?:\*|[\w\"`.\[\]]+\s*(?:,|$))"),
              re.compile(r"[\"'`]\s*select\s+\S"),
              re.compile(r"(?:^|[\"'`(])\s*(?:WHERE|(?:(?:NATURAL|LEFT|RIGHT|FULL|INNER|OUTER|CROSS)\s+)*JOIN|"
-                        r"GROUP\s+BY|ORDER\s+BY)\s+[\w\"`\[(*]")]
-SQL_CONTEXT = re.compile(r"^\s*(?:[\w.\[\]]+\s*(?:=|\+=|:=)\s*)?\(?\s*[rbfuRBFU]{0,2}[\"'`]*\s*(?:SELECT|FROM|WHERE|"
+                        r"GROUP\s+BY|ORDER\s+BY|HAVING)\s+[\w\"`\[(*]")]
+SQL_CONTEXT = re.compile(r"^\s*(?:[\w.\[\]]+\s*(?:=|\+=|:=)\s*)?\(?\s*[rbfuRBFU]{0,2}[\"'`]*\s*(?P<kw>SELECT|FROM|WHERE|"
                          r"(?:(?:NATURAL|LEFT|RIGHT|FULL|INNER|OUTER|CROSS)\s+)*JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM|"
                          r"GROUP\s+BY|ORDER\s+BY|HAVING|UNION)\s+[\w\"`\[(*]")
 SQL_NEAR = 3
-EITHER_CONTENT = [(("PERF", "DATA"), SQL_QUERY, "SQL query")]
-# C5: a removed or renamed field of a response type or serializer: a removed production line, not added back as it was,
+
+
+def sql_kinds(text):
+    """The areas a SQL line asks for: PERF for a query (SQL_QUERY, or a SQL_CONTEXT keyword that reads), DATA for
+    DDL or a write (AREA_CONTENT DATA, or an INSERT, UPDATE or DELETE keyword line)."""
+    out = {"PERF"} if any(p.search(text) for p in SQL_QUERY) else set()
+    if any(p.search(text) for p in AREA_CONTENT["DATA"]):
+        out.add("DATA")
+    m = SQL_CONTEXT.search(text)
+    if m:
+        out.add("DATA" if m.group("kw").startswith(("INSERT", "UPDATE", "DELETE")) else "PERF")
+    return out
+# A removed or renamed field of a response type or serializer: a removed production line, not added back as it was,
 # that carries a serialisation name, or that declares a field in a file named for responses, serializers or DTOs.
 SERIAL_FIELD = re.compile(r"json:\"[^\"-]|@JsonProperty\b|@SerializedName\(|@SerialName\(|@Json\(\s*name\s*=|"
                           r"\[JsonProperty(?:Name)?\(|serde\(\s*rename\s*=|\bserializers\.\w*Field\(|"
@@ -398,7 +409,7 @@ FIELD_LINE = re.compile(r"^\s*(?:(?:pub|public|private|protected|internal|readon
                         r"open)\s+)*[A-Za-z_]\w*\??\s*:\s*[\w\[\]<>.|?\"' ]+?(?:\s*=.*?)?[,;]?\s*$|"
                         r"^\s*(?:(?:public|private|protected|final|readonly)\s+)*[A-Z][\w.<>\[\]?,]*\s+[a-z_]\w*\s*;\s*$|"
                         r"^\s*[A-Z]\w*\s+[\w.\[\]*]+\s*(?:`.*`)?\s*$")
-# C4 (r8): a removed or renamed field or property of an exported type, struct, class or interface, in any production
+# A removed or renamed field or property of an exported type, struct, class or interface, in any production
 # file. FIELD_DECL: a field line and its name, per language; EXPORTED_TYPE: the declaration that owns it is exported.
 LANG_OF = {".ts": "ts", ".tsx": "ts", ".mts": "ts", ".cts": "ts", ".js": "ts", ".jsx": "ts", ".mjs": "ts", ".cjs": "ts",
            ".go": "go", ".rs": "rs", ".kt": "kt", ".kts": "kt", ".java": "java", ".swift": "swift", ".py": "py",
@@ -429,7 +440,7 @@ EXPORTED_TYPE = {
                        r"(\w+)"),
     "swift": re.compile(r"\b(?:public|open)\s+(?:final\s+)?(?:class|struct|protocol|enum|actor|extension)\s+(\w+)"),
 }
-# r8 part d: a one-line Kotlin primary constructor or Java record header, its parameters in group 2
+# A one-line Kotlin primary constructor or Java record header, its parameters in group 2
 INLINE_PARAMS = {
     "kt": re.compile(r"\bclass\s+(\w+)\s*(?:<[^>()]*>)?\s*(?:(?:public|internal|private|protected)?\s*constructor\s*)?"
                      r"\((.*\b(?:val|var)\b.*)\)"),
@@ -440,7 +451,7 @@ PY_STRING_FIELD = re.compile(r"^\s+([A-Za-z]\w*)\s*:\s*[rRbBuU]?([\"'])[\w.\[\],
 
 def py_models(lines):
     """The classes of a Python file that are dataclasses or models (PY_MODEL bases), or subclass one of them in the
-    same file (r8 part d: `class User(Base)` where `class Base(BaseModel)`)."""
+    same file (`class User(Base)` where `class Base(BaseModel)`)."""
     classes = []
     for k, text in enumerate(lines):
         m = re.match(r"^class\s+([A-Za-z_]\w*)\s*(?:\((.*)\))?\s*:", text)
@@ -467,7 +478,7 @@ def inline_names(lang, params):
 
 PY_MODEL = re.compile(r"\b(?:TypedDict|BaseModel|BaseSettings|NamedTuple|Schema)\b")
 PY_DATACLASS = re.compile(r"^\s*@(?:\w+\.)*(?:dataclass|define|frozen|attrs|s)\b")
-# C5 (r8): RELY and OBS from hand-rolled code, on changed production code lines with comments and strings blanked.
+# RELY and OBS from hand-rolled code, on changed production code lines with comments and strings blanked.
 # RELY_LITERAL: a retry, backoff, timeout, deadline or circuit setting given a literal, or a well-known retry or timeout
 # helper; RELY_WORD: one of those words alone (cannot tell). OBS_METRIC: a metric-style increment or instrument;
 # OBS_WORD: an increment of a name holding counter or metric (cannot tell); OBS_ERROR: a new error branch, read only in
@@ -478,10 +489,10 @@ RELY_LITERAL = re.compile(r"(?i)\b\w*(?:retr(?:y|ies)|backoff|timeout|deadline|c
                           r"\bwithTimeout\w*\(|\bcontext\.With(?:Timeout|Deadline)\(|\basyncio\.wait_for\(|"
                           r"\bAbortSignal\.timeout\(|\.timeout\(\s*\d|\bresilience4j\b|\bPolly\b|"
                           r"\bsleep\([^)]*\*\*\s*\w*attempt|\b2\s*\*\*\s*\w*(?:attempt|retr)|"
-                          # r8 part d: a backoff sleep growing with a loop variable, an attempts limit, Go timers
+                          # A backoff sleep growing with a loop variable, an attempts limit, Go timers
                           r"\bsleep\w*\([^)]*(?:\*\*|<<)\s*[A-Za-z_(]|\bsleep\w*\(\s*[\d.]+\s*\*\s*[A-Za-z_]\w*\s*\)|"
                           r"\b\w*attempts?\w*\s*(?:[:=]|=>)\s*\(?\s*\d|\btime\.(?:After|NewTimer|AfterFunc)\(")
-# r8 part d: a reliability setting in a configuration file (YAML, JSON, TOML, properties…), read on the raw line
+# A reliability setting in a configuration file (YAML, JSON, TOML, properties…), read on the raw line
 RELY_CONFIG = re.compile(r"(?i)[\w.\-]*(?:retr(?:y|ies)|backoff|timeout|deadline|circuit|attempts)[\w.\-]*[\"']?\s*"
                          r"[:=]\s*[\"']?\d")
 CONFIG_EXT = {".yml", ".yaml", ".json", ".toml", ".properties", ".ini", ".conf", ".cfg", ".hcl", ".env"}
@@ -498,10 +509,10 @@ OBS_ERROR = re.compile(r"^\s*(?:except\b|rescue\b|}?\s*catch\b|if\s+err\s*!=\s*n
                        r"\bhttp\.StatusInternalServerError\b|\bstatus\.HTTP_5\d\d|\bstatus(?:_code)?\s*=\s*5\d\d\b")
 REQUEST_WORDS = {"handler", "handlers", "controller", "controllers", "routes", "router", "routers", "endpoint",
                  "endpoints", "resolver", "resolvers", "views", "api", "apis"}
-# C4 (r9): background paths fail silently as well: workers, queue consumers, jobs, cron
+# Background paths fail silently as well: workers, queue consumers, jobs, cron
 HANDLER_WORDS = REQUEST_WORDS | {"worker", "workers", "consumer", "consumers", "job", "jobs", "cron", "crons", "cronjob",
                                  "cronjobs", "scheduler", "schedulers", "daemon", "daemons"}
-# C4 (r9): a worker, queue consumer, job or cron declaration in a file makes it a handler file too
+# A worker, queue consumer, job or cron declaration in a file makes it a handler file too
 WORKER_DECL = re.compile(r"@(?:shared_task|(?:app|celery)\.task|Scheduled|KafkaListener|RabbitListener|SqsListener|"
                          r"JmsListener|StreamListener|Cron|Interval|Processor|Process|EventPattern|MessagePattern)\b|"
                          r"\binclude\s+Sidekiq::(?:Worker|Job)\b|<\s*(?:ApplicationJob|ActiveJob::Base)\b|"
@@ -509,7 +520,7 @@ WORKER_DECL = re.compile(r"@(?:shared_task|(?:app|celery)\.task|Scheduled|KafkaL
                          r"\bIHostedService\b|\bCoroutineWorker\b|\bListenableWorker\b|\bWorkManager\b|"
                          r"\bimplements\s+(?:Job|MessageListener)\b|\bconsumer\.(?:subscribe|run|consume)\s*\(|"
                          r"\bchannel\.consume\s*\(|\.basic_consume\s*\(|\bReceiveMessage(?:WithContext)?\s*\(")
-# C1: the default a line gives the plan's ROLLOUT flag, read after the flag's name: a value after `=` (not `==`), `:`,
+# The default a line gives the plan's ROLLOUT flag, read after the flag's name: a value after `=` (not `==`), `:`,
 # `,`, `(`, `=>`, `??`, `||` or `default`, or a plist/XML value (`?:` is FLAG_NEGATED). FLAG_OPENS: the line only opens the entry
 # (`<key>…</key>`, `flag:`, `"flag": {`), so its value is on the next added lines of the hunk.
 VALUE_LEAD = r"(?:(?<![=!<>])=(?![=>~])|(?<!:):(?!:)|,|\(|=>|\?\?|\|\||\bdefault\w*)\s*\(?\s*[\"'`]?(?:[A-Za-z_]\w*\.)*"
@@ -526,7 +537,7 @@ FLAG_NEGATED = re.compile(r"!=|==|\bnot\s|(?<![\w!=<>)\]'\"`])!\s*(?=[\w$.(])|\b
 FLAG_VALUE = re.compile(r"^[\"'`]?\s*[\])]?\s*(?:(?<![=!<>])=(?![=>~])|(?<!:):(?!:)|=>|,)\s*\S")
 FLAG_SHARE = re.compile(r"(?i)\b(?:percent\w*|rollout\w*|ratio|weight|fraction|share)[\"'`]?\s*(?:=>|[:=(])\s*\(?\s*"
                         r"(?:0*[1-9]|0*\.0*[1-9])")
-# Merge risk (J1): what makes a change unsafe to merge without a human, read from the diff itself.
+# Merge risk: what makes a change unsafe to merge without a human, read from the diff itself.
 DATA_RISK = [
     (re.compile(r"(?is)\bdrop\s+(?:table|column|index|view|schema|database|constraint|type|sequence|trigger|"
                 r"materialized\s+view)\b"), "DROP"),
@@ -544,7 +555,7 @@ DATA_RISK = [
     (re.compile(r"\bfallbackToDestructiveMigration\w*\b"), "fallbackToDestructiveMigration"),
 ]
 MIGRATION_WORDS = {"migration", "migrations", "migrate", "alembic", "flyway", "liquibase"}
-# Changed public symbols (J7h) and exported symbols (J1 API): (pattern, top-level only).
+# Changed public symbols and exported symbols (merge risk API): (pattern, top-level only).
 SIGNATURES = [
     (re.compile(r"^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?"
                 r"(?:function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)"), False),
@@ -581,14 +592,14 @@ WORKFLOW_USES_DENY = {"deploy", "deployment", "publish", "release", "releases", 
 WORKFLOW_USES_DENY_PREFIX = ("aws-actions/", "azure/", "google-github-actions/", "docker/login-action",
                              "hashicorp/setup-terraform", "pulumi/", "superfly/", "cloudflare/", "amondnet/vercel")
 WORKFLOW_USES_ALLOW = ("actions/upload-artifact", "actions/download-artifact")
-# SAST (J8d): tool -> (exit code meaning findings, files of the base that configure it).
+# SAST: tool -> (exit code meaning findings, files of the base that configure it).
 SAST = {
     "semgrep": (1, [".semgrep.yml", ".semgrep.yaml", ".semgrep"]),
     "bandit": (1, [".bandit", "bandit.yml", "bandit.yaml"]),
     "gosec": (1, [".gosec.json", ".gosec.yml"]),
     "brakeman": (3, ["config/brakeman.yml", "config/brakeman.ignore"]),
 }
-# M6: the config flags of each SAST tool and the base files they may name, copied to <G>/sast-config/<same path>
+# The config flags of each SAST tool and the base files they may name, copied to <G>/sast-config/<same path>
 SAST_CONFIG = {
     "semgrep": [(("--config", "-c", "-f"), (".semgrep.yml", ".semgrep.yaml", ".semgrep"))],
     "bandit": [(("-c", "--configfile"), ("bandit.yml", "bandit.yaml", "pyproject.toml")), (("--ini",), (".bandit",))],
@@ -605,10 +616,10 @@ STATE_WORDS = {"loading": re.compile(r"(?i)\bloading\b|\bisLoading\b|\bskeleton\
                                    r"\bnothing here\b"),
                "error": re.compile(r"(?i)\berror\s*state\b|ErrorState|ErrorView|\bonError\b|\bshowError\b|"
                                    r"\berrorMessage\b|\bretry\b")}
-UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md §3, the required measures (C9:
-# keyboard, the tab order and the focused element at each step, with reduced motion, r8)
-# r9 (E, ui.md §3): localisation files that make `text-scale` a required measure, and the right-to-left locales that make
-# `rtl` one too (paths at HEAD; test files and vendored or build directories aside)
+UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md §3, the required measures
+# (keyboard: the tab order and the focused element at each step, with reduced motion). Localisation files that
+# make `text-scale` a required measure, and the right-to-left locales that make `rtl` one too (paths at HEAD; test
+# files and vendored or build directories aside)
 L10N_FILE = re.compile(r"(?:^|/)res/values[^/]*/strings\.xml$|\.lproj/[^/]+\.(?:strings|stringsdict)$|\.xcstrings$|"
                        r"\.arb$|\.pot?$|(?:^|/)(?:i18n|l10n|locales?|lang|langs|translations|messages)/(?:[^/]+/)*"
                        r"[^/]+\.(?:json|ya?ml)$")
@@ -620,11 +631,11 @@ RTL_LOCALE = re.compile(r"(?:^|/)values-" + RTL_CODES + r"(?:-[^/]*)?/strings\.x
                         r"(?:_[A-Za-z]+)?/LC_MESSAGES/")
 L10N_SKIP_DIRS = {"node_modules", "vendor", "Pods", "build", "dist", "target", ".gradle", "third_party"}
 ROOT_SCOPES = {".", "*", "**"}
-WAIT_CAP = 3600                 # C4: seconds; the --total of an oracle, mutation or CI-watch wait (cmd-*: gate_total_minutes)
-GATE_MINUTES = 60               # C1 (r8): the default of gate_total_minutes, the kill cap of one cmd-* run
-# C3 (r8): a line that returns a value (`return <expr>`; a bare `return` returns none), on code with strings blanked
+WAIT_CAP = 3600                 # Seconds; the --total of an oracle, mutation or CI-watch wait (cmd-*: gate_total_minutes)
+GATE_MINUTES = 60               # The default of gate_total_minutes, the kill cap of one cmd-* run
+# A line that returns a value (`return <expr>`; a bare `return` returns none), on code with strings blanked
 RETURN_VALUE = re.compile(r"(?<![\w.$@])return(?:[ \t]+(?=[^\s;}])|\()")      # `return x`, `return(x)`
-# r8 part d: expression bodies that return a value without the keyword, by file type
+# Expression bodies that return a value without the keyword, by file type
 EXPR_BODY = [
     ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".cs", ".dart", ".php"),
      re.compile(r"=>\s*(?![\s{]|$)")),                                          # an arrow with an expression body
@@ -697,9 +708,9 @@ def code_key(code, raw):
 
 
 def returns_value(code, raw, path=""):
-    """C3 (r8): True when a line returns a value. `code` is `raw` with comments and strings blanked (static_check's
+    """True when a line returns a value. `code` is `raw` with comments and strings blanked (static_check's
     code_only keeps every offset), so `return 'home'` is a return whose value was blanked: the raw text after the
-    keyword then starts a string literal. With `path` (r8 part d) also an expression body: a JS/TS/C#/Dart/PHP
+    keyword then starts a string literal. With `path` also an expression body: a JS/TS/C#/Dart/PHP
     arrow `=> expr`, Kotlin `fun f() = expr`, Scala `def f = expr`, a Python `lambda …: expr`."""
     if RETURN_VALUE.search(code):
         return True
@@ -721,7 +732,7 @@ CODE_EXT = {".py", ".pyi", ".rb", ".ex", ".exs", ".lua", ".js", ".jsx", ".ts", "
             ".php", ".java", ".kt", ".kts", ".cs", ".dart", ".groovy", ".scala", ".go", ".rs", ".c", ".h", ".cc",
             ".cpp", ".cxx", ".hpp", ".hh", ".m", ".mm", ".swift"}
 VERBOSE_FLAGS = {"--verbose", "-v", "-vv", "--info", "--debug", "--console=plain", "--nocapture", "--progress"}
-# C1 (r9): in mode full, a test or full-lint command is its source line's command as it is. A word after it may only
+# In mode full, a test or full-lint command is its source line's command as it is. A word after it may only
 # be one of these: a verbose, cache-bust or no-color flag, or a word that widens the run to the whole tree
 # (`./...`, `--workspace`). Anything else (a path, `-k`, `-t`, `--grep`, `-run`, `--filter`, `--tests`,
 # `-only-testing:`, `::`, a filter after `--`) narrows the run, and a narrowed run is not a full run.
@@ -736,23 +747,23 @@ FULL_EXTRA_OK = VERBOSE_FLAGS | {
 # flag + value pairs that neither narrow nor filter: (flag, value or None for any value), per program
 FULL_EXTRA_PAIRS = {
     "*": {("-p", "no:cacheprovider"), ("-count", "1"), ("--color", "never"), ("--color", "no"), ("--colors", "never"),
-          # a report file of the whole run (C6: the JUnit XML count source) narrows nothing
+          # a report file of the whole run (the JUnit XML count source) narrows nothing
           ("--junitxml", None), ("--junit-xml", None), ("--junit", None), ("--reporter", None), ("--reporters", None),
           ("--test-reporter", None), ("--test-reporter-destination", None), ("--outputFile", None),
           ("--output-file", None), ("--logger", None), ("--results-directory", None), ("--junitfile", None)},
     "maestro": {("--format", None), ("--output", None)},
-    # R9 (r9 fix): `-scheme`, `-project`, `-workspace` (and `-testPlan`) choose which tests run: in a full run they
+    # `-scheme`, `-project`, `-workspace` (and `-testPlan`) choose which tests run: in a full run they
     # come from the source line (a CI workflow's or a `gate_cmd:` line), never added after it
     "xcodebuild": {("-enableCodeCoverage", "YES"), ("-destination", None),
                    ("-configuration", None), ("-sdk", None), ("-derivedDataPath", None),
                    ("-resultBundlePath", None)},
 }
 # flag -> test of its value, per program: ctest's `--test-dir` may name the top build directory only (one path
-# component, `build`); a deeper one (`build/net`) runs only the tests registered below it (SA m3, r9 fix)
+# component, `build`); a deeper one (`build/net`) runs only the tests registered below it
 FULL_EXTRA_CHECKED = {
     "ctest": {"--test-dir": lambda v: bool(re.fullmatch(r"[\w.\-]+/?", v)) and v.strip("/") not in (".", "..")},
 }
-# a coverage measurement (C2: the coverage run is a cmd-* run too) narrows nothing: these words, or a word beginning so
+# a coverage measurement (the coverage run is a cmd-* run too) narrows nothing: these words, or a word beginning so
 FULL_EXTRA_OK |= {"--cov", "--cov-branch", "--coverage", "-cover", "--enable-code-coverage", "--code-coverage"}
 FULL_EXTRA_PREFIX = ("--cov=", "--cov-report=", "--cov-config=", "--coverage=", "--coverage.", "-coverprofile=",
                      "-covermode=", "-coverpkg=", "--coverageReporters=", "--coverage-reporter=")
@@ -772,7 +783,7 @@ STANDARD_RUNNERS = [["cargo", "test"], ["npm", "test"], ["pnpm", "test"], ["yarn
                     ["gradle", "test"], ["mvn", "test"], ["./mvnw", "test"], ["xcodebuild", "test"], ["swift", "test"],
                     ["flutter", "test"], ["dart", "test"], ["dotnet", "test"], ["bundle", "exec", "rspec"], ["rspec"],
                     ["vendor/bin/phpunit"], ["mix", "test"],
-                    # r8 cross pass: check_plan's `cmd_source: default` runners (CMD_DEFAULT)
+                    # check_plan's `cmd_source: default` runners (CMD_DEFAULT)
                     ["python", "-m", "unittest"], ["python3", "-m", "unittest"], ["py.test"], ["cargo", "nextest"],
                     ["node", "--test"], ["bun", "test"], ["deno", "test"], ["sbt", "test"], ["ctest"],
                     ["bazel", "test"], ["bazelisk", "test"], ["maestro", "test"], ["phpunit"]]
@@ -812,21 +823,21 @@ SCANNERS = {  # tool: (binary, exit code meaning findings, base files that confi
     "trufflehog": ("trufflehog", 183, [".trufflehog.yml", ".trufflehog.yaml"]),
     "detect-secrets": ("detect-secrets-hook", 1, [".secrets.baseline"]),
 }
-# R5 (r10): E's store_check.py may end the summary with ` · pre-existing critical (not this diff): <ids>` (group 5;
+# store_check.py may end the summary with ` · pre-existing critical (not this diff): <ids>` (group 5;
 # `<CODE> <path>:<line>` joined by ", "), findings it does not count in <c>
 STORE = re.compile(r"^store:\s*(\d+) critical · (\d+) warn(?: \((\d+) pre-existing\))?\s*· unresolved:\s*(\d+)"
                    r"(?: · pre-existing critical \(not this diff\): (.+?))?\s*$",
                    re.M)
-# C1 (r10): the journal prefixes the gate reads. Entries come from _journal.journal_entries (an entry opens only at
+# The journal prefixes the gate reads. Entries come from _journal.journal_entries (an entry opens only at
 # column 0 with an optional time stamp before a known prefix; every other line continues the entry above it), so a
 # continuation line inside a request, a gate_diagnostic or any other entry never reads as a `decision:`, an
 # `unblocked:` or a `spec:` line, and a multi-line `spec:` or `request:` keeps all its lines.
 JOURNAL_READ = ("spec", "request", "decision", "guard_pinned", "red_signal_amended", "needs_human", "unblocked",
                 "plan_approved", "red_seen", "gate", "rebased")
 PERF_NUMBERS = (re.compile(r"\bp50=\S"), re.compile(r"\bp95=\S"), re.compile(r"\bp99=\S"))
-# C4 (r9): base and head numbers of a PERF log: `base_p95=12ms` / `head_p95=…`, or a line labelled `base` or `head`
+# Base and head numbers of a PERF log: `base_p95=12ms` / `head_p95=…`, or a line labelled `base` or `head`
 # (one of the two words) holding `p95=…`, `p99=…` or `count=…`; a unit (ns, us, µs, ms, s) is normalised to ms.
-# M9 (r9 fix): a value runs on over digits, `.`, `,` and `_` (so `1,250` and `120.0.1` are read whole, never cut at
+# A value runs on over digits, `.`, `,` and `_` (so `1,250` and `120.0.1` are read whole, never cut at
 # the first separator); perf_number() then accepts only a plain number or one with `,`/`_` thousands groups of three
 PERF_NUM = r"(\d(?:[\d.,_]*\d)?)"
 PERF_PAIR = re.compile(r"\b(base|head)[_ ](p95|p99|count)\s*=\s*" + PERF_NUM + r"\s*(ns|us|µs|ms|s)?(?![\w.])", re.I)
@@ -836,32 +847,24 @@ PERF_UNIT_MS = {None: 1.0, "": 1.0, "ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1
 
 
 def perf_number(text):
-    """M9 (r9 fix): the float of a PERF value: a plain number (`1250`, `12.5`) or one whose `,` or `_` thousands
+    """The float of a PERF value: a plain number (`1250`, `12.5`) or one whose `,` or `_` thousands
     separators sit in groups of three (`1,250`, `1_250_000.5`); None for anything else (`120.0.1`, `1,25`)."""
     if re.fullmatch(r"\d+(?:\.\d+)?", text) or re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", text) or \
             re.fullmatch(r"\d{1,3}(?:_\d{3})+(?:\.\d+)?", text):
         return float(text.replace(",", "").replace("_", ""))
     return None
-PERF_BUDGET_PCT = 10            # R4 (r10): `perf_budget_pct` of .aas/config, default 10 (was a fixed 20% in r9): a head
+PERF_BUDGET_PCT = 10            # `perf_budget_pct` of .aas/config, default 10: a head
                                 # p95/p99 (or count) more than that many percent above the base blocks the gate
-DATA_REHEARSAL_ROWS = 100000    # R7 (r10): `data_rehearsal_rows` of .aas/config, default 100000
-DATA_ROWS = re.compile(r"(?<![\w.])rows\s*=\s*(\d{1,3}(?:[,_]\d{3})+|\d+)(?![\w.]|[,_]\d)")   # R7: `rows=<n>` of a DATA log
-# R5 (r10): the store surfaces of store.md (its opening list) per platform, by path: a diff that touches one of its
-# platform's keeps a pre-existing store critical a gate block
-STORE_SURFACE = {
-    "AND": re.compile(r"(?:^|/)(?:AndroidManifest\.xml|gradle\.properties|[^/]*\.gradle(?:\.kts)?|[^/]*\.versions\.toml|"
-                      r"app\.json|app\.config\.(?:js|ts|mjs|cjs|json))$", re.I),
-    "IOS": re.compile(r"(?:^|/)(?:[^/]*Info\.plist|project\.pbxproj|[^/]*\.xcconfig|[^/]*\.xcprivacy|[^/]*\.(?:xc)?strings|"
-                      r"[^/]*\.entitlements|app\.json|app\.config\.(?:js|ts|mjs|cjs|json))$", re.I),
-}
+DATA_REHEARSAL_ROWS = 100000    # `data_rehearsal_rows` of .aas/config, default 100000
+DATA_ROWS = re.compile(r"(?<![\w.])rows\s*=\s*(\d{1,3}(?:[,_]\d{3})+|\d+)(?![\w.]|[,_]\d)")   # `rows=<n>` of a DATA log
 SET_ASIDE_RULES = ("SEC-001", "SEC-002", "DATA-002")   # static criticals only a human's closed line sets aside
 BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S")      # unblocked: N<k>[, N<k>…] — <words>
 
 
-# C2 (r9): what a coverage tool prints for a whole run: (tool, pattern; every group a percentage). A --coverage
+# What a coverage tool prints for a whole run: (tool, pattern; every group a percentage). A --coverage
 # percentage counts only when one of these lines, in the out.log of a cmd-* run of this gate, gives the same number.
 PCT = r"(\d+(?:\.\d+)?)"
-# m4 (r9 fix): (tool, pattern, scope). Each pattern's last group is the one figure the receipt may show: the LINES
+# (tool, pattern, scope). Each pattern's last group is the one figure the receipt may show: the LINES
 # column of a whole-run total (never a per-package, per-file, per-target, Functions, Branches or Statements column).
 # Only a changed-lines report (diff-cover) has scope "changed"; every other is "whole": printed "of all lines (whole
 # run)", whatever the --coverage text says.
@@ -883,13 +886,13 @@ XCCOV_ROW = re.compile(r"^\s*(?:\d+\s+)?\S+\.(?:app|xctest|framework|appex|dylib
                        r"% \(\d+/\d+\)\s*$", re.M)
 
 
-# C6 (r8): the machine-readable command sources (gate.md step 7). A command a prose file names (CLAUDE.md, AGENTS.md,
+# The machine-readable command sources (gate.md step 7). A command a prose file names (CLAUDE.md, AGENTS.md,
 # a README) counts only when one of these, read at the base, gives it too.
 MACHINE_NAMES = {"package.json", "makefile", "gnumakefile", "justfile", ".justfile", "taskfile.yml", "taskfile.yaml",
                  "taskfile.dist.yml", "taskfile.dist.yaml", "build.gradle", "build.gradle.kts", "pyproject.toml",
                  "tox.ini", "noxfile.py", "cargo.toml", ".gitlab-ci.yml", "azure-pipelines.yml",
                  "bitbucket-pipelines.yml",
-                 # r8 cross pass: the rest of check_plan's CMD_SOURCE_FILES (D10), so a plan's `cmd_source` it accepts
+                 # The rest of check_plan's CMD_SOURCE_FILES, so a plan's `cmd_source` it accepts
                  # is a source here too; a `--source <file>:<line>` of them still needs that line to give the command
                  "deno.json", "deno.jsonc", "settings.gradle", "settings.gradle.kts", "pom.xml", "build.sbt",
                  "setup.cfg", "pytest.ini", "go.mod", "package.swift", "gemfile", "rakefile", "composer.json",
@@ -929,7 +932,7 @@ def standard_argv(argv):
 
 
 def machine_source(path):
-    """C6 (r8): True for a machine-readable command source: package.json scripts, a Makefile, justfile or Taskfile
+    """True for a machine-readable command source: package.json scripts, a Makefile, justfile or Taskfile
     target, a gradle task, a CI workflow, pyproject, tox, noxfile, Cargo.toml, .autofactory/config.toml, or a
     `gate_cmd:` line of .aas/config."""
     path = os.path.normpath(path).replace(os.sep, "/")
@@ -969,6 +972,18 @@ def spec_shape(data):
     return None
 
 
+def store_surface():
+    """The store surfaces of store.md §1 as a list of patterns: store_check.STORE_SURFACE, the one definition (one
+    pattern, or a map of platform to pattern); None when store_check.py does not export it."""
+    try:
+        from store_check import STORE_SURFACE as surface
+    except ImportError:
+        return None
+    rxs = list(surface.values()) if isinstance(surface, dict) else list(surface) \
+        if isinstance(surface, (list, tuple)) else [surface]
+    return [re.compile(rx) if isinstance(rx, str) else rx for rx in rxs]
+
+
 class BadInput(Exception):
     pass
 
@@ -981,7 +996,7 @@ def git(*args, check=True):
 
 
 def approval_form(text):
-    """C1 (r10): True when `text` (a whole `unblocked:` entry) is exactly an approval form, by build_prompt.is_approval,
+    """True when `text` (a whole `unblocked:` entry) is exactly an approval form, by build_prompt.is_approval,
     the one definition every script uses. build_prompt.py missing beside this script is bad input (exit 2): no
     set-aside is ever read without it."""
     try:
@@ -1092,7 +1107,7 @@ def is_production(path, production_paths):
 
 
 def yaml_code(text):
-    """YAML text without comments: a `#` at the line start or after whitespace, outside quotes (m4)."""
+    """YAML text without comments: a `#` at the line start or after whitespace, outside quotes."""
     out = []
     for line in text.splitlines():
         quote, cut = None, len(line)
@@ -1154,7 +1169,7 @@ def leading_env(cmd):
 
 
 def full_extra(program, extra):
-    """C1 (r9): the words of `extra` (what a command adds after its source's command) that may narrow a full run:
+    """The words of `extra` (what a command adds after its source's command) that may narrow a full run:
     every word that is not a verbose, cache-bust, no-color, coverage or widening flag (FULL_EXTRA_OK,
     FULL_EXTRA_PREFIX), a known flag with its value (FULL_EXTRA_PAIRS) or a bare `--` before such words. `[]` when the
     run stays full."""
@@ -1188,7 +1203,7 @@ XML_DTD = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.I)
 
 
 def report_cases(path):
-    """m6 (r9 fix): the <testcase> elements of the JUnit XML report `path`. A report that declares a DTD or an entity
+    """The <testcase> elements of the JUnit XML report `path`. A report that declares a DTD or an entity
     (`<!DOCTYPE`, `<!ENTITY`) is refused before any parse: an entity can multiply the test cases or stall the parse
     (/usr/bin/python3 3.9 expands it in full). Raises ValueError with the reason; ET.ParseError/OSError pass up."""
     with open(path, "rb") as f:
@@ -1226,7 +1241,7 @@ def strip_comment(text, marks=("#",)):
 
 
 def definition_lines(path, lines):
-    """{line number: text} of the lines of a machine-readable source that define a command (r8 part d, C6): never a
+    """{line number: text} of the lines of a machine-readable source that define a command: never a
     comment; in package.json/composer.json only the `scripts` object (deno.json `tasks`), so a `description`
     string backs nothing; in a CI file only `run:`/`script:`/`command:` values and the block or list under them;
     elsewhere every line with its comment removed."""
@@ -1487,13 +1502,13 @@ def adb_calls(text):
     return serials, problems
 
 
-# C8 (r8): `xcrun simctl` subcommands whose first argument is a device; it must be a UDID, never `booted`
+# `xcrun simctl` subcommands whose first argument is a device; it must be a UDID, never `booted`
 SIMCTL_DEVICE_SUBS = {"io", "ui", "spawn", "install", "uninstall", "launch", "terminate", "boot", "shutdown", "erase",
                       "openurl", "addmedia", "privacy", "push", "status_bar", "keychain", "get_app_container", "getenv",
                       "location", "pbcopy", "pbpaste", "pbsync", "delete", "rename", "clone", "upgrade", "appinfo",
                       "listapps", "logverbose", "icloud_sync", "diagnose", "darwinup", "install_app_data", "monitor",
                       "bootstatus", "addphoto", "addvideo"}
-# r8 part d: options of the device subcommands that take a value before the device (`launch --stdout <path> <UDID>`)
+# Options of the device subcommands that take a value before the device (`launch --stdout <path> <UDID>`)
 SIMCTL_VALUE_OPTS = {"--stdout", "--stderr", "-a", "--arch", "--set", "-t", "--type", "--mask", "--codec",
                      "--display", "--terminate-after", "-p"}
 INTERP_CODE = re.compile(r"(?:^|[\s/])(?:python[\d.]*|node|ruby|perl|osascript)\s+(?:-\S+\s+)*-[ce]\s+(.*)", re.S)
@@ -1506,7 +1521,7 @@ def simctl_calls(text):
     udids, problems = [], []
     calls = [args[args.index("simctl") + 1:] for _, args in program_calls(text, {"xcrun"}) if "simctl" in args]
     calls += [args for _, args in program_calls(text, {"simctl"})]
-    for m in INTERP_CODE.finditer(text):       # r8 part d: simctl inside `python3 -c '…'`, `node -e '…'`
+    for m in INTERP_CODE.finditer(text):       # simctl inside `python3 -c '…'`, `node -e '…'`
         tokens = re.findall(r"[A-Za-z0-9_.\-/]+", m.group(1))
         calls += [tokens[i + 1:i + 8] for i, tok in enumerate(tokens) if tok == "simctl" or tok.endswith("/simctl")]
     for args in calls:
@@ -1620,6 +1635,7 @@ class Gate:
         self.lines = []
         self.sources = {}
         self.notes = []
+        self.direct, self.handover = [], []      # receipt.json needs_human: direct_exit (a stop), handover (no stop)
 
     # ---- bookkeeping -------------------------------------------------------------------------
     def reason(self, cls, text, step):
@@ -1627,7 +1643,7 @@ class Gate:
             self.reasons.append((cls, text, step))
 
     def wait(self, kind, name, text, step):
-        """M2 (r8 part d): a reason that waits for a human, and its source on the machine line `waiting: <kind>
+        """A reason that waits for a human, and its source on the machine line `waiting: <kind>
         <name> · …` of receipt.txt and receipt.json `waiting` (kind secrets|sast|ui|prod), which done_check.py
         closes one by one from the human's closed needs_human lines."""
         self.reason("WAIT_AREA", text, step)
@@ -1655,7 +1671,7 @@ class Gate:
         self.head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
         if subprocess.run(["git", "merge-base", "--is-ancestor", self.base, self.head]).returncode:
             raise BadInput(f"--base {a.base} is not an ancestor of HEAD")
-        # C1 (r10): logical entries through _journal (read_journal: split on LF only, a lone CR stays in its line)
+        # Logical entries through _journal (read_journal: split on LF only, a lone CR stays in its line)
         text = _journal.read_journal(a.journal)
         if text is None:
             raise BadInput(f"{a.journal} cannot be read")
@@ -1726,8 +1742,8 @@ class Gate:
                         asked[int(k) - 1][2] = t
         self.asked = asked
         # (rule, path:line) -> N<k>: a static critical a human set aside (gate.md step 3). SEC-001/SEC-002: `confirm
-        # <rule> false positive at <path>:<line>`; DATA-002 (R8, r10): `set aside DATA-002 at <path>:<line> — <why>`.
-        # C1 (r10): the closing must be exactly the approval form (build_prompt.is_approval: one line,
+        # <rule> false positive at <path>:<line>`; DATA-002: `set aside DATA-002 at <path>:<line> — <why>`.
+        # The closing must be exactly the approval form (build_prompt.is_approval: one line,
         # `unblocked: N<k> — approved by <human>`); any other `unblocked:` text is the user's words, never a set-aside.
         self.sec_ok = {}
         for rule, items, flag, ask in (
@@ -1785,10 +1801,10 @@ class Gate:
         tool = os.path.join(HERE, "check_plan.py")
         if not os.path.isfile(tool):
             raise BadInput("check_plan.py is missing beside gate_receipt.py")
-        # C2: an adopted PR's plan must list every file of its diff: --head is the head under gate (with a trial
+        # An adopted PR's plan must list every file of its diff: --head is the head under gate (with a trial
         # merge, the merge commit, so the diff read is receipt base..receipt head)
         head = ["--head", self.head] if self.adopted_pr() else []
-        # G3 (r9): the same form next_step emits and gate.md step 1 shows: --repo <checkout> --base <base> [--head]
+        # The same form next_step emits and gate.md step 1 shows: --repo <checkout> --base <base> [--head]
         root = git("rev-parse", "--show-toplevel").strip()
         p = subprocess.run([sys.executable, "-B", tool, "selfcheck", self.args.plan, "--journal", self.args.journal,
                             "--repo", root, "--base", self.base] + head, capture_output=True, text=True)
@@ -1815,7 +1831,7 @@ class Gate:
         return bool(re.fullmatch(r"pr-\d+", slug)) or bool(getattr(self, "adopted", None))
 
     def verify_approved(self):
-        """J6j: `check_plan.py verify-approved` for every kind and tier: plan_approved: sha256 equals the plan file, not
+        """`check_plan.py verify-approved` for every kind and tier: plan_approved: sha256 equals the plan file, not
         voided, and a CONVERGED plan round (tier XS/S: a PASS self-check). Anything but exit 0 is UNVERIFIED."""
         tool = os.path.join(HERE, "check_plan.py")
         p = subprocess.run([sys.executable, "-B", tool, "verify-approved", "--journal", self.args.journal, "--plan",
@@ -1845,7 +1861,7 @@ class Gate:
             name = re.sub(r"[^A-Z]", "", name)
             if name not in AREAS:
                 return
-            # M8 (r9 fix): a dict entry is N/A only by its `how`, as check_plan.risk_entries reads it; an `N/A` in
+            # A dict entry is N/A only by its `how`, as check_plan.risk_entries reads it; an `N/A` in
             # any other field (`check`, `evidence`…) leaves the area active
             texts = [value] if isinstance(value, str) else \
                 [value.get("how")] if isinstance(value, dict) and isinstance(value.get("how"), str) else []
@@ -1988,7 +2004,7 @@ class Gate:
                 if hit:
                     found[area] = f"{where}:{line}" + (" (removed)" if side == "-" else "")
                     self.content_match[area] = hit.group(0).strip()
-        if "API" not in found:          # C5: a removed or renamed response or serializer field
+        if "API" not in found:          # A removed or renamed response or serializer field
             added = {(p, " ".join(t.split())) for p, _, s, _, t, _ in self.diff_lines() if s == "+"}
             for path, old, side, line, text, _ in self.diff_lines():
                 if side != "-" or not old or not is_production(old, self.production_paths) or is_doc(old) or \
@@ -1999,7 +2015,7 @@ class Gate:
                     self.content_match["API"] = text.strip()[:60]
                     self.serial_removal = found["API"]
                     break
-        if "API" not in found:          # C4 (r8): a removed or renamed field of an exported type
+        if "API" not in found:          # A removed or renamed field of an exported type
             removed = self.field_removals()
             if removed:
                 where, name, owner = removed[0]
@@ -2033,7 +2049,7 @@ class Gate:
         return sc.code_only(path, text) if sc else text
 
     def head_code(self, path):
-        """The HEAD file `path` as code lines (r9 cross pass): static_check.code_lines, which carries a block comment
+        """The HEAD file `path` as code lines: static_check.code_lines, which carries a block comment
         or a multi-line string (Python and Swift triple quotes, Swift raw strings) open at a line's end on to the
         next lines; code_only line by line when that helper is missing; the raw lines when static_check is."""
         cache = self.__dict__.setdefault("_head_code", {})
@@ -2047,7 +2063,7 @@ class Gate:
         return cache[path]
 
     def hand_rolled(self, strong, word, removed_too):
-        """C5 (r8): ("found", where, match) for the first changed production code line (added; for RELY removed too)
+        """("found", where, match) for the first changed production code line (added; for RELY removed too)
         that `strong` matches, else ("unsure", where, word) for the first that only `word` matches, else None."""
         unsure = None
         for path, old, side, line, text, _ in sorted(self.diff_lines(), key=lambda d: d[2] != "+"):
@@ -2072,7 +2088,7 @@ class Gate:
         return unsure
 
     def request_file(self, path):
-        """C4 (r9): a file on a request path: a REQUEST_WORDS word in its path, or a route declaration in it."""
+        """A file on a request path: a REQUEST_WORDS word in its path, or a route declaration in it."""
         if words(path) & REQUEST_WORDS:
             return True
         cache = self.__dict__.setdefault("_request", {})
@@ -2082,8 +2098,8 @@ class Gate:
         return cache[path]
 
     def handler_file(self, path):
-        """A request handler file: a HANDLER_WORDS word in its path (C4, r9: worker, consumer, job and cron words too),
-        or a route declaration (AREA_CONTENT API) or (C4, r9) a worker, queue consumer, job or cron declaration
+        """A request handler file: a HANDLER_WORDS word in its path (worker, consumer, job and cron words too),
+        or a route declaration (AREA_CONTENT API) or a worker, queue consumer, job or cron declaration
         (WORKER_DECL) in it."""
         if words(path) & HANDLER_WORDS:
             return True
@@ -2095,11 +2111,11 @@ class Gate:
         return cache[path]
 
     def field_removals(self):
-        """C4 (r8): [('<old path>:<base line>', field, owner)] for each removed production line that declares a field
+        """[('<old path>:<base line>', field, owner)] for each removed production line that declares a field
         or property of an exported type (EXPORTED_TYPE, or a TS type exported by `export { X }`; Python: a
         dataclass, TypedDict, pydantic or NamedTuple class, or a subclass of one in the same file, whose name has no
-        leading `_`) and that no added line declares again in the same exported type of the same file (M9, r8 part
-        d: the same name added to an object literal or to another type does not hide it). Also (r8 part d) a
+        leading `_`) and that no added line declares again in the same exported type of the same file (the
+        same name added to an object literal or to another type does not hide it). Also a
         parameter dropped from a one-line Kotlin primary constructor (`val`/`var`) or Java record header."""
         if getattr(self, "_field_removals", None) is not None:
             return self._field_removals
@@ -2206,7 +2222,7 @@ class Gate:
                     if lang == "kt" and re.search(r"\b(?:private|internal|protected)\b", decl):
                         return None
                     m = EXPORTED_TYPE[lang].search(decl)
-                    if not m and lang == "ts":        # `interface User {…}` exported by `export { User }` (r8 part d)
+                    if not m and lang == "ts":        # `interface User {…}` exported by `export { User }`
                         plain = re.search(r"\b(?:class|interface|type)\s+([A-Za-z_$][\w$]*)", decl)
                         if plain and re.search(r"\bexport\s*(?:type\s*)?\{[^}]*\b" + re.escape(plain.group(1)) +
                                                r"\b|\bexport\s+default\s+" + re.escape(plain.group(1)) + r"\b",
@@ -2215,40 +2231,39 @@ class Gate:
                     return m.group(1) if m else None
         return None
 
-    def either_areas(self):
-        """{(area, area): ('<path>:<line>', what)}: C5 content triggers that either of two declared areas answers. A
-        changed production line counts when its own text matches, or (S-m3) when a SQL keyword line sits within
-        SQL_NEAR lines of it in the head file (the base file, for a removed line)."""
+    def sql_areas(self):
+        """{area: ('<path>:<line>', what)}: PERF and DATA asked for by SQL on a changed production line (sql_kinds of
+        the line itself, or of a line within SQL_NEAR lines of it in the head file, the base file for a removed line);
+        a line can ask for both."""
         found = {}
         for path, old, side, line, text, _ in sorted(self.diff_lines(), key=lambda d: d[2] != "+"):   # added first
             where = path if side == "+" else old
             if not where or not is_production(where, self.production_paths) or is_doc(where):
                 continue
-            for pair, patterns, what in EITHER_CONTENT:
-                if pair in found:
-                    continue
-                at = f"{where}:{line}" + ("" if side == "+" else " (removed)")
-                if side == "+" and any(p.search(text) for p in patterns):
-                    found[pair] = (at, what)
-                elif patterns is SQL_QUERY:
-                    near = self.sql_near(self.head if side == "+" else self.base, where, line)
-                    if near:
-                        found[pair] = (at, f"{what}: line {near} near it")
+            at = f"{where}:{line}" + ("" if side == "+" else " (removed)")
+            for area in sorted(sql_kinds(text)):
+                found.setdefault(area, (at, "SQL query" if area == "PERF" else "SQL write or DDL"))
+            for area, near in self.sql_near(self.head if side == "+" else self.base, where, line).items():
+                found.setdefault(area, (at, f"{'SQL query' if area == 'PERF' else 'SQL write'}: line {near} near it"))
         return found
 
     def sql_near(self, commit, path, line):
-        """S-m3: the number of a line within SQL_NEAR lines of <line> in <commit>:<path> that holds a SQL keyword
-        line (SQL_CONTEXT) or a SQL query (SQL_QUERY), or None."""
+        """{area: line number}: the first line within SQL_NEAR lines of <line> in <commit>:<path> that holds a SQL
+        keyword line (SQL_CONTEXT) or a query (SQL_QUERY), per area it asks for (sql_kinds without DDL)."""
         cache = self.__dict__.setdefault("_sql_files", {})
         if (commit, path) not in cache:
             cache[(commit, path)] = git("show", f"{commit}:{path}", check=False).splitlines()
-        text = cache[(commit, path)]
+        text, out = cache[(commit, path)], {}
         for n in range(max(1, line - SQL_NEAR), min(len(text), line + SQL_NEAR) + 1):
-            if SQL_CONTEXT.search(text[n - 1]) or any(p.search(text[n - 1]) for p in SQL_QUERY):
-                return n
-        return None
+            m = SQL_CONTEXT.search(text[n - 1])
+            if any(p.search(text[n - 1]) for p in SQL_QUERY) or m and not m.group("kw").startswith(
+                    ("INSERT", "UPDATE", "DELETE")):
+                out.setdefault("PERF", n)
+            if m and m.group("kw").startswith(("INSERT", "UPDATE", "DELETE")):
+                out.setdefault("DATA", n)
+        return out
 
-    # ---- J1: merge risk from the diff ------------------------------------------------------------
+    # ---- merge risk from the diff ------------------------------------------------------------
     def statements(self, side, prod_only=True):
         """[(path, first line, text)]: in a .sql file, the `side` lines of one hunk joined and split into statements
         at `;`; in any other file, each line (a statement split over lines there is read line by line: stricter)."""
@@ -2318,7 +2333,7 @@ class Gate:
         return None
 
     def merge_risk(self):
-        """J1: per area SEC, DATA, API, ROLLOUT `found <evidence>` | `none` | `cannot tell`, never declared."""
+        """Per area SEC, DATA, API, ROLLOUT `found <evidence>` | `none` | `cannot tell`, never declared."""
         risk = {}
         sec = self.content_areas().get("SEC")
         if sec:     # L6: name the matched pattern, as DATA does
@@ -2357,7 +2372,7 @@ class Gate:
             flag = self.plan_flag()
             risk["ROLLOUT"] = ("cannot tell", "the plan's ROLLOUT entry names no flag") if not flag else \
                 self.rollout_default(flag)
-        # C5 (r8): a RELY or OBS word that no pattern settles is `cannot tell` while the plan does not declare the area
+        # A RELY or OBS word that no pattern settles is `cannot tell` while the plan does not declare the area
         for area in ("RELY", "OBS"):
             where = getattr(self, "unsure", {}).get(area)
             risk[area] = ("cannot tell", where) if where and area not in self.active else ("none", "")
@@ -2365,7 +2380,7 @@ class Gate:
         self.render_risk()
 
     def render_risk(self):
-        """The `merge risk:` line from self.risk (R7, r10: DATA's `cannot tell` shows its evidence too)."""
+        """The `merge risk:` line from self.risk (DATA's `cannot tell` shows its evidence too)."""
         self.risk = {k: (r, re.sub(r"[;\n]", ",", e)) for k, (r, e) in self.risk.items()}   # one line, `;` between
         shown = []
         for area in ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS"):
@@ -2375,7 +2390,7 @@ class Gate:
         self.risk_line = "merge risk: " + "; ".join(shown)
 
     def field_risk(self):
-        """C4 (r8): merge risk API for a removed field of an exported type (field_removals) or of a response type or
+        """Merge risk API for a removed field of an exported type (field_removals) or of a response type or
         serializer (content_areas): `found` when the plan's API entry says `published: yes` or a manifest says the
         package is published (whatever the plan says); none when the plan's API entry says `published: no — <why>`
         in its `published` key; else `cannot tell` (sets _api_unsure).
@@ -2399,7 +2414,7 @@ class Gate:
         return None
 
     def plan_published(self):
-        """C4 (r8): `yes` or `no` from the plan's API entry `"published": "yes|no — <why>"` (or `published: …` in its
+        """`yes` or `no` from the plan's API entry `"published": "yes|no — <why>"` (or `published: …` in its
         text); `no` counts only with a reason after the dash. None when it says neither."""
         raw = self.plan.get("risk_areas", [])
         items = list(raw.items()) if isinstance(raw, dict) else \
@@ -2408,7 +2423,7 @@ class Gate:
         for name, value in items:
             if re.sub(r"[^A-Z]", "", str(name).strip().upper().split()[0] if str(name).strip() else "") != "API":
                 continue
-            if isinstance(value, dict):          # r8 part d: the `published` key only, never text in another key
+            if isinstance(value, dict):          # The `published` key only, never text in another key
                 text = str(value.get("published") or "")
             else:
                 found = re.fullmatch(r"\s*published\s*[:=]\s*(.*?)\s*", str(value))
@@ -2439,7 +2454,7 @@ class Gate:
         return None
 
     def rollout_default(self, flag):
-        """C1, S-M7: (result, evidence) for the plan's flag, read only on added production lines with comments taken
+        """(result, evidence) for the plan's flag, read only on added production lines with comments taken
         out (strings kept: a flag is often a string key). `found` when the flag is absent or a line gives it a default
         of true/on/1/enabled; `cannot tell` when a line that mentions it negates or compares (FLAG_NEGATED), when a
         value given to it is neither on nor off or is a rollout share above zero, or when no default can be seen;
@@ -2495,7 +2510,7 @@ class Gate:
         return "cannot tell", f"flag {flag} is in the diff, but no added line shows its default off"
 
     def api_break(self):
-        """The first breaking API change the diff shows (J1), or None. Sets _api_unsure when an exported symbol is
+        """The first breaking API change the diff shows, or None. Sets _api_unsure when an exported symbol is
         removed from a package that nothing marks as public or private."""
         added_lines, removed_lines = {}, {}
         for path, old, s, line, text, _ in self.diff_lines():
@@ -2572,7 +2587,7 @@ class Gate:
             return (m.group(4), m.group(5))
         return ("field", f"{m.group(2)} = {m.group(3)} ({' '.join(m.group(1).split())})")
 
-    # ---- J7h: changed public symbols --------------------------------------------------------------
+    # ---- changed public symbols --------------------------------------------------------------
     def signatures(self):
         """Derive the changed public symbols from the diff into $EV/signatures-derived.txt (`<name> — <added|removed|
         changed> <path>:<line>` per line: check_review.py reads the name before ` — `) and count the removed or
@@ -2601,9 +2616,8 @@ class Gate:
         self.triggers = self.path_areas()
         for area, where in self.content_areas().items():
             self.triggers.setdefault(area, f"{where} (content)")
-        for pair, (where, what) in self.either_areas().items():        # C5: either area of the pair answers it
-            have = [a for a in pair if a in declared or a in self.triggers]
-            self.triggers.setdefault(have[0] if have else pair[0], f"{where} (content: {what}; {' or '.join(pair)})")
+        for area, (where, what) in self.sql_areas().items():
+            self.triggers.setdefault(area, f"{where} (content: {what})")
         undeclared = [a for a in AREAS if a in self.triggers and a not in declared]
         for area in undeclared:
             self.reason("BLOCKED", f"plan: undeclared risk area {area} ({self.triggers[area]})", 2)
@@ -2612,7 +2626,7 @@ class Gate:
 
     def embedded(self, docs):
         """Docs that are not safe docs (plan.md §3): a code or build step embeds or runs them, or an agent reads them
-        as instructions — _docs.not_safe, the one definition with check_plan.py safe_doc (SA m18, r9: SKILL.md,
+        as instructions — _docs.not_safe, the one definition with check_plan.py safe_doc (SKILL.md,
         `*.rules.md`, CLAUDE.md, AGENTS.md, .cursorrules, a prompt file, a doc in a skill's directory, a doc a
         doctest, mdsh, jupytext or MDX build runs), read on the head and the base; or whose file name appears in a
         file that is not a doc. Fail closed when unsure (no _docs: every doc)."""
@@ -2740,8 +2754,8 @@ class Gate:
                  re.finditer(r"^(\S+) warn (\S+:\d+)", text, re.M)]
         shown = f" ({', '.join(warns[:8])}{', …' if len(warns) > 8 else ''})" if warns else ""
         self.static_line = f"static checks: {critical} critical · {warn} warn{shown} · suppressions: {supp}"
-        # C6 (r10): every critical finding by rule and place on its own line (the `static checks:` line keeps the form
-        # mech_score.py reads), a human set-aside named beside it, so DATA-002 (R8) and the others are on the receipt
+        # Every critical finding by rule and place on its own line (the `static checks:` line keeps the form
+        # mech_score.py reads), a human set-aside named beside it, so DATA-002 and the others are on the receipt
         if found:
             self.sec_lines = [("static criticals: " + " · ".join(
                 f"{r} {w}" + (f" (set aside by a human, {self.sec_ok[(r, w)]})" if (r, w) in self.sec_ok else "")
@@ -2750,8 +2764,8 @@ class Gate:
             self.reason("BLOCKED", f"static checks: {critical_left} critical finding(s)", 3)
 
     def static_journal_flags(self):
-        """C6 (r10): `--journal <file>` for static_check.py when it takes one (H's DATA-002 reads the journal's
-        `expand_task:` entries, R8), so the gate's own run sees what the saved static.txt saw; [] otherwise."""
+        """`--journal <file>` for static_check.py when it takes one (DATA-002 reads the journal's
+        `expand_task:` entries), so the gate's own run sees what the saved static.txt saw; [] otherwise."""
         try:
             takes = "--journal" in read(os.path.join(HERE, "static_check.py"))
         except OSError:
@@ -2780,7 +2794,7 @@ class Gate:
         return [os.path.basename(path) for _, path in self.all_runs(name)[:-1] if self.run_facts(path)[0] in codes]
 
     def earlier_on_head(self, name, keep):
-        """S-m6: [(run name, exit code)] of the earlier runs of <name> (not the newest) for which keep(code) holds,
+        """[(run name, exit code)] of the earlier runs of <name> (not the newest) for which keep(code) holds,
         unless the run's recorded head (run_logged.py's <dir>/head) names another commit than this receipt's head."""
         out = []
         for _, path in self.all_runs(name)[:-1]:
@@ -2824,7 +2838,7 @@ class Gate:
                 idle = True
                 continue
             out = read(os.path.join(path, "out.log")) if os.path.isfile(os.path.join(path, "out.log")) else ""
-            if code == 124:                     # M10 (r8 part d): a kill at the wait cap is not a test failure
+            if code == 124:                     # A kill at the wait cap is not a test failure
                 limit = self.total_limit()
                 total = self.run_file(path, "total")
                 total = int(total) if total and re.fullmatch(r"\d+", total) else None
@@ -2949,7 +2963,7 @@ class Gate:
         self.scanner_line = "secret scanner: " + (" · ".join(parts) if parts else "not configured, none installed")
 
     def sast_files(self, tool):
-        """The changed production files a SAST tool reads, [] when it has none to read (J8d)."""
+        """The changed production files a SAST tool reads, [] when it has none to read."""
         prod = [p for r in self.rows if r[3] != "D" for p in [r[5]] if is_production(p, self.production_paths)]
         if tool == "semgrep":
             return prod
@@ -3024,7 +3038,7 @@ class Gate:
         return self.exists(path, (self.base,))
 
     def sast_config_problem(self, tool, args):
-        """M6: a SAST run reads the base's config, never the branch's: every config flag names
+        """A SAST run reads the base's config, never the branch's: every config flag names
         <G>/sast-config/<base path>, byte for byte the base's file (or `.semgrep/` tree), and a config the base has
         must be passed. Brakeman reads config/brakeman.* on its own, so a branch change to them needs the flag."""
         root = os.path.realpath(os.path.join(self.g, "sast-config"))
@@ -3063,7 +3077,7 @@ class Gate:
         return None
 
     def sast(self):
-        """J8d: semgrep (with a repo config), bandit (Python), gosec (Go), brakeman (Rails) over the changed files, each
+        """Semgrep (with a repo config), bandit (Python), gosec (Go), brakeman (Rails) over the changed files, each
         in <G>/sast-<tool>; a high or critical finding blocks, and so does a configured tool that did not run."""
         parts, installed_any = [], False
         for tool, (finding_code, _) in SAST.items():
@@ -3209,7 +3223,7 @@ class Gate:
                     else []
         self.store_line = lines[-1] if len(lines) == 1 else \
             lines[0] + " · merged manifest: " + "; ".join(l[len("store: "):] for l in lines[1:])
-        # R5 (r10): a pre-existing critical finding store_check.py lists as not this diff's (its summary's
+        # A pre-existing critical finding store_check.py lists as not this diff's (its summary's
         # `· pre-existing critical (not this diff): <ids>`, not counted in <c>) is no gate block once the gate's own
         # diff agrees (store_touch); one it does not agree on is counted back and blocks.
         ids, back = [], []
@@ -3221,12 +3235,10 @@ class Gate:
                 ids.append(one)
         ids = [one for one in ids if one not in [b for b, _ in back]]
         self.store_pre_line = "store: pre-existing critical (not this diff): " + ", ".join(ids) if ids else None
-        if ids:
-            self.needs_human = getattr(self, "needs_human", [])
-            for one in ids:
-                ask = f"needs_human: fix pre-existing store issue {one} in its own task"
-                if ask not in self.needs_human:
-                    self.needs_human.append(ask)
+        for one in ids:         # receipt.json needs_human.handover: journal it, no stop
+            ask = f"needs_human: fix pre-existing store issue {one} in its own task"
+            if ask not in self.handover:
+                self.handover.append(ask)
         for one, why in back:
             self.reason("BLOCKED", f"store compliance: {one} is listed as pre-existing and not this diff's, but {why} "
                                    "(store.md §2: it blocks)", 5)
@@ -3236,7 +3248,7 @@ class Gate:
                         (f", {pre} pre-existing (store.md §2: a separate task first, or needs_human)" if pre else ""), 5)
 
     def store_touch(self, one, texts):
-        """R5 (r10): why the pre-existing store critical `one` (`<CODE> <path>:<line>`, as store_check.py lists it
+        """Why the pre-existing store critical `one` (`<CODE> <path>:<line>`, as store_check.py lists it
         under `pre-existing critical (not this diff):`) still blocks, or None when it does not. The gate checks the
         listing against its own diff, whatever --scoped-base store_check.py was given:
           - mode full: every critical finding blocks;
@@ -3257,7 +3269,10 @@ class Gate:
         hit = next((p for p in self.paths if p == path or p.startswith(path.rstrip("/") + "/")), None)
         if hit:
             return f"this diff touches {hit}"
-        surface = next((p for p in self.paths if any(rx.search(p) for rx in STORE_SURFACE.values())), None)
+        surface = store_surface()
+        if surface is None:
+            return "store_check.py exports no STORE_SURFACE"
+        surface = next((p for p in self.paths if any(rx.search(p) for rx in surface)), None)
         if surface:
             return f"this diff touches the store surface {surface}"
         return None
@@ -3354,7 +3369,7 @@ class Gate:
         return False
 
     def wait_cap_check(self, label, run, code, elapsed, step=8):
-        """C4: an oracle, mutation or CI-watch wait is capped at WAIT_CAP seconds (gate_total_minutes caps only
+        """An oracle, mutation or CI-watch wait is capped at WAIT_CAP seconds (gate_total_minutes caps only
         cmd-* runs): a larger --total, or a run that lasted longer without being killed, is UNVERIFIED."""
         total = Gate.run_file(self, run, "total")
         if total and re.fullmatch(r"\d+", total) and int(total) > WAIT_CAP:
@@ -3374,7 +3389,7 @@ class Gate:
         return read(path).strip()
 
     def discover_runs(self, roles, names):
-        """J8g: with --runs, the role and source each run directory records (run_logged.py --role, --source). A flag
+        """With --runs, the role and source each run directory records (run_logged.py --role, --source). A flag
         that says otherwise is a conflict: UNVERIFIED. Returns {name: source} for the recorded sources."""
         recorded = {}
         if not self.args.runs:
@@ -3459,7 +3474,7 @@ class Gate:
         return int(values[0])
 
     def raise_cap(self, cmd, limit, elapsed, out):
-        """C1: the direct exit of a cmd-* run that needs more than gate_total_minutes, appended to its reason and kept
+        """The direct exit of a cmd-* run that needs more than gate_total_minutes, appended to its reason and kept
         in receipt.json `needs_human`. The estimate comes from the runner's last progress percentage when it prints
         one (pytest `[ 45%]`, Gradle `45% EXECUTING`); otherwise it is only "more than" the cap."""
         minutes = (elapsed or limit * 60) / 60
@@ -3471,12 +3486,34 @@ class Gate:
         want = min(9999, max(limit + 10, int(math.ceil((need * 1.25 if need else limit * 2) / 10.0)) * 10))
         shown = " ".join((cmd or "the command").split())
         shown = shown if len(shown) <= 120 else shown[:117] + "…"
-        line = f"needs_human: set gate_total_minutes: {want} in .aas/config — {shown} needs " + \
-            (f"about {need} minutes" if need else f"more than {limit} minutes")
-        self.needs_human = getattr(self, "needs_human", [])
-        if line not in self.needs_human:
-            self.needs_human.append(line)
+        return self.direct_exit(f"needs_human: set gate_total_minutes: {want} in .aas/config — {shown} needs " +
+                                (f"about {need} minutes" if need else f"more than {limit} minutes"))
+
+    def direct_exit(self, line):
+        """Keep `line` in receipt.json needs_human.direct_exit (a stop: unblock.md row 9, never the ladder) and
+        return the suffix of the reason that asks for it."""
+        direct = self.__dict__.setdefault("direct", [])
+        if line not in direct:
+            direct.append(line)
         return f" — direct exit (unblock.md), not a ladder case: {line}"
+
+    def cap_kill(self, label, run, code):
+        """(how, direct-exit suffix) of an oracle or mutation run killed at a cap, else ('', ''). oracle.py's own
+        line `timeout cap: <run> killed at <N>s — needs_human: <ask>` (a run killed at the spec's timeout, exit
+        124) gives `needs_human: <ask> — <run> killed at <N>s`; a run killed at its --total wait cap (exit 124,
+        no such line) gives `needs_human: raise the cap or split the suite — <label> was killed at the 3600 s
+        wait cap (exit 124)`."""
+        out = os.path.join(run, "out.log") if run else ""
+        hits = re.findall(r"^timeout cap: (.+?) — (needs_human: \S.*?)\s*$",
+                          read(out) if out and os.path.isfile(out) else "", re.M)
+        if hits:
+            return "killed at the oracle spec's timeout", \
+                Gate.direct_exit(self, f"{hits[-1][1]} — {hits[-1][0]}")
+        if code == 124:
+            return "killed at its --total wait cap", Gate.direct_exit(
+                self, f"needs_human: raise the cap or split the suite — {label} was killed at the {WAIT_CAP} s wait "
+                      "cap (exit 124)")
+        return "", ""
 
     def commands(self):
         roles = {}
@@ -3582,7 +3619,7 @@ class Gate:
                 if n is None and tap_problem:
                     pass
                 elif n is None:
-                    self.reason("UNVERIFIED", f"tests: no count in {os.path.basename(run)}/out.log (C6: give the run's "
+                    self.reason("UNVERIFIED", f"tests: no count in {os.path.basename(run)}/out.log (give the run's "
                                               f"JUnit XML report as --junit {name}=<path inside {os.path.basename(run)}/>"
                                               ", print TAP, or ask a human for `count_pattern: <regex>` in "
                                               ".aas/config; gate.md step 7)", 7)
@@ -3601,7 +3638,7 @@ class Gate:
             narrowed = self.narrowed_by(cmd, own, roles[name]) if cmd and not key and self.full_rule(roles[name]) \
                 else []
             if narrowed:
-                # C1 (r9): a filtered or narrowed command is not a full run, whatever its source
+                # A filtered or narrowed command is not a full run, whatever its source
                 self.reason("UNVERIFIED", f"{label}: mode full, but the command adds {' '.join(narrowed[:6])}"
                                           f"{' …' if len(narrowed) > 6 else ''} to its source's command, which may "
                                           "narrow the run (a path, a test filter such as -k, -t, --grep, -run, "
@@ -3635,7 +3672,7 @@ class Gate:
                 self.reason("BLOCKED", f"{label} timed out at its --total {total}, under gate_total_minutes "
                                        f"({limit} min): start it again (-r<k>) and wait with --total {limit * 60}", 7)
             elif code == 124:
-                # C1: the cap is a kill; a command that needs longer is a direct exit, never a ladder case
+                # The cap is a kill; a command that needs longer is a direct exit, never a ladder case
                 minutes = max(1, round(elapsed / 60)) if elapsed is not None else limit
                 self.reason("BLOCKED", f"{label} timed out after {minutes} min" + self.raise_cap(cmd, limit, elapsed,
                                                                                                out), 7)
@@ -3663,7 +3700,7 @@ class Gate:
                 self.fast_path = True
                 self.cmd_lines = [f"  docs_fast_path: skipped lint and tests for {len(self.paths)} doc file(s)"]
             else:
-                # E2E minor 24 (r9 fix): mode full has no docs fast path; a full gate runs the tests, docs or not
+                # Mode full has no docs fast path; a full gate runs the tests, docs or not
                 self.reason("UNVERIFIED", f"no test command is configured for mode {self.args.mode}" +
                             (" (mode full runs the whole suite even for docs: no docs fast path)"
                              if self.tier_value == "S" else ""), 7)
@@ -3697,7 +3734,7 @@ class Gate:
                                           f"({os.path.join(os.path.basename(self.g), 'dependants')} missing)", 7)
 
     def junit_count(self, run, report):
-        """C6 (r9): the number of test cases (skipped ones aside) in the JUnit XML report `report`, which the run wrote
+        """The number of test cases (skipped ones aside) in the JUnit XML report `report`, which the run wrote
         inside its own directory (<run>/…, written after it started); a failed or errored case is BLOCKED. None, with
         the reason written, when the report does not count."""
         label = os.path.basename(run)
@@ -3728,9 +3765,9 @@ class Gate:
 
     @staticmethod
     def tap_count(text):
-        """C6 (r9): (count, problem) of TAP output: the number of test lines (`ok <n>`, `not ok <n>`, `# SKIP` ones
+        """(count, problem) of TAP output: the number of test lines (`ok <n>`, `not ok <n>`, `# SKIP` ones
         aside) at the outermost level (the least indented plan line's; a nested subtest's lines are its parent's)
-        when the output has a plan line `1..<n>` there. m5 (r9 fix): the plans at that level must add up to the
+        when the output has a plan line `1..<n>` there. The plans at that level must add up to the
         test lines there, and `Bail out!` stops the run; either is a problem and no count. (None, None) when the
         output is not TAP."""
         text = ANSI.sub("", text)
@@ -3749,7 +3786,7 @@ class Gate:
         return (n if lines or planned == 0 else None), None
 
     def count_pattern(self):
-        """C6 (r9): the compiled `count_pattern: <regex>` of the main checkout's .aas/config (human-written; its first
+        """The compiled `count_pattern: <regex>` of the main checkout's .aas/config (human-written; its first
         group, or the whole match, is the number of tests run, the last match counting), or None."""
         if "_count_pattern" not in self.__dict__:
             self._count_pattern = None
@@ -3768,7 +3805,7 @@ class Gate:
         return self._count_pattern
 
     def home_check(self):
-        """J3: the HOME of every run directory of this gate, from the `home` file run_logged.py --clean-env writes
+        """The HOME of every run directory of this gate, from the `home` file run_logged.py --clean-env writes
         (`private` or `real`, then optional `allowed: <relpath>[, …]`). A real HOME needs `gate_home: real` in
         .aas/config; a credential-like allowed path needs a big `decision:` line holding `home_allow=<path>`."""
         config = self.config_list("gate_home")
@@ -3834,7 +3871,7 @@ class Gate:
         return problem
 
     def permissions_problem(self, path, text, top):
-        """m3: the token is read-only: every `permissions:` is read-all, {} or keys of read/none; the top-level
+        """The token is read-only: every `permissions:` is read-all, {} or keys of read/none; the top-level
         workflow must say so itself (the repo default is unknown here)."""
         lines = text.splitlines()
         for i, line in enumerate(lines):
@@ -3884,7 +3921,7 @@ class Gate:
         return None
 
     def local_action_problem(self, path, rel, seen):
-        """m3: a local action (`./dir` with action.yml) or reusable workflow (`./.github/workflows/x.yml`): on the
+        """A local action (`./dir` with action.yml) or reusable workflow (`./.github/workflows/x.yml`): on the
         base, nothing under it changed in the diff, and its text passes the same checks."""
         if rel in seen:
             return None
@@ -3946,7 +3983,7 @@ class Gate:
             if data["conclusion"] != "success":
                 self.reason("BLOCKED", f"ci run #{rid}: conclusion {data['conclusion']}", 7)
             watch = os.path.join(os.path.dirname(path), f"ci-run-{rid}-watch")
-            if os.path.isdir(watch):         # C4: the watch's wait is capped like the oracle's
+            if os.path.isdir(watch):         # The watch's wait is capped like the oracle's
                 wcode, welapsed, _ = self.run_facts(watch)
                 self.wait_cap_check(f"ci run #{rid} watch", watch, wcode, welapsed, 7)
             self.ci_lines.append(f"ci run: {data['workflowName']} #{rid} {data['conclusion']} on {head}" +
@@ -3982,7 +4019,7 @@ class Gate:
         return len(rows), None
 
     def uncovered_dependants(self, text, cmds):
-        """J8f: the test files the dependants output names that no scoped test command runs: a command covers a file
+        """The test files the dependants output names that no scoped test command runs: a command covers a file
         when it names the file, its module (`tests.test_x`, `tests/test_x`), or a directory or package holding it
         (`tests`, `./pkg/...`, `./...`)."""
         tokens = set()
@@ -4014,7 +4051,7 @@ class Gate:
 
     def gate_cmd_lines(self, key="gate_cmd"):
         """{'.aas/config:<n>': [candidates]} of the `gate_cmd: <command>` lines of the main checkout's .aas/config
-        (key="coverage_cmd": its `coverage_cmd: <command>` lines, R2 r10)."""
+        (key="coverage_cmd": its `coverage_cmd: <command>` lines)."""
         path = self.aas_config_path()
         out = {}
         if os.path.isfile(path):
@@ -4027,7 +4064,7 @@ class Gate:
 
     def source_lines(self):
         """{'<file>:<line>' | 'standard': [token lists a command may begin with]}, each line read at --base; a
-        `.aas/config:<n>` source is a `gate_cmd:` line of the main checkout's .aas/config (C6, r8)."""
+        `.aas/config:<n>` source is a `gate_cmd:` line of the main checkout's .aas/config."""
         out = {}
         for value in self.args.source:
             if value == "standard":
@@ -4039,7 +4076,7 @@ class Gate:
                                "or standard")
             if os.path.normpath(m.group(1)) == os.path.join(".aas", "config"):
                 cmds = self.gate_cmd_lines()
-                cmds.update(self.gate_cmd_lines("coverage_cmd"))      # R2 (r10): the human's changed-lines tool
+                cmds.update(self.gate_cmd_lines("coverage_cmd"))      # The human's changed-lines tool
                 if value not in cmds:
                     raise BadInput(f"--source {value}: line {m.group(2)} of .aas/config is not a `gate_cmd: <command>` "
                                    "line (nor a `coverage_cmd: <command>` line)")
@@ -4051,7 +4088,7 @@ class Gate:
             lines = proc.stdout.decode("utf-8", "replace").splitlines()
             if not 1 <= int(m.group(2)) <= len(lines):
                 raise BadInput(f"--source {value}: {m.group(1)} has {len(lines)} line(s) on the base")
-            if machine_source(m.group(1)):     # a comment or a non-command string gives no command (r8 part d)
+            if machine_source(m.group(1)):     # a comment or a non-command string gives no command
                 text = definition_lines(m.group(1), lines).get(int(m.group(2)))
                 out[value] = command_candidates(m.group(1), text) if text else []
             else:
@@ -4064,7 +4101,7 @@ class Gate:
         return self.matching_source(cmd, sources, role) is not None
 
     def full_rule(self, role):
-        """C1 (r9): True when the command of `role` must be a full run: mode full, role test or full-lint."""
+        """True when the command of `role` must be a full run: mode full, role test or full-lint."""
         return getattr(getattr(self, "args", None), "mode", None) == "full" and role in FULL_ROLES
 
     def matching_source(self, cmd, sources, role, full=None):
@@ -4088,7 +4125,7 @@ class Gate:
         return None
 
     def full_narrowing(self, cmd, raw, extra):
-        """C1 (r9): what may narrow a full run of `cmd` against the source candidate `raw` (its token list), `extra`
+        """What may narrow a full run of `cmd` against the source candidate `raw` (its token list), `extra`
         being the words after the candidate's command: those words (full_extra), and a leading `NAME=value` that is
         neither in the candidate nor harmless (FULL_ENV_OK). [] when the run stays full."""
         own = set(leading_env(shlex.join(raw)))
@@ -4096,7 +4133,7 @@ class Gate:
         return env + full_extra(command_argv(cmd)[0] if command_argv(cmd) else "", extra)
 
     def narrowed_by(self, cmd, sources, role):
-        """C1 (r9): the words that keep `cmd` from being a full run of a source it otherwise matches, or []."""
+        """The words that keep `cmd` from being a full run of a source it otherwise matches, or []."""
         for key, candidates in sources.items():
             if key == "standard" and role != "test":
                 continue
@@ -4111,7 +4148,7 @@ class Gate:
         return []
 
     def plan_source_ok(self, key):
-        """R9 (r9 fix): True when the approved plan names the source line `key` (<file>:<line>) for a test: an entry
+        """True when the approved plan names the source line `key` (<file>:<line>) for a test: an entry
         whose `cmd_source` is that file and whose `cmd` is that line's command with a selection after it (check_plan.py
         selfcheck accepted it, in this gate). A line whose command IS a plan test's `cmd` runs that one test, so it is
         never a full run's source this way."""
@@ -4135,7 +4172,7 @@ class Gate:
         return ok
 
     def full_run_checks(self, label, run, cmd, key, shown):
-        """R9 (r9 fix): a full run (mode full, role test or full-lint) of a command that matches its source:
+        """A full run (mode full, role test or full-lint) of a command that matches its source:
         - its source is `standard`, a `gate_cmd:` line of .aas/config or a CI workflow's line, not a Makefile,
           package.json or other target, unless the approved plan names that line for a test (plan_source_ok);
         - it ran at the worktree's top (the run's `cwd`);
@@ -4143,7 +4180,7 @@ class Gate:
         - no `--pass-env` name it was given is read by its source file or its Makefile (`$(NAME)`, `${NAME}`, `$NAME`):
           a make variable selects as a filter does."""
         keys = [key] + re.findall(r"\(also (\S+?)\)", shown or "")
-        # R2 (r10): a `coverage_cmd:` line is the human's coverage command, never the whole suite's source
+        # A `coverage_cmd:` line is the human's coverage command, never the whole suite's source
         keys = [k for k in keys if k not in self.gate_cmd_lines("coverage_cmd")] or \
             ["a `coverage_cmd:` line of .aas/config:0"]
         files = [k.rsplit(":", 1)[0] if k != "standard" else k for k in keys]
@@ -4196,7 +4233,7 @@ class Gate:
                                           "given one (gate.md step 7)", 7)
 
     def base_count_check(self, label, name, n, cmd):
-        """R9 (r9 fix): when $G/base-<cmd-n> holds the same command run on the base (`head` the base), a full run's
+        """When $G/base-<cmd-n> holds the same command run on the base (`head` the base), a full run's
         count `n` must be at least that run's count, unless the diff removes tests (a deleted test file, or a locked
         change that removes lines of an existing test). Returns the text added to the command line."""
         run = os.path.join(self.g, f"base-{name}")
@@ -4229,7 +4266,7 @@ class Gate:
         return f"; base {base_n}"
 
     def machine_lines(self):
-        """C6 (r8): {'<file>:<line>': [candidates]} of every line of the base's machine-readable command sources
+        """{'<file>:<line>': [candidates]} of every line of the base's machine-readable command sources
         (machine_source) and of the `gate_cmd:` lines of .aas/config: where a command named by prose must also be."""
         if getattr(self, "_machine_lines", None) is None:
             out = {}
@@ -4246,7 +4283,7 @@ class Gate:
         return self._machine_lines
 
     def source_problem(self, key, cmd, role):
-        """C6 (r8): (shown source, problem or None) for the source `key` a command came from. A machine-readable
+        """(shown source, problem or None) for the source `key` a command came from. A machine-readable
         source counts as it is; `standard` needs its stack's manifest on the base; any other file (CLAUDE.md, a
         README, a script) counts only when a machine-readable line of the base gives the same command."""
         if key == "standard":
@@ -4373,7 +4410,7 @@ class Gate:
         return width, height, None
 
     def simctl_problems(self, text):
-        """C8 (r8): the problems of the simctl calls in `text`: no UDID, or (with an .adb-allowlist on the base) a UDID
+        """The problems of the simctl calls in `text`: no UDID, or (with an .adb-allowlist on the base) a UDID
         the allowlist does not name, or one the denylist names."""
         udids, problems = simctl_calls(text)
         allow = {d.lower() for d in device_list(git("show", f"{self.base}:.adb-allowlist", check=False))}
@@ -4477,7 +4514,7 @@ class Gate:
             self.required_states(images)
 
     def required_states(self, images):
-        """J7c: every screen captured as `ui-<screen>-<state>-<viewport>.png` needs its with-data image, and each
+        """Every screen captured as `ui-<screen>-<state>-<viewport>.png` needs its with-data image, and each
         loading, empty or error state that the added lines of a file naming that screen show (or that the plan's UI
         entry lists as `"states": ["<screen>:<state>"]`); a missing one is BLOCKED unless a `needs_human: capture
         <state> of <screen> — <why>` line stands for it."""
@@ -4505,10 +4542,10 @@ class Gate:
                 screen, _, state = str(item).rpartition(":")
                 if screen and state in UI_STATES:
                     required.setdefault(screen.strip(), {"with-data"}).add(state)
-        for screen, states in self.plan_screens().items():        # C7 (r8): every screen the plan lists
+        for screen, states in self.plan_screens().items():        # Every screen the plan lists
             key = next((s for s in required if s.lower() == screen.lower()), screen)
             required.setdefault(key, {"with-data"}).update(states)
-        asked = [item[0].split("\n", 1)[0] for item in getattr(self, "asked", [])]    # C1 (r10): its first line
+        asked = [item[0].split("\n", 1)[0] for item in getattr(self, "asked", [])]    # Its first line
         missing = []
         for screen in sorted(required):
             for state in [s for s in UI_STATES if s in required[screen] - captured.get(screen, set())]:
@@ -4529,7 +4566,7 @@ class Gate:
              str(i.get("area") or i.get("name") or i.get("id") or "").strip().upper().startswith("UI")]
 
     def plan_screens(self):
-        """C7 (r8): {screen: {states}} of the plan's UI entry `screens` (check_plan.py, D7): a list of `<screen>` or
+        """{screen: {states}} of the plan's UI entry `screens` (check_plan.py): a list of `<screen>` or
         `<screen>:<state>[,<state>…]` strings, of {"screen"|"name": …, "states": […]} objects, or an object
         {screen: [states] | "<state>, …"}. Each screen needs its with-data image at least."""
         out = {}
@@ -4555,7 +4592,7 @@ class Gate:
         return out
 
     def ui_items(self):
-        """ui.md §3 (r9, E): the five required measures, plus `text-scale` when the repo ships localisation files at
+        """ui.md §3: the five required measures, plus `text-scale` when the repo ships localisation files at
         HEAD (L10N_FILE) and `rtl` when it also ships a right-to-left locale (RTL_LOCALE) or an AndroidManifest sets
         android:supportsRtl="true"."""
         items = list(UI_MEASURES)
@@ -4573,9 +4610,9 @@ class Gate:
     def ui_measures(self):
         """ui.md §3: one log per required measure, `$EV/ui-measure-<item>[-<screen>].log`, written like area evidence;
         `$EV/ui-measure-unavailable.log` stands for every measure that cannot be taken here, and
-        `$EV/ui-measure-<item>-unavailable.log` (r8) for that item alone. C7 (r8): when the plan lists `screens`, each
+        `$EV/ui-measure-<item>-unavailable.log` for that item alone. When the plan lists `screens`, each
         listed screen needs its own log of every item (`ui-measure-<item>-<screen>.log`; with one screen listed,
-        `ui-measure-<item>.log` serves it too). r9 (E): `text-scale` and `rtl` too where ui.md §3 requires them
+        `ui-measure-<item>.log` serves it too); `text-scale` and `rtl` too where ui.md §3 requires them
         (ui_items)."""
         state = {}
         unavailable = os.path.join(self.ev, "ui-measure-unavailable.log")
@@ -4588,7 +4625,7 @@ class Gate:
             mine = os.path.join(self.ev, f"ui-measure-{item}-unavailable.log")
             gone = [u for u in (unavailable, mine) if os.path.isfile(u) and self.fresh(u)]
             if item == "contrast" and mine in gone:
-                # E (r9 fix): a contrast run saved as unavailable (ui.md §5, the limit) stands only when every row
+                # A contrast run saved as unavailable (ui.md §5, the limit) stands only when every row
                 # it failed is `contrast not measured` (text over an image or a gradient); a `contrast` or
                 # `colour not read` row is a defect, never set aside this way
                 rows = []
@@ -4606,7 +4643,7 @@ class Gate:
                                            f"`contrast not measured` ({', '.join(other)}): fix them; only text drawn "
                                            "over an image or a gradient waits for a human (ui.md §5)", 6)
             lacking = []
-            if logs and screens:     # M5 (r8 part d): computed with an unavailable log too; it never makes a screen ok
+            if logs and screens:     # Computed with an unavailable log too; it never makes a screen ok
                 named = {os.path.basename(p)[len(f"ui-measure-{item}"):-4].lstrip("-").lower() for p in logs}
                 lacking = [sc for sc in screens if sc.lower() not in named and not (len(screens) == 1 and "" in named)]
             if not gone:
@@ -4707,7 +4744,7 @@ class Gate:
                   os.path.realpath(a if os.path.isabs(a) else os.path.join(self.ev, a)))
                  for b, _, a in (v.partition("=") for v in self.args.visual_pair)}
         for t in visual_entries:
-            # D/J6b: `test_path: proof:<name>` binds the entry to $EV/proof/<name>-before.png = $EV/proof/<name>.png
+            # `test_path: proof:<name>` binds the entry to $EV/proof/<name>-before.png = $EV/proof/<name>.png
             m = re.fullmatch(r"proof:([A-Za-z0-9._-]+)", str(t.get("test_path", "")))
             if m and visual:
                 want = tuple(os.path.realpath(os.path.join(self.ev, "proof", m.group(1) + suffix))
@@ -4762,7 +4799,7 @@ class Gate:
                 self.proven = True
                 self.oracle_line = f"oracle: red_green=proven ({proven.group(1)} tests)" + self.compile_red_new(text)
                 deps = re.findall(r"^oracle: deps-from (\S+): (.+?) \(read-only links", text, re.M)
-                if deps:           # H5 (r10): what the human-installed worktree lent the oracle's worktrees
+                if deps:           # What the human-installed worktree lent the oracle's worktrees
                     self.oracle_line += f"; dependency dirs linked from $WT: {deps[-1][1]}"
             elif code == 0 and re.search(r"^warning: oracle: compile_red; behavioral_red_unproven", text, re.M):
                 self.oracle_line = "oracle: compile_red; behavioral_red_unproven"
@@ -4774,8 +4811,11 @@ class Gate:
                 for line in lines or [f"{cls}: oracle: exit {code}"]:
                     self.reason(cls, line.split(": ", 1)[1], 8)
                 self.oracle_line = f"oracle: {cls} (exit {code})"
-            elif code == 124:           # C4: killed at the wait cap: not proven, and not a red either
-                self.reason("UNVERIFIED", "oracle: timeout — killed at its --total wait cap (exit 124)", 8)
+            elif code == 124:           # killed at a cap: not proven, not a red, and a direct exit
+                how, kill = self.cap_kill("oracle", run, code)
+                for line in (l for l in results if l.startswith("UNVERIFIED")):
+                    self.reason("UNVERIFIED", line.split(": ", 1)[1], 8)
+                self.reason("UNVERIFIED", f"oracle: timeout — {how} (exit 124)" + kill, 8)
                 self.oracle_line = "oracle: timeout"
             else:
                 self.reason("UNVERIFIED", "oracle did not run" + (f" (exit {code})" if code is not None else
@@ -4860,7 +4900,7 @@ class Gate:
         self.oracle_text = "\n".join(out_lines) + ("\n" if out_lines else "")     # written by main, after every check
 
     def compile_red_new(self, text):
-        """C (r9, with H3): a red that oracle.py proved by a compile failure on new symbols only is never silent on the
+        """A red that oracle.py proved by a compile failure on new symbols only is never silent on the
         receipt: `; red: compile (new symbols: <names>) — <test>` per test, from its `oracle: red: compile (new
         symbols: …) — <test>, killed mutant(s) …` lines. Each named symbol must be on an added production line of
         the diff (a whole word), else UNVERIFIED; a result line that claims one with no such line is UNVERIFIED."""
@@ -4901,7 +4941,7 @@ class Gate:
         return names or [path, stem.replace("/", "."), os.path.basename(stem)]
 
     def test_first(self):
-        """J19: each red→green test was seen red in this wave (`red_seen:` + a non-empty $EV/red-<test>.log), and a
+        """Each red→green test was seen red in this wave (`red_seen:` + a non-empty $EV/red-<test>.log), and a
         `red_signal_amended:` line came before this wave's first `gate:` line and quotes a line of that log."""
         self.test_first_line = None
         if self.kind != "behaviour" or self.fast_path or (getattr(self, "docs_only", False) and
@@ -4939,7 +4979,7 @@ class Gate:
                 commit = self.commit_of(chain[-1])
                 mapped = f" (rebased to {chain[-1]})" if len(chain) > 1 else ""
                 if getattr(self, "trial", None):
-                    # J6a: on a trial merge the red commit belongs to the PR head, after its merge-base with the base
+                    # On a trial merge the red commit belongs to the PR head, after its merge-base with the base
                     mb = git("merge-base", self.base, self.trial, check=False).strip()
                     inside = commit and self.is_ancestor(commit, self.trial) and (
                         commit == mb or not self.is_ancestor(commit, mb))
@@ -4974,7 +5014,7 @@ class Gate:
                                            f"{os.path.basename(log)}", 8)
 
     def red_range_production(self, start, commit):
-        """C5 (r9): the production files `start..commit` changes (the range a red_seen: commit closes): every changed
+        """The production files `start..commit` changes (the range a red_seen: commit closes): every changed
         path but a test file or test data (is_test), a doc, a lockfile or LICENSE-like file (is_production), a
         package manifest and test-runner configuration (locked_files MANIFEST, RUNNER: what a new test may need); a
         path the plan lists in production_paths always counts."""
@@ -4991,7 +5031,7 @@ class Gate:
         return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
     def red_run_check(self, test, safe, text, sha, code):
-        """J8a: $EV/red-<test>.log is bound to the run that wrote it: byte for byte the out.log of a run directory
+        """$EV/red-<test>.log is bound to the run that wrote it: byte for byte the out.log of a run directory
         $EV/red-<test>[-r<k>] (`run_logged.py start`), or a `run_logged.py run` log carrying that run's own
         `run_logged: head=`, `run_logged: cmd=` and exit lines. Its command is the plan entry's cmd, its head the
         red_seen: commit, its exit red_seen:'s."""
@@ -5096,7 +5136,7 @@ class Gate:
                 return "its --out is not $EV/mutation-auto.json"
             parsed[1].pop("--auto")
             parsed[1].pop("--out")
-            # C3/H4: --tests FILE, the guard tests the mutants also run against: tests of the plan or pinned guards
+            # --tests FILE, the guard tests the mutants also run against: tests of the plan or pinned guards
             tests = parsed[1].pop("--tests", [])
             if len(tests) > 1:
                 return "an option given twice"
@@ -5123,7 +5163,7 @@ class Gate:
         if "--head" in opts and not self.same_commit(opts["--head"][0], self.head):
             return "its --head is not HEAD"
         if "--deps-from" in opts:
-            # H5 (r10): the human-installed dependency dirs of the task's worktree, linked read-only into the oracle's
+            # The human-installed dependency dirs of the task's worktree, linked read-only into the oracle's
             # worktrees: only the worktree under gate itself, given as an absolute path
             deps = opts["--deps-from"][0]
             top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
@@ -5138,7 +5178,7 @@ class Gate:
             if os.path.realpath(opts.get("--patch", [""])[0] or "/nonexistent") != os.path.realpath(patch):
                 return f"its --patch is not $EV/mutation-{ac}.diff"
         else:
-            # J7b: block by default; warn only when .aas/config says so. oracle.py's own default is block too, so a
+            # Block by default; warn only when .aas/config says so. oracle.py's own default is block too, so a
             # run without --compile-red runs as block.
             want = self.config_list("oracle_compile_red") or ["block"]
             if len(want) != 1 or want[0] not in ("warn", "block"):
@@ -5174,12 +5214,12 @@ class Gate:
         return None
 
     def mutation(self):
-        """J2/J9, tiers M and L (P0 included) and (C3, r9) tier XS, kind behaviour: every AC with a red→green entry in the plan kills at
+        """Tiers M and L (P0 included) and tier XS, kind behaviour: every AC with a red→green entry in the plan kills at
         least one mechanical mutant of `oracle.py mutate --auto` (<G>/mutation-auto, $EV/mutation-auto.json), else
         the author's patch of that AC kills (`oracle.py mutate --ac AC-<n> --patch $EV/mutation-AC-<n>.diff` in
         <G>/mutation-AC-<n>). An AC with neither is UNVERIFIED; a surviving patch is BLOCKED."""
         ac_tests = self.ac_tests()
-        # C3 (r9): tier XS of kind behaviour is held to the per-AC rule of tier M too (and to its per-file kills,
+        # Tier XS of kind behaviour is held to the per-AC rule of tier M too (and to its per-file kills,
         # file_kills)
         needed = self.tier_value == "L" or self.priority == "P0" or \
             (self.tier_value in ("M", "XS") and self.kind == "behaviour")
@@ -5219,7 +5259,7 @@ class Gate:
                 self.mutation_line += f"; no mutant: {self.no_candidate_text}"
 
     def no_candidate_check(self, patched):
-        """C3 (r9), kind behaviour: a changed production code file in which oracle.py finds no mechanical mutant
+        """Kind behaviour: a changed production code file in which oracle.py finds no mechanical mutant
         (mutable_files) is never `none needed`: a killed mutant in it in the counted mutate --auto run, or the killing
         patch of one of its ACs ($EV/mutation-AC-<n>.diff, `patched`) that touches it (a hunk in that file). Else
         UNVERIFIED. Returns `<file> mutant|patch AC-<n>|missing · …`,
@@ -5251,8 +5291,8 @@ class Gate:
         return " · ".join(shown)
 
     def patch_touches(self, ac, path):
-        """C3 (r9): True when $EV/mutation-<ac>.diff (a patch whose run killed with that AC's own test, `patched`)
-        changes a code line of `path`. M6 (r9 fix): a hunk in that file must remove or add a line with code on it
+        """True when $EV/mutation-<ac>.diff (a patch whose run killed with that AC's own test, `patched`)
+        changes a code line of `path`. A hunk in that file must remove or add a line with code on it
         (static_check.code_only non-empty) that the other side of the hunk does not hold again, compared without
         whitespace and comments (string literals kept, code_key); a comment, a blank line, or a re-spaced or
         re-added line changes no code."""
@@ -5304,19 +5344,19 @@ class Gate:
         by = re.findall(r"^mutation: " + re.escape(ac) + r" killed by (.+?)\s*$", out, re.M)
         if code == 0 and by and by[-1] in tests:
             return "killed"
+        how, kill = self.cap_kill(f"mutation run for {ac}", run, code)
         if code == 124:
-            self.reason("UNVERIFIED", f"oracle: mutation run for {ac} timeout — killed at its --total wait cap "
-                                      "(exit 124)", 8)
+            self.reason("UNVERIFIED", f"oracle: mutation run for {ac} timeout — {how} (exit 124)" + kill, 8)
             return "timeout"
         if code == 1:
             self.reason("BLOCKED", f"oracle: mutation survived — the test for {ac} still passes", 8)
             return "survived"
         self.reason("UNVERIFIED", f"oracle: mutation run for {ac} inconclusive (exit {code}"
-                                  f"{'' if code != 0 else ', no `killed by` line naming its test'})", 8)
+                                  f"{'' if code != 0 else ', no `killed by` line naming its test'})" + kill, 8)
         return "inconclusive"
 
     def return_files(self):
-        """C3 (r8): {path: [head line texts]} of the changed production files whose added lines return a value
+        """{path: [head line texts]} of the changed production files whose added lines return a value
         (returns_value: `return <expr>` or a returned string literal, never a `return` in a comment or string) or, in Rust, end a block with a tail expression (an added
         line with no `;` that the head file closes with `}` on its next line)."""
         sc = static_check_module()
@@ -5339,9 +5379,9 @@ class Gate:
         return cache[path]
 
     def return_continuation(self, path, line, sc):
-        """r8 part d: head line `line` continues a multi-line `return` (a `return (`, `return [`, `return {` … above
+        """Head line `line` continues a multi-line `return` (a `return (`, `return [`, `return {` … above
         it whose bracket is still open), so changing it changes the returned value."""
-        lines = self.head_code(path)     # r9 cross pass: whole-file reading, comments and multi-line strings carried
+        lines = self.head_code(path)     # Whole-file reading, comments and multi-line strings carried
         depth = 0
         for k in range(line - 2, max(-1, line - 22), -1):
             if k >= len(lines):
@@ -5355,7 +5395,7 @@ class Gate:
         return False
 
     def ruby_tail(self, path, line, code):
-        """r8 part d: an added Ruby line that is the last expression of a method (the head's next code line is
+        """An added Ruby line that is the last expression of a method (the head's next code line is
         `end`): Ruby returns it."""
         bare = code.strip()
         if not bare or RUBY_NOT_TAIL.match(bare):
@@ -5372,8 +5412,8 @@ class Gate:
         return bool(after) and after[0].startswith("}")
 
     def return_check(self, patched):
-        """C3 (r8): a changed production file that returns a value (return_files) needs a **killed** return mutant
-        (an op naming `return` or `tail`) in $EV/mutation-auto.json; with none (no auto run counted, M6; a return
+        """A changed production file that returns a value (return_files) needs a **killed** return mutant
+        (an op naming `return` or `tail`) in $EV/mutation-auto.json; with none (no auto run counted; a return
         mutant that survived or was inconclusive), the killing patch of one of its ACs (`patched`,
         $EV/mutation-<AC>.diff) must change a return value in that file (patch_changes_return). Else UNVERIFIED `no
         return mutant for <file>`. Returns the receipt text, or "" when no file returns a value."""
@@ -5398,7 +5438,7 @@ class Gate:
         return " · ".join(shown)
 
     def patch_changes_return(self, ac, path, tails):
-        """True when $EV/mutation-<ac>.diff changes a return value in `path` (M8, r8 part d): one of its hunks in that
+        """True when $EV/mutation-<ac>.diff changes a return value in `path`: one of its hunks in that
         file removes a line that returns a value (or is one of the Rust `tails`) and adds lines none of which is
         that line again, compared without whitespace and comments (string literals kept). A re-added, re-spaced or
         newly added return elsewhere is not a change of a return value."""
@@ -5424,7 +5464,7 @@ class Gate:
             import oracle as orc
             root = git("rev-parse", "--show-toplevel").strip()
             found = orc.auto_candidates(root, self.base, self.head, set(self.production_paths))
-            # r8 part d: the old path of a rename is not asked for (its only mutant restores a file the task moved)
+            # The old path of a rename is not asked for (its only mutant restores a file the task moved)
             renamed = set()
             status = git("diff", "--name-status", "-M", "-z", self.base, self.head, check=False).split("\0")
             i = 0
@@ -5440,7 +5480,7 @@ class Gate:
             return None
 
     def file_kills(self):
-        """C3: kind refactor or config, every adopted PR, and (C2, r8) tier XS of kind behaviour: each changed
+        """Kind refactor or config, every adopted PR, and tier XS of kind behaviour: each changed
         production file that has a mechanical
         mutant needs at least one of them killed in <G>/mutation-auto (`oracle.py mutate --auto`; for refactor and
         config with `--tests <the plan's guard tests>`), read from its out.log line `mutation file: <path>
@@ -5454,7 +5494,7 @@ class Gate:
         need = self.mutable_files()
         if need is not None and not need:
             if self.kind == "behaviour":
-                # C3 (r9): never `none needed` for a behaviour change: each file needs a killing AC patch in it
+                # Never `none needed` for a behaviour change: each file needs a killing AC patch in it
                 # (no_candidate_check, run by mutation())
                 self.file_kill_line = "mutation files: no changed production line has a mutant" + \
                     (f" — each needs a killing AC patch: {self.no_candidate_text}"
@@ -5462,7 +5502,7 @@ class Gate:
             else:
                 self.file_kill_line = "mutation files: none needed (no changed production line has a mutant)"
             if self.proven or self.kind != "behaviour":
-                self.xs_returns()       # M7 (r8 part d): a file that returns a value still needs its return checked
+                self.xs_returns()       # A file that returns a value still needs its return checked
             return
         if self.blocked_before(8):
             self.file_kill_line = "mutation files: not run — an earlier step blocked"
@@ -5519,7 +5559,7 @@ class Gate:
         self.xs_returns()
 
     def xs_returns(self):
-        """C3 (r8) below tier M (tiers M and L check it in mutation()), kind behaviour: a file that returns a value
+        """Below tier M (tiers M and L check it in mutation()), kind behaviour: a file that returns a value
         needs a killed return mutant or a killing AC patch that changes a return value; appended to the
         `mutation files:` line."""
         if self.kind != "behaviour" or self.tier_value in ("M", "L") or self.priority == "P0" or \
@@ -5533,7 +5573,7 @@ class Gate:
             self.file_kill_line += f"; returns: {returns}"
 
     def auto_mutants(self, acs):
-        """({AC: mutants it killed}, receipt text) from <G>/mutation-auto and $EV/mutation-auto.json (J2)."""
+        """({AC: mutants it killed}, receipt text) from <G>/mutation-auto and $EV/mutation-auto.json."""
         logged, _, _ = found = Gate.auto_run(self, True)     # through the class: a stubbed Gate reads it too
         if logged is None:
             return {}, found[1]
@@ -5543,8 +5583,8 @@ class Gate:
 
     def auto_run(self, per_ac=True):
         """(mutant lines [(file, line, killers, result)], out.log text, JSON object) of <G>/mutation-auto, checked
-        against $EV/mutation-auto.json (J2); (None, receipt text, None) when it is not counted, with the reason
-        written. `per_ac`: the JSON must hold per_ac (every AC mutation check; C3 reads mutants and per_file)."""
+        against $EV/mutation-auto.json; (None, receipt text, None) when it is not counted, with the reason
+        written. `per_ac`: the JSON must hold per_ac (every AC mutation check; file_kills reads mutants and per_file)."""
         run = self.newest_run("mutation-auto")
         path = os.path.join(self.ev, "mutation-auto.json")
         if not run:
@@ -5561,11 +5601,12 @@ class Gate:
             self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)} is not `oracle.py mutate --auto --base <base> "
                                       f"--spec $G/ORACLE.json --out $EV/mutation-auto.json`: {problem}", 8)
             return None, "auto not counted", None
-        if code == 124:                 # C4: killed at the wait cap
-            self.reason("UNVERIFIED", "oracle: mutation-auto timeout — killed at its --total wait cap (exit 124)", 8)
+        how, kill = Gate.cap_kill(self, "mutation-auto", run, code)
+        if code == 124:
+            self.reason("UNVERIFIED", f"oracle: mutation-auto timeout — {how} (exit 124)" + kill, 8)
             return None, "auto timeout", None
         if code != 0:
-            self.reason("UNVERIFIED", f"oracle: mutation-auto inconclusive (exit {code})", 8)
+            self.reason("UNVERIFIED", f"oracle: mutation-auto inconclusive (exit {code})" + kill, 8)
             return None, f"auto inconclusive (exit {code})", None
         try:
             data = json.loads(read(path))
@@ -5589,7 +5630,7 @@ class Gate:
         if not self.same_commit(str(data["head"]), self.head) or not self.same_commit(str(data["base"]), self.base):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is for another base or head", 8)
             return None, "auto not counted", None
-        # m2: the kills are counted from the run's own out.log, one `mutant <i>/<n> <file>:<line> <op>: killed by
+        # The kills are counted from the run's own out.log, one `mutant <i>/<n> <file>:<line> <op>: killed by
         # AC-x[,AC-y] | survived | inconclusive` line per mutant, and the JSON is bound to it by the last line
         # `mutation: auto json sha256 <hex>`; the JSON must agree mutant by mutant.
         log = read(os.path.join(run, "out.log")) if os.path.isfile(os.path.join(run, "out.log")) else ""
@@ -5598,7 +5639,7 @@ class Gate:
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json is not the file its run wrote (no `mutation: "
                                       "auto json sha256` line in its out.log, or another sha256)", 8)
             return None, "auto not counted", None
-        # C10 (r8): a path may hold spaces; it ends at the last `:<line> ` before the operator token, which holds no
+        # A path may hold spaces; it ends at the last `:<line> ` before the operator token, which holds no
         # `:<digits> ` (oracle.py's labels: `== -> !=`, `int +1`, `return -> None`, `reinsert` …)
         lines = re.findall(r"^mutant (\d+)/(\d+) (.+):(\d+) (\S(?:(?!:\d+ ).)*?): (killed by (\S+)|survived|"
                            r"inconclusive)\s*$", log, re.M)
@@ -5630,7 +5671,7 @@ class Gate:
             if area in NO_RUN:
                 continue
             logs = sorted(glob.glob(os.path.join(glob.escape(self.ev), f"prod-{area}-[0-9]*.log")))
-            # R3 (r9 fix): a log older than this gate's static.txt belongs to an earlier gate: it is ignored, neither
+            # A log older than this gate's static.txt belongs to an earlier gate: it is ignored, neither
             # evidence nor a block; the area then needs a fresh log of its own (gate.md step 10)
             stale = [l for l in logs if not self.fresh(l)]
             self.stale_area_logs += [os.path.basename(l) for l in stale]
@@ -5689,7 +5730,7 @@ class Gate:
         self.stale_area_line = "earlier gate's area logs (ignored): " + ", ".join(self.stale_area_logs) \
             if self.stale_area_logs else None
         self.perf_line = f"PERF: indicative ({', '.join(indicative)})" if indicative else None
-        # R4 (r10): the one PERF threshold, printed on every receipt (the reviewers read it from this token)
+        # The one PERF threshold, printed on every receipt (the reviewers read it from this token)
         budget = self.perf_budget()
         self.perf_budget_line = f"perf budget: perf_budget_pct={budget:g} (" + \
             (".aas/config" if self.config_list("perf_budget_pct") else "default") + ")"
@@ -5699,7 +5740,7 @@ class Gate:
             if self.perf_capacity_lines else None
 
     def data_volume(self, data_rows):
-        """R7 (r10): the volume the DATA run's locks were read at. `data_rows` is [(log name, [rows=<n> values])] of
+        """The volume the DATA run's locks were read at. `data_rows` is [(log name, [rows=<n> values])] of
         this gate's numbered DATA logs. The log prints `rows=<n>` per migrated table; with a migration or a risky
         statement in the diff (merge risk DATA `found`), a log set with no `rows=` is UNVERIFIED. When the smallest n
         is below `data_rehearsal_rows` of .aas/config (default DATA_REHEARSAL_ROWS), the receipt prints
@@ -5729,7 +5770,7 @@ class Gate:
         self.render_risk()
 
     def data_rehearsal_rows(self):
-        """R7 (r10): `data_rehearsal_rows: <n>` of the main checkout's .aas/config (human-written, a whole number),
+        """`data_rehearsal_rows: <n>` of the main checkout's .aas/config (human-written, a whole number),
         default DATA_REHEARSAL_ROWS."""
         values = self.config_list("data_rehearsal_rows")
         if not values:
@@ -5739,12 +5780,12 @@ class Gate:
         return int(values[0])
 
     def perf_compare(self, name, text):
-        """C4 (r9): a PERF log compares base and head numerically. It must give p95 and p99 (or, for a deterministic
+        """A PERF log compares base and head numerically. It must give p95 and p99 (or, for a deterministic
         counter, count) for both base and head (PERF_PAIR or a labelled line); each is the median of its values. A
-        head value more than perf_budget_pct (R4, r10) above the base is BLOCKED unless the spec's AC-NFR-PERF accepts it
+        head value more than perf_budget_pct above the base is BLOCKED unless the spec's AC-NFR-PERF accepts it
         (perf_accepted). Missing pairs are UNVERIFIED."""
         found = {"base": {}, "head": {}}
-        bad = []                        # M9 (r9 fix): values that do not parse, `<side> <metric>=<text>`
+        bad = []                        # Values that do not parse, `<side> <metric>=<text>`
         for m in PERF_PAIR.finditer(text):
             value = perf_number(m.group(3))
             if value is None:
@@ -5791,7 +5832,7 @@ class Gate:
                                       "production.md §2, PERF): the gate compares them", 10)
             return
         if bad:
-            # M9 (r9 fix): a value that does not parse is never skipped: the comparison cannot be made
+            # A value that does not parse is never skipped: the comparison cannot be made
             self.reason("UNVERIFIED", f"prod: {name}: PERF value(s) that do not parse as a number "
                                       f"({', '.join(bad[:4])}{', …' if len(bad) > 4 else ''}): write plain numbers, "
                                       "or `,`/`_` thousands separators in groups of three (production.md §2, PERF)", 10)
@@ -5813,7 +5854,7 @@ class Gate:
                                    "accept it (production.md §2, PERF)", 10)
 
     def perf_budget(self):
-        """R4 (r10): `perf_budget_pct: <n>` of the main checkout's .aas/config (human-written; a whole or decimal
+        """`perf_budget_pct: <n>` of the main checkout's .aas/config (human-written; a whole or decimal
         number from 0 to 100), default PERF_BUDGET_PCT (10). The one PERF threshold: the gate blocks a head more than
         that many percent above the base, and the reviewers raise a P1 above it."""
         values = self.config_list("perf_budget_pct")
@@ -5825,7 +5866,7 @@ class Gate:
         return float(values[0])
 
     def perf_accepted(self, metric, base, head):
-        """C4 (r9): True when the spec line's `AC-NFR-PERF:` target accepts the head value: an absolute bound on that
+        """True when the spec line's `AC-NFR-PERF:` target accepts the head value: an absolute bound on that
         percentile (`p95 under 200 ms`, `p99 <= 1 s`, a count `at most 12`) the head meets, or an allowed
         regression (`up to 30% slower`, `+30%`) the change stays within."""
         m = re.search(r"\bAC-NFR-PERF:\s*(.*?)(?:\|\s*(?:trace|derived)\b|\bAC-(?:NFR-)?\w+:|$)",
@@ -5875,7 +5916,7 @@ class Gate:
         return result, only
 
     def changed_lines_tool(self):
-        """R2 (r10): where the base configures a changed-lines coverage tool, or None: a `coverage_cmd:` line of the
+        """Where the base configures a changed-lines coverage tool, or None: a `coverage_cmd:` line of the
         main checkout's .aas/config (human-written), or diff-cover named in a CI file of the base."""
         if self.gate_cmd_lines("coverage_cmd"):
             return "a `coverage_cmd:` line of .aas/config"
@@ -5886,7 +5927,7 @@ class Gate:
         return None
 
     def coverage(self):
-        """R2 (r10): the receipt's `coverage:` line (coverage_line). When the base configures a changed-lines tool
+        """The receipt's `coverage:` line (coverage_line). When the base configures a changed-lines tool
         (changed_lines_tool), a missing changed-lines figure is UNVERIFIED: the line must be `<n>% of changed lines —
         measured by diff-cover …` from a cmd-* run of this gate."""
         line = self.coverage_line()
@@ -5900,8 +5941,8 @@ class Gate:
         self.cov_line = line
 
     def coverage_line(self):
-        """C2 (r9): the --coverage percentage counts only when a coverage tool printed that number (at the precision
-        declared) in the out.log of a cmd-* run of this gate. m4 (r9 fix): only the lines figure of a whole-run total
+        """The --coverage percentage counts only when a coverage tool printed that number (at the precision
+        declared) in the out.log of a cmd-* run of this gate. Only the lines figure of a whole-run total
         counts (COVERAGE_TOOLS; an xccov target row only when it is the log's one row), and what the receipt prints is
         what was measured: `coverage: <n>% of changed lines — measured by diff-cover in <run>/out.log` from a
         changed-lines report only; any other tool gives `coverage: <n>% of all lines (whole run) — measured by <tool>
@@ -6095,7 +6136,7 @@ def main(argv):
     with open(os.path.join(gate.g, "receipt.json"), "w", encoding="utf-8") as handle:
         json.dump({"receipt_sha256": sha256_file(path), "sources": dict(sorted(gate.sources.items())),
                    "declared": declared, "merge_risk": {k: {"result": r, "evidence": e} for k, (r, e) in gate.risk.items()},
-                   "needs_human": getattr(gate, "needs_human", []),
+                   "needs_human": {"direct_exit": gate.direct, "handover": gate.handover},
                    "waiting": getattr(gate, "waiting", []),
                    "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                   handle, indent=1)

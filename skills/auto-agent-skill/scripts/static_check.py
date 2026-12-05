@@ -15,41 +15,48 @@ fixture placeholder value)
 LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) DATA-002
 (critical) LOG-001 TEST-SKIP UI-001 ALLOW-001.
 
-DATA-002 (critical; R8, expand/contract) is a migration that drops or
-renames a column or field, on a line the diff adds to a production file
-(not a test file, not docs, not a comment line):
-  SQL, in a .sql file or in a string of any language: `DROP COLUMN`,
-  `RENAME COLUMN`, an `ALTER TABLE` clause `DROP <name>` (MySQL, SQLite) or
-  `RENAME <name> TO` (PostgreSQL) unless the word after DROP/RENAME is a
-  CONSTRAINT, INDEX, KEY, PRIMARY, FOREIGN, CHECK, DEFAULT, NOT, TO …,
-  `CHANGE [COLUMN] <old> <new>` with two names, `sp_rename … 'COLUMN'`;
-  Rails `remove_column(s)`, `rename_column`, `remove_reference`,
-  `remove_belongs_to`, `remove_timestamps`; Django `RemoveField`/`RenameField`;
-  Alembic `op.drop_column`, `alter_column(… new_column_name=…)`; EF Core
-  `DropColumn`/`RenameColumn`; GRDB `.drop(column:`/`.rename(column:`;
-  Liquibase `dropColumn`/`renameColumn`;
+DATA-002 (critical; expand/contract) is a migration step that loses or locks
+stored data, on a line the diff adds to a production file (not a test file,
+not docs, not a comment line):
+  SQL, in a .sql file or a string of any language: `DROP COLUMN`, `RENAME
+  COLUMN`, an `ALTER TABLE` clause `DROP <name>` or `RENAME <name> TO` (not
+  before CONSTRAINT, INDEX, KEY, DEFAULT, NOT, TO …), `CHANGE <old> <new>`,
+  `sp_rename … 'COLUMN'`; `DROP TABLE` (not of a table the same file, or the
+  up file of a `…down…` file, creates) and `TRUNCATE` (in another language's
+  string only upper case, `drop table if exists` or `truncate table`); a type
+  change (`ALTER [COLUMN] c [SET DATA] TYPE`, SQL Server `ALTER COLUMN c
+  <type>`, `MODIFY c`); `ALTER [COLUMN] c SET NOT NULL` unless a `CHECK (c IS
+  NOT NULL) NOT VALID` constraint on that table and column comes before it in
+  the file or is on the base;
+  Rails remove_column(s)/rename_column/remove_reference(s)/remove_belongs_to/
+  remove_timestamps, Django RemoveField/RenameField, Alembic drop_column and
+  alter_column(new_column_name=), EF Core, GRDB and Liquibase column drops
+  and renames;
   in a migration file only (a folder migrations, migration, migrate, alembic,
-  liquibase, flyway, changelog(s), changesets, or a file name holding
-  `migration`): Rails `t.remove`/`t.rename`…, knex/TypeORM/Sequelize/Laravel
-  `dropColumn(s)`, `renameColumn`, `removeColumn`, `dropTimestamps`,
-  `dropSoftDeletes`…, Ecto `remove :x`/`rename table(…)`, Kotlin/Java
-  `dropColumn(`/`renameColumn(`;
-  Prisma: a model of a changed `.prisma` file that keeps fewer columns than
-  on base (a scalar field removed or renamed, or its @map changed; a
-  relation field has no column; a model removed whole is not counted),
-  reported at the HEAD line of `model <Name> {`.
-The statement is read in the HEAD file, so `ALTER TABLE t` on a context line
-and `DROP c` on an added line counts; the line reported is the one holding
-DROP/RENAME/CHANGE or the call. No `aaf:allow` marker turns it off. With
---journal FILE (the task journal, read through _journal.py), an
-`expand_task: <slug|PR #n> — …` entry naming an expand step merged on the
-base makes every DATA-002 an `info` line `DATA-002 info path:line
-expand=<slug|#n>` (costs nothing): a PR is merged when a commit of the base
-has the subject `Merge pull request #<n> …` or one ending `(#<n>)`; a task
-when one carries the trailer `Task: <slug>` or merges `task/<slug>`. An entry
-that is not merged prints `data: expand_task <ref> is not merged on the base
-<sha>; DATA-002 stays critical`. Otherwise only a human's set-aside clears it
-(gate_receipt.py names it on the receipt).
+  liquibase, flyway, changelog(s), changesets, or a name holding
+  `migration`): Rails t.remove/t.rename…, change_column, change_column_null
+  … false; Alembic alter_column(type_= or nullable=False); knex/TypeORM/
+  Sequelize/Laravel dropColumn(s)/renameColumn/removeColumn/dropTimestamps…;
+  Ecto remove/rename table; Kotlin/Java dropColumn(/renameColumn(; a table
+  drop (drop_table, dropTable(IfExists), Schema::drop(IfExists), DeleteModel,
+  DropTable) under the create rule above;
+  Prisma: a model of a changed .prisma file that keeps fewer columns than on
+  base (a scalar field removed or renamed, its @map changed), reported at
+  `model <Name> {`.
+The statement is read in the HEAD file (`ALTER TABLE t` on a context line
+counts for an added `DROP c`). No aaf:allow marker turns it off. A --json
+finding carries `names`, the table and column it changes. With --journal
+FILE (read through _journal.py), an `expand_task: <slug|PR #n> — <what it
+expanded>` entry clears a finding, printed `DATA-002 info path:line
+expand=<slug|#n>` at no cost, when expand_merged() holds: a commit of the
+base merged it (a PR: subject `Merge pull request #<n> …` or ending
+`(#<n>)`; a task: trailer `Task: <slug>` or a merge of `task/<slug>`), that
+commit changes a migration, SQL or .prisma file, and the entry names the
+finding's table or column (a whole word, any case). Otherwise it prints
+`data: expand_task <ref> <why>; DATA-002 stays critical`, <why> one of `is
+not merged on the base <sha>`, `(commit <sha>) changes no migration or
+schema file`, `names none of <names> (DATA-002 at <path>:<line>)`; then only
+a human's set-aside clears it (gate_receipt.py names it on the receipt).
 
 UI-001 (warn, never a blocker) is token drift: when the repository holds a
 design-token file on the head (`*tokens.json`, `theme.ts|tsx|js|mjs|cjs`,
@@ -104,14 +111,16 @@ production line: Rust `.unwrap(`, `.expect(`, `.unwrap_unchecked(`,
 `Option::unwrap`/`Result::expect`… as a path, Kotlin `!!` anywhere in code,
 Swift `try!`, `as!` and an implicitly unwrapped `Type!` after a `:` (a
 declaration or a parameter), TypeScript's non-null `!` before `.`, `[` or
-`(` (`a!.b`, `m.get(k)![0]`, `f!()`). Only the code of the line counts:
-string literals and comments are left out, read in the whole HEAD file
-(round 10): a line inside a block comment (nested in Rust, Kotlin and
-Swift), a Rust or Swift/Kotlin multi-line string, a Rust raw string or a
-TypeScript template literal is no code, while the code inside a string
-interpolation (`${a!.b}` in TypeScript and Kotlin, `\\(x!)` in Swift) is.
-When that reading does not close at the end of the file, each line is read
-alone (as before). A test file is exempt (a file
+`(` (`a!.b`, `m.get(k)![0]`, `f!()`), a Go type assertion `x.(T)` that is
+not the last value of a two-value assignment (`v, ok := x.(T)`; `x.(type)`
+is a switch), Java `get()`/`getAsInt()`… on an Optional (a findFirst,
+findAny, findById, max, min, reduce or Optional.of… call, or a name the file
+declares Optional). Only the code of the line counts, read in the whole HEAD
+file: a line inside a block comment (nested in Rust, Kotlin and Swift), a
+multi-line or raw string or a TypeScript template literal is no code, while
+the code inside a string interpolation (`${a!.b}` in TypeScript and Kotlin,
+`\\(x!)` in Swift) is. When that reading does not close at the end of the
+file, each line is read alone. A test file is exempt (a file
 named by --production-path is not one), and so is a line inside a Rust
 file's `#[cfg(test)]` module on the head (read as oracle.py reads those
 modules); comment lines and docs never match.
@@ -182,6 +191,7 @@ PLACEHOLDER_TEST_OK = [r"pytest\.raises\(\s*NotImplementedError", r"assertRaises
 EMPTY_CATCH = [
     r"catch\s*(\([^)]*\))?\s*\{\s*\}",
     r"\bexcept\b[^:]*:\s*pass\b",
+    r"\bexcept\b[^:]*:\s*\.\.\.\s*(?:#.*)?$",
     r"\.catch\(\s*(\([^)]*\)|\w+)\s*=>\s*\{\s*\}\s*\)",
     r"if\s+err\s*!=\s*nil\s*\{\s*\}",
 ]
@@ -203,6 +213,8 @@ UNWRAP = [
     ((".kt", ".kts"), re.compile(r"!!")),
     ((".swift",), re.compile(r"\btry!|\bas!|:\s*(?:\[[^\]\n]*\]|[A-Za-z_][\w.]*(?:<[^>\n]*>)?)!(?![=\w.(])")),
     ((".ts", ".tsx", ".mts", ".cts"), re.compile(r"(?<=[\w)\]$])!(?=[.\[(])")),
+    ((".go",), lambda code, _names: go_unchecked(code)),
+    ((".java",), lambda code, names: java_optional_get(code, names)),
 ]
 UNWRAP_EXT = tuple(ext for exts, _rx in UNWRAP for ext in exts)
 # A marker that silences a SAST tool the gate runs (gate.md step 3): each is reported like an aaf:allow marker.
@@ -345,7 +357,7 @@ def is_comment(text):
     return not rest or bool(COMMENT.match(rest))
 
 
-# Cross pass (round 9): the languages whose `"""` (Python also `'''`) opens a string that may run over several lines
+# The languages whose `"""` (Python also `'''`) opens a string that may run over several lines
 # (Swift, also as the raw `#"""` … `"""#`; Kotlin; Java text blocks; Scala; Groovy; Dart; Python).
 TRIPLE_QUOTE = (".swift", ".kt", ".kts", ".java", ".scala", ".groovy", ".dart", ".py", ".pyi")
 TRIPLE_SINGLE = (".py", ".pyi", ".dart")
@@ -441,7 +453,7 @@ def code_lines(path, text):
     return "\n".join(out)
 
 
-# ---- ERR-UNWRAP: the code of a whole file (round 10, H2) -----------------------------------------------------------
+# ---- ERR-UNWRAP: the code of a whole file ------------------------------------------------------------------------
 # The four languages of UNWRAP, read over the whole HEAD file so that a line inside a block comment, a multi-line
 # string or a template literal is not code, while the code of an interpolation inside a string is (`${a!.b}`,
 # `"\(x!)"`, `"${y!!}"`): a force there crashes the same way.
@@ -573,22 +585,37 @@ def unwrap_code(path, text):
     return "".join(out), len(stack) == 1
 
 
-# ---- DATA-002: a migration that drops or renames a column (round 10, R8) --------------------------------------------
-# Expand/contract: a column or field the old code still reads is dropped or renamed only after an earlier, merged
-# task expanded the schema (`expand_task:` in the journal); otherwise the finding is critical.
+# ---- DATA-002: a migration that drops, renames, empties or rewrites stored data ------------------------------------
+# Expand/contract: the old shape goes only after an earlier, merged task expanded the schema (`expand_task:` in the
+# journal, naming the table or column); otherwise the finding is critical.
 DATA_SQL_EXT = (".sql", ".ddl", ".psql", ".pgsql", ".mysql", ".sqlite")
 DATA_DIRS = {"migrations", "migration", "migrate", "alembic", "liquibase", "flyway", "changelog", "changelogs",
              "changesets"}
+SQL_IDENT = r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+)"
+SQL_NAME = SQL_IDENT + r"(?:\s*\.\s*" + SQL_IDENT + r")*"
 # SQL, on any production line (a .sql file, or SQL in a string of any language: Room, Doctrine, TypeORM, raw).
 SQL_DROP_RENAME = re.compile(r"(?i)\b(?:DROP|RENAME)\s+COLUMN\b|\bsp_rename\b[^;\n]*,\s*N?'COLUMN'")
-SQL_ALTER = re.compile(r"(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"
-                       r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+)(?:\s*\.\s*(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+))*")
+SQL_ALTER = re.compile(r"(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(" + SQL_NAME + ")")
+# DROP TABLE and TRUNCATE: any case in a SQL file; in a string of another language upper case, `drop table if
+# exists` or `truncate table` (not a UI text such as "drop table rows").
+TABLES = "(" + SQL_NAME + r"(?:\s*,\s*" + SQL_NAME + ")*)"
+SQL_DROP_TABLE = re.compile(r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?" + TABLES)
+CODE_DROP_TABLE = re.compile(r"(?:\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?|(?i:\bdrop\s+table\s+if\s+exists\s+))" + TABLES)
+SQL_TRUNCATE = re.compile(r"(?i)\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?" + TABLES)
+CODE_TRUNCATE = re.compile(r"(?:\bTRUNCATE\s+(?:TABLE\s+)?|(?i:\btruncate\s+table\s+))(?:ONLY\s+)?" + TABLES)
+SQL_CREATE_TABLE = re.compile(r"(?i)\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+"
+                              r"(?:IF\s+NOT\s+EXISTS\s+)?(" + SQL_NAME + ")")
+SQL_ALTER_COLUMN = re.compile(r"(?i)(ALTER|MODIFY)\s+(COLUMN\s+)?(" + SQL_IDENT + r")(?:\s+(\w+)(?:\s+(\w+))?"
+                              r"(?:\s+(\w+))?)?")
+SQL_NOT_VALID = re.compile(r"(?i)ADD\s+(?:CONSTRAINT\s+" + SQL_IDENT + r"\s+)?CHECK\s*\(\s*(" + SQL_IDENT +
+                           r")\s+IS\s+NOT\s+NULL\s*\)\s*NOT\s+VALID\b")
 # The clauses of ALTER TABLE that are no column: a bare `DROP <name>` (MySQL, SQLite) or `RENAME <name> TO`
 # (PostgreSQL) names a column unless one of these words follows.
 SQL_NOT_COLUMN = {"CONSTRAINT", "INDEX", "KEY", "PRIMARY", "FOREIGN", "CHECK", "PARTITION", "DEFAULT", "NOT",
                   "IDENTITY", "EXPRESSION", "TRIGGER", "ROW", "SYSTEM", "PERIOD", "UNIQUE", "FULLTEXT", "SPATIAL",
                   "STATISTICS", "ATTRIBUTE", "TO", "AS", "COLUMNSTORE", "CLUSTERED", "NONCLUSTERED", "COLUMN"}
-SQL_IDENT = r"(?:\"[^\"]+\"|`[^`]+`|\[[^\]]+\]|[\w$]+)"
+# After `ALTER COLUMN <c>`: words that do not change its type (SQL Server's `ALTER COLUMN c <type>` does).
+SQL_KEEP_TYPE = {"SET", "DROP", "ADD", "RESTART", "RESET", "OPTIONS", "COMMENT", "UNSET"}
 # Migration DSLs whose names say what they do, in any production file of their language.
 DATA_CALLS = [
     ((".rb",), re.compile(r"\b(?:remove_column|remove_columns|rename_column|remove_reference|remove_references|"
@@ -600,22 +627,86 @@ DATA_CALLS = [
     ((".xml", ".yaml", ".yml", ".json"), re.compile(r"<\s*(?:dropColumn|renameColumn)\b|[\"']?\b(?:dropColumn|"
                                                     r"renameColumn)[\"']?\s*:")),
 ]
-# Names a UI or a data grid may use too: only in a migration file (a migrations/migrate/alembic… folder, or a file
-# whose name holds `migration`).
+# Names a UI or a data grid may use too, and type or NOT NULL changes: only in a migration file (a
+# migrations/migrate/alembic… folder, or a file whose name holds `migration`).
 DATA_CALLS_IN_MIGRATIONS = [
-    ((".rb",), re.compile(r"\bt\s*\.\s*(?:remove|rename|remove_references?|remove_belongs_to|remove_timestamps)\b")),
+    ((".rb",), re.compile(r"\bt\s*\.\s*(?:remove|rename|remove_references?|remove_belongs_to|remove_timestamps)\b|"
+                          r"\bchange_column\b|\bchange_column_null\b[^\n]*,\s*false\b")),
+    ((".py",), re.compile(r"\.\s*alter_column\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\b(?:type_\s*=|"
+                          r"nullable\s*=\s*False\b)")),
     ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".php"),
      re.compile(r"(?:\.|->)\s*(?:dropColumns?|renameColumn|removeColumn|dropTimestamps(?:Tz)?|dropSoftDeletes(?:Tz)?|"
                 r"dropRememberToken|dropMorphs|dropNullableMorphs)\s*\(")),
     ((".ex", ".exs"), re.compile(r"^\s*(?:remove|remove_if_exists)\s+:\w+|\brename\s+table\s*\(", re.M)),
     ((".kt", ".kts", ".java"), re.compile(r"\b(?:dropColumn|renameColumn)\s*\(")),
 ]
+# A table dropped (in a migration file) or created (any file), by DSL: a drop of a table the same file, or the up
+# file of a down file, creates is the undo of that create, not a contract step.
+TABLE_ARG = r"\s*\(?\s*(?:name\s*[:=]\s*)?[:\"'`]?(\w+)"
+DROP_TABLE_CALL = re.compile(r"\b(?:drop_table|dropTable|dropTableIfExists|DropTable|DeleteModel|Schema\s*::\s*"
+                             r"(?:drop|dropIfExists))\b" + TABLE_ARG)
+CREATE_TABLE_CALL = re.compile(r"\b(?:create_table|createTable|CreateTable|CreateModel|Schema\s*::\s*create)\b"
+                               + TABLE_ARG)
 PRISMA_BLOCK = re.compile(r"^\s*(model|type|enum|view)\s+(\w+)\s*\{", re.M)
+# The names a DATA-002 statement or call holds (the table and column an `expand_task:` must name).
+NAME_RX = [
+    re.compile(r"(?i)\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(" + SQL_NAME + ")"),
+    re.compile(r"(?i)\b(?:DROP|RENAME|CHANGE|ALTER|MODIFY)\s+(?!TABLE\b)(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(" + SQL_IDENT +
+               r")(?:\s+(?:TO\s+)?(" + SQL_IDENT + "))?"),
+    re.compile(r"(?i)\b(?:DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?|TRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?)" + TABLES),
+    re.compile(r"[\"'`]([A-Za-z_][\w.]*)[\"'`]"),
+    re.compile(r"(?<![\w:]):([A-Za-z_]\w*)"),
+    re.compile(r"\b(?:table|column|name|model_name|table_name|column_name|new_column_name|tableName|columnName|"
+               r"newColumnName|to)\s*[:=]\s*[\"'`:]?([A-Za-z_]\w*)"),
+]
+PROSE_NAME_RX = [re.compile(r"(?i)\b([A-Za-z_]\w*)\s+(?:column|field|table|attribute|model)s?\b"),
+                 re.compile(r"(?i)\b(?:column|field|table|attribute|model)s?\s+[\"'`]?([A-Za-z_][\w.]*)")]
+NOT_NAMES = {
+    "table", "column", "if", "exists", "not", "null", "only", "to", "as", "cascade", "restrict", "set", "data",
+    "type", "drop", "rename", "change", "alter", "modify", "add", "constraint", "default", "index", "key", "primary",
+    "foreign", "check", "unique", "using", "is", "valid", "truncate", "temporary", "temp", "the", "a", "an", "old",
+    "new", "this", "that", "its", "each", "every", "and", "or", "of", "from", "in", "on", "with", "for", "by", "string",
+    "text", "integer", "int", "bigint", "smallint", "boolean", "bool", "datetime", "date", "time", "timestamp",
+    "timestamps", "float", "decimal", "numeric", "json", "jsonb", "uuid", "references", "varchar", "char", "true",
+    "false", "none", "nil", "columns", "field", "fields", "model", "models", "attribute", "attributes",
+}
 
 
 def is_migration_path(path):
     parts = path.split("/")
     return any(p.lower() in DATA_DIRS for p in parts[:-1]) or "migration" in parts[-1].lower()
+
+
+def is_schema_path(path):
+    """A migration file, a SQL file or a Prisma schema: what an expand step's commit must change."""
+    return path.lower().endswith(DATA_SQL_EXT + (".prisma",)) or is_migration_path(path)
+
+
+def bare_name(ident):
+    """`schema."Users"` -> `users`: the last part of a qualified name, unquoted, lower case."""
+    return re.split(r"\s*\.\s*", ident.strip())[-1].strip("\"`[]").lower()
+
+
+def data_names(text, prose=False):
+    """The table and column names `text` (a statement, a DSL call, a plan line) names, lower case: SQL ALTER
+    TABLE/DROP/RENAME/CHANGE/ALTER/MODIFY/DROP TABLE/TRUNCATE operands, quoted names, Ruby symbols, `table:`/
+    `column=`… values; with `prose`, also the word before or after column, field, table, attribute or model."""
+    found = set()
+    for k, rx in enumerate(NAME_RX + (PROSE_NAME_RX if prose else [])):
+        for m in rx.finditer(text):
+            for group in m.groups():
+                for part in re.split(r"\s*,\s*", group or ""):
+                    # a SQL name counts by its last part (not its schema); a quoted `users.email` by both
+                    for name in [bare_name(part)] if k < 3 else re.split(r"\s*\.\s*", part):
+                        name = name.strip("\"`[]").lower()
+                        if re.fullmatch(r"[a-z_$][\w$]*", name) and name not in NOT_NAMES:
+                            found.add(name)
+    return found
+
+
+def names_in(text, names):
+    """The names of `names` that `text` holds as a whole word (any case)."""
+    return {n for n in names if re.search(r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])", text, re.I)}
 
 
 def sql_blank(text):
@@ -662,12 +753,30 @@ def _top_commas(text):
     return found
 
 
-def sql_column_changes(text, stop=";"):
-    """Offsets in `text` (comments already blanked) where a statement drops or renames a column. An ALTER TABLE
-    statement ends at the first character of `stop` (`;`, and in a file of another language the quote that ends
-    the string holding it)."""
-    hits = {m.start() for m in SQL_DROP_RENAME.finditer(text)}
+def _statement(text, at, stop):
+    """The statement of `text` around offset `at`: from after the last `stop` character before it to the next."""
+    start = max(text.rfind(ch, 0, at) for ch in stop) + 1
+    ends = [k for k in (text.find(ch, at) for ch in stop) if k >= 0]
+    return text[start:min(ends) if ends else len(text)]
+
+
+def sql_changes(text, stop=";", sql=True, created=frozenset(), base_valid=lambda: set()):
+    """{offset: names} of `text` (comments already blanked) where a statement drops or renames a column, drops a
+    table (not one in `created`) or empties one (TRUNCATE), changes a column's type (`ALTER [COLUMN] c [SET DATA]
+    TYPE`, SQL Server's `ALTER COLUMN c <type>`, `MODIFY c`) or sets it NOT NULL with no `CHECK (c IS NOT NULL) NOT
+    VALID` constraint on that table and column before it (in `text`, or base_valid(): such pairs of the base). An
+    ALTER TABLE statement ends at the first character of `stop` (`;`, and in a file of another language the quote
+    that ends the string holding it)."""
+    hits, valid = {}, set()
+    for m in SQL_DROP_RENAME.finditer(text):
+        hits[m.start()] = set()
+    for m in (SQL_DROP_TABLE if sql else CODE_DROP_TABLE).finditer(text):
+        if not {bare_name(t) for t in re.split(r"\s*,\s*", m.group(1))} <= created:
+            hits[m.start()] = set()
+    for m in (SQL_TRUNCATE if sql else CODE_TRUNCATE).finditer(text):
+        hits[m.start()] = set()
     for alter in SQL_ALTER.finditer(text):
+        table = bare_name(alter.group(1))
         ends = [k for k in (text.find(ch, alter.end()) for ch in stop) if k >= 0]
         end = min(ends) if ends else len(text)
         body_start = alter.end()
@@ -677,6 +786,19 @@ def sql_column_changes(text, stop=";"):
             clause = re.match(r"\s*", body[s:])
             at = s + clause.end()
             rest = body[at:]
+            check = SQL_NOT_VALID.match(rest)
+            if check:
+                valid.add((table, bare_name(check.group(1))))
+                continue
+            col = SQL_ALTER_COLUMN.match(rest)
+            if col and col.group(3).strip("\"`[]").upper() not in SQL_NOT_COLUMN:
+                words = [w.upper() for w in col.groups()[3:] if w]
+                pair = (table, bare_name(col.group(3)))
+                if col.group(1).upper() == "MODIFY" or words[:1] == ["TYPE"] or words == ["SET", "DATA", "TYPE"] or (
+                        col.group(2) and words and words[0] not in SQL_KEEP_TYPE | {"TYPE"}) or (
+                        words == ["SET", "NOT", "NULL"] and pair not in valid and pair not in base_valid()):
+                    hits[body_start + at] = set()
+                continue
             m = re.match(r"(?i)(DROP|RENAME|CHANGE)\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(" + SQL_IDENT + r")"
                          r"(?:\s+(" + SQL_IDENT + r"))?", rest)
             if not m:
@@ -691,13 +813,16 @@ def sql_column_changes(text, stop=";"):
             if verb == "CHANGE":
                 if not second or first.strip("\"`[]").lower() == second.strip("\"`[]").lower():
                     continue
-            hits.add(body_start + at)
-    return sorted(hits)
+            hits[body_start + at] = set()
+    for at in hits:
+        hits[at] = data_names(_statement(text, at, stop))
+    return hits, valid
 
 
 def prisma_fields(text):
-    """{model: ({column}, line of `model X {`)} of a Prisma schema: a field's column is its `@map("…")` or its
-    name; a relation field (its type is a model of the schema, or it carries @relation) has no column."""
+    """{model: ({column}, line of `model X {`, table)} of a Prisma schema: a field's column is its `@map("…")` or
+    its name; a relation field (its type is a model of the schema, or it carries @relation) has no column; the
+    table is the model's `@@map("…")` or its name."""
     blocks, models = [], set()
     for m in PRISMA_BLOCK.finditer(text):
         if m.group(1) == "model":
@@ -719,7 +844,8 @@ def prisma_fields(text):
                 continue
             mapped = re.search(r"@map\(\s*(?:name\s*:\s*)?\"([^\"]+)\"", f.group(5))
             columns.add(mapped.group(1) if mapped else f.group(1))
-        fields[name] = (columns, line)
+        table = re.search(r"@@map\(\s*(?:name\s*:\s*)?\"([^\"]+)\"", body)
+        fields[name] = (columns, line, table.group(1) if table else name)
     return fields
 
 
@@ -728,32 +854,114 @@ def show(rev, path):
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
 
 
-DATA_HINT = re.compile(r"(?i)drop|renam|remov|change")
+DATA_HINT = re.compile(r"(?i)drop|renam|remov|change|truncat|alter|modify|delete|nullable|type_|not\s+null|\btype\b")
 
 
-def data_changes(head, path, added):
-    """HEAD line numbers, among `added` (the lines the diff adds), where `path` drops or renames a column
-    (DATA-002): SQL anywhere (a comment aside), a migration DSL call by its language (some only in a migration
-    file)."""
-    sql = path.lower().endswith(DATA_SQL_EXT)
-    calls = [rx for exts, rx in DATA_CALLS if path.lower().endswith(exts)]
-    if is_migration_path(path):
-        calls += [rx for exts, rx in DATA_CALLS_IN_MIGRATIONS if path.lower().endswith(exts)]
+def _code(path, text):
+    """A file's text for DATA-002: SQL with comments blanked; another language with its comment lines blanked
+    (SQL sits in its strings, so strings stay)."""
+    if path.lower().endswith(DATA_SQL_EXT):
+        return sql_blank(text)
+    return "\n".join(" " * len(l) if is_comment(l) else l for l in text.split("\n"))
+
+
+def created_tables(head, path, code):
+    """The tables `code` (the file `path`) creates, SQL or DSL, and those its up file creates when it is a down
+    file (`…down.sql` -> `…up.sql`)."""
+    texts = [code]
+    name = path.rsplit("/", 1)[-1]
+    k = name.lower().rfind("down")
+    if k >= 0:
+        up = path[:len(path) - len(name)] + name[:k] + ("Up" if name[k] == "D" else "up") + name[k + 4:]
+        other = show(head, up)
+        if other is not None:
+            texts.append(_code(up, other))
+    return {bare_name(m.group(1)) for t in texts for rx in (SQL_CREATE_TABLE, CREATE_TABLE_CALL)
+            for m in rx.finditer(t)}
+
+
+def _call_segment(code, start, end):
+    """The text of the DSL call matched at code[start:end]: to its closing `)` when a `(` follows on its line, to
+    the next `>` for an XML tag, else its line and the deeper-indented lines after it (YAML, Ruby, Elixir)."""
+    line_end = code.find("\n", end)
+    line_end = len(code) if line_end < 0 else line_end
+    if code[start] == "<":
+        j = code.find(">", end)
+        return code[start:len(code) if j < 0 else j + 1]
+    p = code.find("(", start, line_end)
+    if p >= 0:
+        depth, j = 0, p
+        while j < min(len(code), p + 4000):
+            depth += {"(": 1, ")": -1}.get(code[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        return code[start:j + 1]
+    line_start = code.rfind("\n", 0, start) + 1
+    indent = len(code[line_start:line_end]) - len(code[line_start:line_end].lstrip(" \t-"))
+    seg_end = line_end
+    for _ in range(12):
+        nxt = code.find("\n", seg_end + 1)
+        nxt = len(code) if nxt < 0 else nxt
+        line = code[seg_end + 1:nxt]
+        if seg_end >= len(code) or not line.strip() or len(line) - len(line.lstrip(" \t")) <= indent:
+            break
+        seg_end = nxt
+    return code[start:seg_end]
+
+
+def base_not_valid(base, cache={}):
+    """{(table, column)} with a `CHECK (c IS NOT NULL) NOT VALID` constraint in a production file of the base."""
+    key = (REPO, base)
+    if key not in cache:
+        pairs = set()
+        done = subprocess.run(["git", "-C", REPO, "grep", "-l", "-z", "-I", "-i", "-E", "not[[:space:]]+valid", base,
+                               "--"], capture_output=True)
+        for item in done.stdout.decode("utf-8", "replace").split("\0"):
+            path = item.split(":", 1)[1] if ":" in item else ""
+            text = show(base, path) if path and not is_test(path) and not path.lower().endswith(DOC_EXT) else None
+            if text is not None:
+                sql = path.lower().endswith(DATA_SQL_EXT)
+                pairs |= sql_changes(_code(path, text), ";" if sql else ";\"'`", sql)[1]
+        cache[key] = pairs
+    return cache[key]
+
+
+def data_changes(base, head, path, added):
+    """{HEAD line: names}, among `added` (the lines the diff adds), where `path` drops, renames, empties or rewrites
+    stored data (DATA-002): SQL anywhere (a comment aside), a migration DSL call by its language (some only in a
+    migration file); `names` are the table and column it names."""
+    low = path.lower()
+    sql, migration = low.endswith(DATA_SQL_EXT), is_migration_path(path)
+    calls = [rx for exts, rx in DATA_CALLS if low.endswith(exts)]
+    if migration:
+        calls += [rx for exts, rx in DATA_CALLS_IN_MIGRATIONS if low.endswith(exts)]
     text = show(head, path)
     if text is None:
-        return []
-    if sql:
-        code = sql_blank(text)
-    else:   # a comment line is no statement; SQL sits in a string here, so strings stay
-        code = "\n".join(" " * len(l) if is_comment(l) else l for l in text.split("\n"))
-    offsets = sql_column_changes(code, stop=";" if sql else ";\"'`")
-    offsets += [m.start() for rx in calls for m in rx.finditer(code)]
-    return sorted({code.count("\n", 0, o) + 1 for o in offsets} & set(added))
+        return {}
+    code = _code(path, text)
+    created = created_tables(head, path, code)
+    hits = sql_changes(code, ";" if sql else ";\"'`", sql, created, lambda: base_not_valid(base))[0]
+    for rx in calls:
+        for m in rx.finditer(code):
+            hits.setdefault(m.start(), set()).update(data_names(_call_segment(code, m.start(), m.end())))
+    if migration:
+        for m in DROP_TABLE_CALL.finditer(code):
+            if bare_name(m.group(1)) not in created:
+                hits.setdefault(m.start(), set()).update(
+                    {bare_name(m.group(1))} | data_names(_call_segment(code, m.start(), m.end())))
+    found = {}
+    for offset, names in hits.items():
+        line = code.count("\n", 0, offset) + 1
+        if line in added:
+            found.setdefault(line, set()).update(names)
+    return found
 
 
 def prisma_dropped(base, head, old_path, path):
-    """[(HEAD line of `model X {`, [columns])] for each model of the Prisma schema `path` that keeps fewer columns
-    than it had on base (a field removed, renamed, or its @map changed). A model removed whole is not counted."""
+    """[(HEAD line of `model X {`, [columns], names)] for each model of the Prisma schema `path` that keeps fewer
+    columns than it had on base (a field removed, renamed, or its @map changed). A model removed whole is not
+    counted. `names`: the columns, the model and its table."""
     before, after = show(base, old_path), show(head, path)
     if before is None or after is None:
         return []
@@ -763,39 +971,76 @@ def prisma_dropped(base, head, old_path, path):
         if model in old:
             gone = sorted(old[model][0] - new[model][0])
             if gone:
-                found.append((new[model][1], gone))
+                names = {g.lower() for g in gone} | {model.lower(), new[model][2].lower(), old[model][2].lower()}
+                found.append((new[model][1], gone, names))
     return sorted(found)
 
 
 EXPAND_REF = re.compile(r"^(?:PR\s*#(\d+)|#(\d+)|([a-z0-9][a-z0-9-]{0,39}))(?=\s|$)")
+EXPAND_CACHE = {}
 
 
-def expand_refs(journal_text):
-    """The refs of the journal's `expand_task:` entries, in order: ("pr", n) or ("slug", slug) (_journal's entry
-    reader: an `expand_task:` inside another entry's continuation line is no entry)."""
-    import _journal  # noqa: E402
-    refs = []
-    for prefix, text in _journal.journal_entries(journal_text):
-        if prefix != "expand_task":
-            continue
-        m = EXPAND_REF.match(text.split("\n", 1)[0].strip())
-        if m:
-            refs.append(("pr", m.group(1) or m.group(2)) if (m.group(1) or m.group(2)) else ("slug", m.group(3)))
-    return refs
+def _git_in(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True).stdout.decode("utf-8",
+                                                                                                    "replace")
 
 
-def expand_merged(base, ref):
-    """True when the expand step `ref` is merged on `base` (an ancestor of the diff's base): a PR by its merge or
-    squash subject (`Merge pull request #<n> `, `… (#<n>)`), a task by its commit trailer `Task: <slug>` or the
-    merge of its branch `task/<slug>`."""
+def expand_commits(repo, base, ref):
+    """The commits reachable from `base` that merged the expand step `ref`: ("pr", n) by its merge or squash
+    subject (`Merge pull request #<n> …`, `… (#<n>)`), ("slug", s) by its trailer `Task: <s>` or the merge of its
+    branch `task/<s>`."""
     kind, value = ref
     if kind == "pr":
-        subjects = git("log", "--format=%s", base)
-        return re.search(r"(?m)^Merge pull request #" + value + r"\b|\(#" + value + r"\)\s*$", subjects) is not None
-    bodies = git("log", "--format=%B%x00", base)
+        rx = re.compile(r"^Merge pull request #" + value + r"\b|\(#" + value + r"\)\s*$")
+        rows = [r.split(" ", 1) for r in _git_in(repo, "log", "--format=%H %s", base).splitlines()]
+        return [r[0] for r in rows if len(r) == 2 and rx.search(r[1])]
     slug = re.escape(value)
-    return re.search(r"(?m)^Task:[ \t]*" + slug + r"[ \t]*$|^Merge (?:pull request #\d+ from \S*?|branch '(?:\S*/)?)"
-                     r"task/" + slug + r"(?:'|\s|$)", bodies) is not None
+    rx = re.compile(r"(?m)^Task:[ \t]*" + slug + r"[ \t]*$|^Merge (?:pull request #\d+ from \S*?|branch '(?:\S*/)?)"
+                    r"task/" + slug + r"(?:'|\s|$)")
+    rows = [r.split("\x01", 1) for r in _git_in(repo, "log", "--format=%H%x01%B%x00", base).split("\x00")]
+    return [r[0].strip() for r in rows if len(r) == 2 and rx.search(r[1])]
+
+
+def commit_files(repo, sha):
+    """The paths commit `sha` changes against its first parent (all of its tree for a root commit)."""
+    parents = _git_in(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+    span = [parents[0], sha] if parents else ["--root", sha]
+    return [p for p in _git_in(repo, "diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z",
+                               *span).split("\0") if p]
+
+
+def expand_merged(base, entry, names, repo=None):
+    """(ref, problem) for the text of one `expand_task:` entry (`<slug|PR #n> — <what it expanded>`, continuation
+    lines included) on the commit `base` of the repository `repo` (default: --repo). `ref` is `#<n>` or the slug
+    (None when the entry does not start with one). `problem` is None when a commit reachable from `base` merged
+    that step (expand_commits), one such commit changes a migration or schema file (is_schema_path) and the entry
+    names, as a whole word in any case, one of `names` (the table and column of the change: data_names); else it
+    says why not (`is not merged on the base <sha>`, `(commit <sha>) changes no migration or schema file`, `names
+    none of <names>`). check_plan.py imports it, so the plan and the gate clear the same expand steps."""
+    repo = repo or REPO
+    m = EXPAND_REF.match(str(entry or "").split("\n", 1)[0].strip())
+    if not m:
+        return None, "does not start with <slug|PR #n>"
+    ref = ("pr", m.group(1) or m.group(2)) if (m.group(1) or m.group(2)) else ("slug", m.group(3))
+    shown = f"#{ref[1]}" if ref[0] == "pr" else ref[1]
+    key = (os.path.abspath(repo), base, ref)
+    if key not in EXPAND_CACHE:
+        try:
+            short = _git_in(repo, "rev-parse", "--short=12", base).strip()
+            commits = expand_commits(repo, base, ref)
+            if not commits:
+                EXPAND_CACHE[key] = f"is not merged on the base {short}"
+            elif not any(is_schema_path(p) for c in commits for p in commit_files(repo, c)):
+                EXPAND_CACHE[key] = f"(commit {commits[0][:12]}) changes no migration or schema file"
+            else:
+                EXPAND_CACHE[key] = None
+        except (subprocess.CalledProcessError, OSError):
+            EXPAND_CACHE[key] = f"cannot be read on the base {base} (git failed)"
+    problem = EXPAND_CACHE[key]
+    wanted = sorted({str(n).lower() for n in names if n})
+    if problem is None and not names_in(str(entry), wanted):
+        problem = "names none of " + (", ".join(wanted) or "the changed tables or columns (none read)")
+    return shown, problem
 
 
 def rust_test_lines(head, path, cache):
@@ -811,29 +1056,78 @@ def rust_test_lines(head, path, cache):
     return cache[path]
 
 
+# Go: a type assertion `x.(T)` panics when x holds another type, unless it is the last value of a two-value
+# assignment (`v, ok := x.(T)`, `if v, ok := x.(T); ok {`); `x.(type)` is a type switch.
+GO_ASSERT = re.compile(r"(?<=[\w)\]])\.\((?!\s*type\s*\))")
+GO_COMMA_OK = re.compile(r"^\s*(?:(?:else\s+)?if\s+|var\s+)?[\w.\[\]]+\s*,\s*[\w.]+\s*:?=(?!=)")
+# Java: Optional's `get()` (and OptionalInt's getAsInt()…) throws when it is empty: on a call that returns an
+# Optional, or on a name the file declares as an Optional (a variable, field, parameter or method).
+JAVA_GET = r"\s*\.\s*(?:get|getAsInt|getAsLong|getAsDouble)\s*\(\s*\)"
+PAREN = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+JAVA_OPT_CALL = re.compile(r"\b(?:findFirst|findAny|findById|max|min|reduce|Optional\s*\.\s*(?:of|ofNullable|empty))"
+                           r"\s*" + PAREN + JAVA_GET)
+JAVA_OPT_DECL = re.compile(r"\bOptional(?:Int|Long|Double)?\b\s*(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?\s+(\w+)|"
+                           r"\bvar\s+(\w+)\s*=\s*(?:Optional\s*\.|[\w.]*\.\s*(?:findById|findFirst|findAny)\s*\()")
+
+
+def go_unchecked(code):
+    """True when the Go code line holds a type assertion without its `, ok`."""
+    for m in GO_ASSERT.finditer(code):
+        depth, j = 1, m.end()
+        while j < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[j], 0)
+            j += 1
+        rest = code[j:].strip()
+        if not (GO_COMMA_OK.match(code) and (not rest or rest.startswith(";"))):
+            return True
+    return False
+
+
+def java_names(code):
+    """The names a Java file (its code) declares as an Optional."""
+    return {m.group(1) or m.group(2) for m in JAVA_OPT_DECL.finditer(code)}
+
+
+def java_optional_get(code, names=None):
+    """True when the Java code line takes a value out of an Optional with get() (`names`: java_names of the file;
+    None: the names this line declares)."""
+    if JAVA_OPT_CALL.search(code):
+        return True
+    names = java_names(code) if names is None else names
+    return bool(names) and re.search(r"\b(?:" + "|".join(sorted(map(re.escape, names))) + r")\s*(?:" + PAREN +
+                                     r")?" + JAVA_GET, code) is not None
+
+
 def unwrap_lines(head, path, cache):
-    """The HEAD file `path` as code lines for ERR-UNWRAP (unwrap_code over the whole file); None when it cannot be
-    read or its reading does not close at the end of the file (each line is then read alone, code_only)."""
+    """(lines, code lines, Java Optional names) of the HEAD file `path` for ERR-UNWRAP, comments and strings
+    blanked over the whole file (unwrap_code; code_lines for Go and Java); None when it cannot be read or its
+    reading does not close at the end of the file (each line is then read alone, code_only)."""
     if path not in cache:
         text = show(head, path)
-        code, closed = unwrap_code(path, text) if text is not None else ("", False)
-        cache[path] = (text.split("\n"), code.split("\n")) if closed else None
+        if text is None:
+            code, closed = "", False
+        elif path.endswith((".go", ".java")):
+            code, closed = code_lines(path, text), True
+        else:
+            code, closed = unwrap_code(path, text)
+        names = java_names(code) if path.endswith(".java") else None
+        cache[path] = (text.split("\n"), code.split("\n"), names) if closed else None
     return cache[path]
 
 
 def unwrap_hit(path, text, line_no=None, lines=None):
     """True when the code part of the line forces a value out (ERR-UNWRAP). With `lines` (unwrap_lines of the
     HEAD file) the line is read in its file: a line inside a block comment, a multi-line string or a template
-    literal is no code, the code of a string interpolation is (H2, round 10); without, the line is read alone."""
+    literal is no code, the code of a string interpolation is; without, the line is read alone."""
     rules = [rx for exts, rx in UNWRAP if path.endswith(exts)]
     if not rules:
         return False
-    code = None
+    code, names = None, None
     if lines and line_no and line_no <= len(lines[0]) and lines[0][line_no - 1].rstrip("\r") == text:
-        code = lines[1][line_no - 1]
+        code, names = lines[1][line_no - 1], lines[2]
     if code is None:
         code = code_only(path, text)
-    return any(rx.search(code) for rx in rules)
+    return any(rx(code, names) if callable(rx) else rx.search(code) for rx in rules)
 
 
 def sec_002_values(path, text):
@@ -898,9 +1192,9 @@ class Unreadable(Exception):
 
 
 def expand_data(findings, base, journal):
-    """R8: with --journal, every DATA-002 finding becomes `info` with `expand=<slug|#n>` when an `expand_task:` entry
-    names an expand step merged on `base` (the first such entry); the lines for entries that are not merged.
-    Without --journal, or with no merged entry, DATA-002 stays critical."""
+    """With --journal, a DATA-002 finding becomes `info` with `expand=<slug|#n>` when an `expand_task:` entry
+    clears it (expand_merged: merged on `base`, its commit changes a migration or schema file, the entry names the
+    finding's table or column; the first such entry). Returns the notes on the entries that clear nothing."""
     data = [f for f in findings if f["rule"] == "DATA-002"]
     if not journal:
         return []
@@ -908,21 +1202,21 @@ def expand_data(findings, base, journal):
     text = _journal.read_journal(journal)
     if text is None:
         raise Unreadable(f"--journal {journal}: cannot be read")
-    if not data:
-        return []
-    notes, merged = [], None
-    short = git("rev-parse", "--short=12", base).strip()
-    for kind, value in expand_refs(text):
-        shown = f"#{value}" if kind == "pr" else value
-        if expand_merged(base, (kind, value)):
-            merged = merged or shown
-        else:
-            notes.append(f"data: expand_task {'PR ' if kind == 'pr' else ''}{shown} is not merged on the base "
-                         f"{short}; DATA-002 stays critical")
-    if merged:
-        for f in data:
-            f["severity"], f["expand"] = "info", merged
-        return []
+    entries = [t for p, t in _journal.journal_entries(text) if p == "expand_task"] if data else []
+    notes = []
+    for f in data:
+        for entry in entries:
+            shown, problem = expand_merged(base, entry, f.get("names", []))
+            if shown is None:
+                continue
+            if problem is None:
+                f["severity"], f["expand"] = "info", shown
+                break
+            where = f" (DATA-002 at {f['path']}:{f['line']})" if problem.startswith("names ") else ""
+            note = f"data: expand_task {'PR ' if shown.startswith('#') else ''}{shown} {problem}{where}; DATA-002 " \
+                   "stays critical"
+            if note not in notes:
+                notes.append(note)
     return notes
 
 
@@ -988,7 +1282,7 @@ def check(base, head, production=frozenset()):
             code = stripped.strip()
             hit = any(re.search(p, text) or re.search(p, bare) for p in EMPTY_CATCH)
             if not hit and pending is not None:
-                hit = (re.search(OPEN_EXCEPT, pending) and code == "pass") or (
+                hit = (re.search(OPEN_EXCEPT, pending) and code in ("pass", "...")) or (
                     any(re.search(p, pending) for p in OPEN_BRACE) and code.startswith("}")
                 )
             if hit:
@@ -1029,18 +1323,18 @@ def check(base, head, production=frozenset()):
         for name in sast:
             findings.append({"rule": "ALLOW-001", "severity": "warn", "path": path, "line": line_no,
                              "suppresses": f"sast:{name}"})
-    # DATA-002 (R8, round 10): a migration that drops or renames a column or field. Critical; never suppressed by a
-    # marker; main() makes it `info` when the journal names a merged expand step, gate_receipt.py takes a human's
-    # set-aside.
+    # DATA-002: critical, never suppressed by a marker; expand_data() makes it `info` when the journal names a
+    # merged expand step, gate_receipt.py takes a human's set-aside.
     for path in sorted(data_hint):
-        for line_no in data_changes(head, path, data_lines[path]):
-            findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no})
+        for line_no, names in sorted(data_changes(base, head, path, data_lines[path]).items()):
+            findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no,
+                             "names": sorted(names)})
     for path, old in sorted(OLD_PATH.items()):
         if old and path.lower().endswith(".prisma") and not (is_test(path) and path not in production) \
                 and not in_skip_dir(path):
-            for line_no, columns in prisma_dropped(base, head, old, path):
+            for line_no, columns, names in prisma_dropped(base, head, old, path):
                 findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no,
-                                 "columns": columns})
+                                 "columns": columns, "names": sorted(names)})
     return findings, suppressions
 
 

@@ -10,7 +10,7 @@
 //
 // From the command line, for a page reachable by URL (Playwright resolved from the current directory, the repo):
 //
-//     node "$SKILL/scripts/ui_measure.mjs" <contrast|hit-targets|keyboard|clipping> --url <url>
+//     node "$SKILL/scripts/ui_measure.mjs" <contrast|hit-targets|keyboard|clipping|text-scale> --url <url>
 //          [--viewport 1440x900] [--zoom 2] [--color-scheme light|dark] [--dir rtl] [--locale <tag>]
 //          [--scope <css selector>] [--wait-for <css selector>] [--settle <ms>]
 //
@@ -22,15 +22,19 @@
 // --scope (option `scope`): only the elements inside an element the selector matches are judged (the touched
 // component; ui.md §3); the page-wide parts (horizontal overflow, the whole tab cycle, reduced motion) stay page-wide.
 // A scope that matches nothing is a failure, never a silent pass.
-// --zoom: the page is laid out as at that browser zoom (the viewport's CSS size divided by it, the device scale
-// factor set to it): `--zoom 2` is the 200% text check of ui.md §3 on the web. --dir rtl: <html dir="rtl"> after load,
-// with --locale the app's own right-to-left locale when it has one.
+// text-scale: the root font size doubled at the same viewport width (text-only 200%, ui.md §3), then the clipping
+// measure; text that did not grow (fixed sizes) is listed, and no text growing at all fails. --zoom: the page laid
+// out as at that browser zoom (CSS size divided by it, device scale factor set to it), an extra reflow shot.
+// --dir rtl: <html dir="rtl"> after load (and after any reload), with --locale the app's right-to-left locale.
+// keyboard checks reduced motion on the page as it is (no reload: a caller's modal or signed-in state stays); the
+// command line, whose page is fresh, also reloads under reduced motion and applies --dir and --wait-for again.
 //
 // The functions named *InPage run inside the page (page.evaluate sends each one's source alone): each is
-// self-contained and takes one plain argument. Nothing here blurs, refocuses or clicks an element: focus moves only
-// by the Tab key, so a popover that opens on focus behaves as it does for a keyboard user.
+// self-contained, takes one plain argument and reaches into open shadow roots. Nothing here blurs, refocuses or
+// clicks an element: focus moves only by the Tab key, so a popover that opens on focus behaves as it does for a
+// keyboard user.
 
-export const ITEMS = ['contrast', 'hit-targets', 'keyboard', 'clipping'];
+export const ITEMS = ['contrast', 'hit-targets', 'keyboard', 'clipping', 'text-scale'];
 
 // ---------------------------------------------------------------------------------------------------------------
 // In the page.
@@ -41,7 +45,13 @@ export const ITEMS = ['contrast', 'hit-targets', 'keyboard', 'clipping'];
 // color(display-p3 …), a system colour): the pixel it paints, 8-bit sRGB, and its alpha.
 export function contrastInPage(arg) {
   const scope = (arg && arg.scope) || '';
-  if (scope && !document.querySelector(scope)) return { error: 'scope matches no element: ' + scope };
+  // every element of the page, open shadow roots included (document order, a shadow tree after its host)
+  const deep = (sel, root) => { const out = []; const walk = r => { for (const e of r.querySelectorAll('*')) {
+    if (e.matches(sel)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root || document); return out; };
+  const up = x => x.assignedSlot || x.parentElement || (x.getRootNode && x.getRootNode().host) || null;
+  const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
+    return false; };
+  if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
   const cv = document.createElement('canvas');
   cv.width = 1;
   cv.height = 1;
@@ -86,7 +96,7 @@ export function contrastInPage(arg) {
   }
   const style = new Map();
   const cs = x => { if (!style.has(x)) style.set(x, getComputedStyle(x)); return style.get(x); };
-  const chain = e => { const c = []; for (let x = e; x; x = x.parentElement) c.unshift(x); return c; };  // outermost first
+  const chain = e => { const c = []; for (let x = e; x; x = up(x)) c.unshift(x); return c; };  // outermost first
   // back to front: x's background over b, then what is inside x, then x's group mixed in at its opacity
   const paint = (c, k, b, fc) => {
     if (k === c.length) return fc ? over(fc, b) : b;
@@ -94,9 +104,8 @@ export function contrastInPage(arg) {
     return mix(b, paint(c, k + 1, over(col(s.backgroundColor, 'background'), b), fc), +s.opacity);
   };
   const ownText = e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
-  const inScope = e => !scope || !!e.closest(scope);
   const out = [];
-  for (const e of document.querySelectorAll('body *')) {
+  for (const e of deep('*', document.body)) {
     if (!ownText(e) || !inScope(e) || !e.getClientRects().length || cs(e).visibility === 'hidden') continue;
     const c = chain(e);
     if (!c.every(x => +cs(x).opacity > 0)) continue;   // inside a group of opacity 0: not visible
@@ -122,26 +131,32 @@ export function contrastInPage(arg) {
 export function hitTargetsInPage(arg) {
   const scope = (arg && arg.scope) || '';
   const min = (arg && arg.min) || 44, gapMin = (arg && arg.gap) || 8;
-  if (scope && !document.querySelector(scope)) return { error: 'scope matches no element: ' + scope };
-  const els = [...document.querySelectorAll('a,button,input,select,textarea,[role=button],[tabindex]')];
+  // every element of the page, open shadow roots included (document order, a shadow tree after its host)
+  const deep = (sel, root) => { const out = []; const walk = r => { for (const e of r.querySelectorAll('*')) {
+    if (e.matches(sel)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root || document); return out; };
+  const up = x => x.assignedSlot || x.parentElement || (x.getRootNode && x.getRootNode().host) || null;
+  const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
+    return false; };
+  if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
+  const els = deep('a,button,input,select,textarea,[role=button],[tabindex]');
   const inProse = x => x.e.tagName === 'A' && x.s.display === 'inline' && x.e.parentElement &&
     [...x.e.parentElement.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
   const shown = els.map(e => ({ e, r: e.getBoundingClientRect(), s: getComputedStyle(e) }))
     .filter(x => x.r.width > 0 && x.r.height > 0 && x.s.display !== 'none' && x.s.visibility !== 'hidden');
   const v = shown.filter(x => !inProse(x));
-  const inScope = x => !scope || !!x.e.closest(scope);
+  const holds = (a, b) => { for (let x = b; x; x = up(x)) if (x === a) return true; return false; };
   const name = x => (x.e.tagName + ' ' + (x.e.getAttribute('aria-label') || x.e.textContent || '').trim()).slice(0, 40);
-  const small = v.filter(x => inScope(x) && (x.r.width < min || x.r.height < min))
+  const small = v.filter(x => inScope(x.e) && (x.r.width < min || x.r.height < min))
     .map(x => [name(x), +x.r.width.toFixed(1), +x.r.height.toFixed(1)]);
   const close = [];
   for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) {
-    if (!inScope(v[i]) && !inScope(v[j])) continue;
-    if (v[i].e.contains(v[j].e) || v[j].e.contains(v[i].e)) continue;
+    if (!inScope(v[i].e) && !inScope(v[j].e)) continue;
+    if (holds(v[i].e, v[j].e) || holds(v[j].e, v[i].e)) continue;
     const a = v[i].r, b = v[j].r;
     const gap = Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
     if (gap < gapMin) close.push([name(v[i]), name(v[j]), +gap.toFixed(1)]);
   }
-  const list = v.filter(inScope).map(x => [name(x), +x.r.left.toFixed(1), +x.r.top.toFixed(1), +x.r.width.toFixed(1), +x.r.height.toFixed(1)]);
+  const list = v.filter(x => inScope(x.e)).map(x => [name(x), +x.r.left.toFixed(1), +x.r.top.toFixed(1), +x.r.width.toFixed(1), +x.r.height.toFixed(1)]);
   return { skipped: shown.length - v.length, measured: list.length, list, small, close };
 }
 
@@ -151,36 +166,41 @@ export function hitTargetsInPage(arg) {
 // frame fails; overflow that none of them causes is reported (`note`), not judged.
 export function clippingInPage(arg) {
   const scope = (arg && arg.scope) || '';
-  if (scope && !document.querySelector(scope)) return { error: 'scope matches no element: ' + scope };
+  // every element of the page, open shadow roots included (document order, a shadow tree after its host)
+  const deep = (sel, root) => { const out = []; const walk = r => { for (const e of r.querySelectorAll('*')) {
+    if (e.matches(sel)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root || document); return out; };
+  const up = x => x.assignedSlot || x.parentElement || (x.getRootNode && x.getRootNode().host) || null;
+  const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
+    return false; };
+  if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
   const de = document.documentElement, vw = de.clientWidth, vh = window.innerHeight;
-  const inScope = e => !scope || !!e.closest(scope);
   const name = e => (e.tagName + ' ' + (e.getAttribute('aria-label') || e.textContent || '').trim()).slice(0, 40);
   const visible = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
-  const owns = (a, b) => { for (let x = b; x; x = x.parentElement || (x.getRootNode && x.getRootNode().host) || null)
-    if (x === a) return true; return false; };
+  const owns = (a, b) => { for (let x = b; x; x = up(x)) if (x === a) return true; return false; };
   const failing = [], notes = [];
   const overflow = de.scrollWidth - de.clientWidth;
   const beyond = e => { const r = e.getBoundingClientRect(); return r.left < -0.5 || r.right > vw + 0.5; };
   const box = e => { const r = e.getBoundingClientRect(); return [+r.left.toFixed(1), +r.right.toFixed(1), vw]; };
   if (overflow > 0 && !scope) failing.push(['horizontal overflow', overflow]);
   else if (overflow > 0) {
-    const out = [...document.querySelectorAll('body *')].filter(e => inScope(e) && visible(e) && beyond(e));
+    const out = deep('*', document.body).filter(e => inScope(e) && visible(e) && beyond(e));
     if (out.length) failing.push(['horizontal overflow', overflow, 'from ' + out.map(name).slice(0, 5).join('; ')]);
     else notes.push('page overflow ' + overflow + ' px, from no element of the scope: not judged here');
   }
-  for (const e of document.querySelectorAll('a,button,input,select,textarea,summary,[role=button],[tabindex]')) {
+  for (const e of deep('a,button,input,select,textarea,summary,[role=button],[tabindex]')) {
     if (!inScope(e) || !visible(e)) continue;
     const r = e.getBoundingClientRect();
     if (beyond(e)) { failing.push(['beyond the frame', name(e), ...box(e)]); continue; }
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     if (cy < 0 || cy >= vh || getComputedStyle(e).pointerEvents === 'none') continue;
-    const hit = document.elementFromPoint(cx, cy);
+    let hit = document.elementFromPoint(cx, cy);            // into open shadow roots: the element really hit
+    for (let h; hit && hit.shadowRoot && (h = hit.shadowRoot.elementFromPoint(cx, cy)) && h !== hit;) hit = h;
     const label = hit && hit.closest && hit.closest('label');
     if (!hit || !(owns(e, hit) || (label && label.control === e)))
       failing.push(['covered', name(e), hit ? name(hit) : '(nothing)']);
   }
-  for (const e of document.querySelectorAll('body *')) {
+  for (const e of deep('*', document.body)) {
     if (!inScope(e) || !visible(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
     const s = getComputedStyle(e), cut = v => v === 'hidden' || v === 'clip';
     const clamp = s.webkitLineClamp && s.webkitLineClamp !== 'none';
@@ -197,16 +217,22 @@ export function clippingInPage(arg) {
 // the first Tab has moved focus on.
 export function keyboardTargetsInPage(arg) {
   const scope = (arg && arg.scope) || '';
-  if (scope && !document.querySelector(scope)) return { error: 'scope matches no element: ' + scope };
+  // every element of the page, open shadow roots included (document order, a shadow tree after its host)
+  const deep = (sel, root) => { const out = []; const walk = r => { for (const e of r.querySelectorAll('*')) {
+    if (e.matches(sel)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root || document); return out; };
+  const up = x => x.assignedSlot || x.parentElement || (x.getRootNode && x.getRootNode().host) || null;
+  const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
+    return false; };
+  if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
   const sel = 'a[href],button,input,select,textarea,summary,[tabindex],[contenteditable]';
-  const targets = [...document.querySelectorAll(sel)].filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+  const targets = deep(sel).filter(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && !e.disabled && e.tabIndex >= 0; });
   let a = document.activeElement;
   while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
   const st = { ids: new WeakMap(), prev: a && a !== document.body && a !== document.documentElement ? a : null };
   targets.forEach((e, i) => st.ids.set(e, i));
   globalThis[Symbol.for('aas-ui-measure')] = st;
-  return { targets: targets.map(e => ({ el: e.outerHTML.slice(0, 60), scoped: !scope || !!e.closest(scope) })) };
+  return { targets: targets.map(e => ({ el: e.outerHTML.slice(0, 60), scoped: inScope(e) })) };
 }
 
 // One step after a Tab press: the focused element and its look, and the look of the element focused before, now
@@ -276,7 +302,7 @@ export async function keyboardStepInPage() {
   return step;
 }
 
-// Running animations and transitions that move something (after a reload under reduced motion).
+// Running animations and transitions that move something (under reduced motion).
 export function movingInPage() {
   const meta = new Set(['offset', 'computedOffset', 'easing', 'composite']);     // keyframe fields, not properties
   const moves = k => Object.keys(k).some(p => !meta.has(p) &&
@@ -285,6 +311,35 @@ export function movingInPage() {
       a.effect.getKeyframes().some(moves))
     .map(a => (a.animationName || a.transitionProperty || 'animation') + ' on ' +
       ((a.effect.target && a.effect.target.outerHTML) || '').slice(0, 50));
+}
+
+// text-scale: the root font size times `factor` (inline, !important) at the same viewport width, and which text
+// grew; `restore` puts the root's own inline font size back.
+export function textScaleInPage(arg) {
+  const key = Symbol.for('aas-ui-measure-text'), de = document.documentElement;
+  if (arg && arg.restore) {
+    const st = globalThis[key];
+    if (st) { de.style.setProperty('font-size', st.value, st.priority); delete globalThis[key]; }
+    return {};
+  }
+  const scope = (arg && arg.scope) || '', factor = (arg && arg.factor) || 2;
+  const deep = (sel, root) => { const out = []; const walk = r => { for (const e of r.querySelectorAll('*')) {
+    if (e.matches(sel)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } }; walk(root || document); return out; };
+  const up = x => x.assignedSlot || x.parentElement || (x.getRootNode && x.getRootNode().host) || null;
+  const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
+    return false; };
+  if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
+  const texts = deep('*', document.body).filter(e => inScope(e) && e.getClientRects().length &&
+    [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()));
+  const size = e => parseFloat(getComputedStyle(e).fontSize);
+  const before = texts.map(size), root = size(de);
+  if (!globalThis[key])
+    globalThis[key] = { value: de.style.getPropertyValue('font-size'), priority: de.style.getPropertyPriority('font-size') };
+  de.style.setProperty('font-size', root * factor + 'px', 'important');
+  const fixed = texts.filter((e, i) => size(e) < before[i] * (1 + (factor - 1) * 0.75))
+    .map(e => (e.tagName + ' ' + e.textContent.trim()).slice(0, 40));
+  return { root: [root, size(de)], texts: texts.length, grew: texts.length - fixed.length, fixed: fixed.slice(0, 10),
+           fixedCount: fixed.length };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -299,7 +354,7 @@ export function report(failing, opts = {}) {
   return failing;
 }
 
-async function keyboard(page, scope, log, settleMs) {
+async function keyboard(page, scope, log, settleMs, reload) {
   const t = await page.evaluate(keyboardTargetsInPage, { scope });
   if (t.error) return [['scope', t.error]];
   const targets = t.targets, steps = [];
@@ -334,18 +389,27 @@ async function keyboard(page, scope, log, settleMs) {
     else if (on.get(s.key) === off.get(s.key)) failing.push(['no visible focus', s.el]);
     if (s.tabindex > 0) failing.push(['tabindex above 0', s.el]);
   });
+  // reduced motion on the page as it is (no reload); with `reload` (the command line) once more from a fresh load
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.reload();
-  await page.waitForTimeout(Math.max(1000, settleMs || 0));
-  const moving = await page.evaluate(movingInPage);
+  const moving = new Set();
+  try {
+    for (const fresh of reload ? [false, true] : [false]) {
+      if (fresh) await reload();
+      await page.waitForTimeout(Math.max(1000, settleMs || 0));
+      (await page.evaluate(movingInPage)).forEach(m => moving.add(m));
+      log(`reduced motion: checked ${fresh ? 'after a reload' : 'in place'}`);
+    }
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+  }
   moving.forEach(m => failing.push(['moves under reduced motion', m]));
-  await page.emulateMedia({ reducedMotion: null });
   return failing;
 }
 
 // One measure on a Playwright page: prints and returns the failing list (empty on pass).
 // opts: scope (CSS selector of the touched component), log (a function taking one line; default console.log),
-// exitCode (false: leave process.exitCode alone, for a test runner), settle (ms to wait after the reload).
+// exitCode (false: leave process.exitCode alone, for a test runner), settle (ms to let the page settle), reload (an
+// async function that reloads the page and brings it back to the state measured; never called without it).
 export async function measure(page, item, opts = {}) {
   const log = opts.log || (l => console.log(l));
   const scope = opts.scope || '';
@@ -377,7 +441,24 @@ export async function measure(page, item, opts = {}) {
     if (!r.error) r.notes.forEach(n => log(n));
     failing = r.error ? [['clipping', r.error]] : r.failing;
   } else if (item === 'keyboard') {
-    failing = await keyboard(page, scope, log, opts.settle);
+    failing = await keyboard(page, scope, log, opts.settle, opts.reload);
+  } else if (item === 'text-scale') {
+    const t = await page.evaluate(textScaleInPage, { scope, factor: 2 });
+    if (t.error) failing = [['text-scale', t.error]];
+    else {
+      try {
+        log(`text-scale: root font size ${t.root[0]}px -> ${t.root[1]}px at the same viewport width; text grew in ` +
+            `${t.grew} of ${t.texts} elements`);
+        if (t.fixedCount) log(`text-scale: did not grow (fixed sizes): ${t.fixedCount}: ${t.fixed.join('; ')}`);
+        await page.waitForTimeout(Math.max(300, opts.settle || 0));
+        const r = await page.evaluate(clippingInPage, { scope });
+        if (!r.error) r.notes.forEach(n => log(n));
+        failing = r.error ? [['clipping', r.error]] : r.failing;
+        if (!t.grew) failing.push(['text-scale', 'no text grew: 200% text was not shown']);
+      } finally {
+        await page.evaluate(textScaleInPage, { restore: true });
+      }
+    }
   } else {
     throw new Error(`unknown item ${JSON.stringify(item)}: one of ${ITEMS.join(', ')}`);
   }
@@ -438,15 +519,19 @@ export async function main(argv) {
     const ctx = await browser.newContext({ viewport: { width: o.width, height: o.height }, deviceScaleFactor: o.zoom,
                                            colorScheme: o.colorScheme, locale: o.locale });
     const page = await ctx.newPage();
+    const ready = async () => {             // after the load and after any reload: the same state measured
+      if (o.dir) await page.evaluate(d => { document.documentElement.dir = d; }, o.dir);
+      if (o.waitFor) await page.waitForSelector(o.waitFor, { state: 'visible' });
+      await page.waitForTimeout(o.settle);
+    };
     const res = await page.goto(o.url, { waitUntil: 'load' });
     if (res && !res.ok()) throw new Error(`the page answered ${res.status()}`);
-    if (o.dir) await page.evaluate(d => { document.documentElement.dir = d; }, o.dir);
-    if (o.waitFor) await page.waitForSelector(o.waitFor, { state: 'visible' });
-    await page.waitForTimeout(o.settle);
+    await ready();
     console.log(`ui_measure: ${o.item} url=${o.url} viewport=${o.width}x${o.height} zoom=${o.zoom}` +
                 ` color-scheme=${o.colorScheme || 'default'} dir=${o.dir || 'page'} locale=${o.locale || 'default'}` +
                 ` scope=${o.scope || 'page'}`);
-    const failing = await measure(page, o.item, { scope: o.scope, settle: o.settle, exitCode: false });
+    const reload = async () => { await page.reload({ waitUntil: 'load' }); await ready(); };
+    const failing = await measure(page, o.item, { scope: o.scope, settle: o.settle, exitCode: false, reload });
     return failing.length ? 1 : 0;
   } catch (e) {
     console.error('ui_measure: could not measure: ' + (e && e.message ? e.message.split('\n')[0] : e));

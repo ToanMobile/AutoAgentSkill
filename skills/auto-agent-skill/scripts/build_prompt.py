@@ -14,7 +14,7 @@ Usage:
   (each also takes --until <line index>: read only the journal lines before it)
   build_prompt.py area-evidence-block --receipt "$G/receipt.txt" --ev "$EV" > "$W/io/area-evidence.txt"
 
-`area-evidence-block` (R5, round 9) prints the AREA_EVIDENCE block body
+`area-evidence-block` prints the AREA_EVIDENCE block body
 (reviewers.md step 1): for each prod-<AREA>-<n>.log and
 prod-<AREA>-unavailable.log the receipt's `area evidence:` line lists, in its
 order, the line `== <file name>`, then `command: <the run_logged: cmd= of the
@@ -47,7 +47,7 @@ Importable API, without side effects: request_block(journal_lines,
 until=None), spec_block(journal_lines, until=None),
 decisions_block(journal_lines, until=None) (`journal_lines`: the journal text
 or the list of its lines; `until`: a line index as `_journal.lines_of(text)`
-counts: split on LF only, R8), request_changing(line) -> bool (S1: a `request:` line, a `steer:`
+counts: split on LF only), request_changing(line) -> bool (S1: a `request:` line, a `steer:`
 other than `land=`, an `unblocked:` that is no approval or resume; a raw line
 or a (prefix, text) pair; a `spec:` line is the caller's own check),
 call_index(journal_lines, run=None, answer=None) -> the index of the newest
@@ -451,7 +451,7 @@ def receipt_tier_s(blocks):
 
 
 def plan_docs_tier_s(blocks, selfcheck_tier=None):
-    """G4 (round 9, D2): True when the SPEC block says `kind=docs` and every ```json object of the PLAN block says
+    """True when the SPEC block says `kind=docs` and every ```json object of the PLAN block says
     kind docs and tier S (and so does the selfcheck's computed tier, when given). A plan reaches a challenger only
     after check_plan.py selfcheck passes, which holds the plan's tier to the computed one: S only when every
     changed file is a safe doc, and a docs-only adopted PR is not promoted (check_plan.py). Such a plan has no AC."""
@@ -714,7 +714,7 @@ def station_checks(station, blocks, selfcheck=None, need_selfcheck=True):
 
 # ---- the shared API: other scripts rebuild a prompt and build REQUEST and SPEC exactly as the CLI does ----------
 
-# G1 (round 9): the journal's one prefix list and entry reader live in _journal.py; these names stay for importers.
+# The journal's one prefix list and entry reader live in _journal.py; these names stay for importers.
 JOURNAL_STAMP = _journal.JOURNAL_STAMP
 JOURNAL_ENTRY = _journal.JOURNAL_ENTRY
 JOURNAL_PREFIXES = _journal.JOURNAL_PREFIXES
@@ -763,7 +763,7 @@ def is_land_steer(text):
 def journal_slice(journal_lines, until=None):
     """The journal text of `journal_lines` (the whole text, or a list of its lines) up to, not including, line
     index `until` (0-based, as `_journal.lines_of(text)` counts, which is `text.splitlines()` for a journal whose only
-    line breaks are LF and CRLF; None: every line). R8 (round 9): split on LF only."""
+    line breaks are LF and CRLF; None: every line)."""
     lines = _journal.lines_of(journal_lines) if isinstance(journal_lines, str) else [str(x) for x in journal_lines]
     if until is not None:
         if isinstance(until, bool) or not isinstance(until, int) or until < 0:
@@ -806,7 +806,7 @@ def request_block(journal_lines, until=None):
     request = next((text for prefix, text in entries if prefix == "request"), None)
     if request is None:
         raise ValueError("the journal has no `request:` line")
-    # E2E minor 8 (round 9): a kept line that repeats a line already in the block (the landing words `merge #60` as
+    # A kept line that repeats a line already in the block (the landing words `merge #60` as
     # both the request and its words steer) is shown once.
     lines, seen = [request], {" ".join(request.split())}
     for prefix, text in entries:
@@ -818,7 +818,7 @@ def request_block(journal_lines, until=None):
 
 def spec_block(journal_lines, until=None):
     """The SPEC block body: the text of the newest `spec:` line (before line `until`, when given), unchanged,
-    without its time stamp and its prefix (its `bugfix=y|n` and `request_ref=` fields included, R1, R4).
+    without its time stamp and its prefix (its `bugfix=y|n` and `request_ref=` fields included).
     ValueError when the journal has no `spec:` line."""
     specs = [text for prefix, text in journal_entries(journal_slice(journal_lines, until)) if prefix == "spec"]
     if not specs:
@@ -830,7 +830,7 @@ def call_index(journal_lines, run=None, answer=None):
     """The line index (as `_journal.lines_of(text)` counts) of the newest `call:` line whose `run=` is `run` (compared
     as real paths, a trailing `/` aside) or whose evidence file has the base name of `answer`; None when there is
     none. Give it to request_block(..., until=) to rebuild the REQUEST that call was sent. Only a line that opens an
-    entry counts (R8, round 9: a continuation line holding `call:` is no call)."""
+    entry counts (a continuation line holding `call:` is no call)."""
     lines = _journal.lines_of(journal_lines) if isinstance(journal_lines, str) else [str(x) for x in journal_lines]
     want_run = os.path.realpath(str(run).rstrip("/")) if run else None
     want_answer = os.path.basename(str(answer)) if answer else None
@@ -1067,7 +1067,7 @@ def journal_command(command, argv, function):
         print(f"error: usage: build_prompt.py {command} --journal FILE [--until <line index>]", file=sys.stderr)
         return 1
     try:
-        text = _journal.read_journal(argv[1])     # R8 (round 9): newline="", split on "\n" only
+        text = _journal.read_journal(argv[1])     # newline="", split on "\n" only
         if text is None:
             read(argv[1], "journal")                # the error of an unreadable file
         body = function(text, until)
@@ -1083,7 +1083,7 @@ AREA_EXCERPT = 100
 
 
 def area_evidence_block(receipt_text, ev):
-    """R5 (round 9): the AREA_EVIDENCE block body for the files the receipt's `area evidence:` line lists (see the
+    """The AREA_EVIDENCE block body for the files the receipt's `area evidence:` line lists (see the
     module text). As check_review.py does, a receipt with no `area evidence:` line is read whole. ValueError when it
     lists none or a file cannot be read."""
     line = next((l.strip() for l in receipt_text.splitlines() if l.strip().startswith("area evidence:")), receipt_text)

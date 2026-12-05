@@ -145,24 +145,23 @@ def sec_002(path, text):
     return bool(sec_002_values(path, text))
 
 
-# ---- a secret-like value in free text (journal, memory, retro; G2, round 9) ------------------------------------
+# ---- a secret-like value in free text (journal, memory, retro) ---------------------------------------------------
 # SEC-002's unquoted form anywhere in a line (the gate reads it only at the start of a config-file line): a
 # secret-like name, `=`, `=>` or `:`, then a value of 4 or more characters (`password=hunter22`, `token: abcd1234`).
-# memory.py and retro.py had their own copy of this rule; this is the one copy.
 BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[\"'`]?[ \t]*(?:=>|[:=])"
                          r"[ \t]*[`'\"]?(?P<val>[^\s'\"`,;]{4,})")
-# SA m24 (round 9): a quoted value of any number of words (SEC-002's quoted form stops at two), back-ticks included:
+# A quoted value of any number of words (SEC-002's quoted form stops at two), back-ticks included:
 # `password = "correct horse battery"`, ``token: `ghp_abcdefgh12` ``.
 QUOTED_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + SECRET_WORD + r"[\w.-]*)[\"'`]?[ \t]*(?:=>|[:=])"
                            r"[ \t]*(?P<q>[\"'`])(?P<val>[^\"'`\n]{4,}?)(?P=q)")
-# SA m24: a value given in prose, `the password is hunter22`, `api key was abcd1234`. A word that only says what the
+# A value given in prose, `the password is hunter22`, `api key was abcd1234`. A word that only says what the
 # secret is like (`the token is expired`, `password is required`, `the secret is too short`) is no value.
 PROSE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>password|passwd|passphrase|secret|token|api[ _-]?key)s?"
                           r"[ \t]+(?:is|was)[ \t]+[`'\"]?(?P<val>[^\s'\"`,;]{4,})")
-# SA m24: the same, its value quoted, any number of words: `the password is "correct horse battery"`.
+# The same, its value quoted, any number of words: `the password is "correct horse battery"`.
 PROSE_QUOTED = re.compile(r"(?i)(?<![\w.-])(?P<key>password|passwd|passphrase|secret|token|api[ _-]?key)s?"
                           r"[ \t]+(?:is|was)[ \t]+(?P<q>[\"'`])(?P<val>[^\"'`\n]{4,}?)(?P=q)")
-# SA m24: `password: must be 8 chars` is a sentence, not a value: after a bare `:` (never `=`), a word of
+# `password: must be 8 chars` is a sentence, not a value: after a bare `:` (never `=`), a word of
 # PROSE_NOT_VALUE or of PROSE_VERBS that more words follow is no value. `token: abcd1234` stays a value.
 PROSE_VERBS = {"must", "should", "shall", "needs", "need", "can", "cannot", "will", "would", "may", "might", "has",
                "have", "had", "not", "is", "was", "are", "were", "be", "goes", "comes", "lives"}
@@ -195,18 +194,18 @@ def secret_spans(text):
             continue
         if "=" not in text[m.end("key"):m.start("val")] and value.lower() in (PROSE_VERBS | PROSE_NOT_VALUE) and \
                 re.match(r"[ \t]+[A-Za-z0-9]", text[m.end("val"):]):
-            continue                              # SA m24: `password: must be 8 chars` (a sentence)
+            continue                              # `password: must be 8 chars` (a sentence)
         if secret_name(m.group("key")) and len(value) >= 4:
             spans.append((m.start("val"), m.start("val") + len(value)))
-    for m in QUOTED_SECRET.finditer(text):        # SA m24: a quoted value of any number of words
+    for m in QUOTED_SECRET.finditer(text):        # a quoted value of any number of words
         value = m.group("val").strip()
         if value and not not_a_value(value) and secret_name(m.group("key")):
             spans.append(m.span("val"))
-    for m in PROSE_QUOTED.finditer(text):         # SA m24: `the password is "correct horse battery"`
+    for m in PROSE_QUOTED.finditer(text):         # `the password is "correct horse battery"`
         value = m.group("val").strip()
         if value and not not_a_value(value):
             spans.append(m.span("val"))
-    for m in PROSE_SECRET.finditer(text):         # SA m24: `the password is hunter22`
+    for m in PROSE_SECRET.finditer(text):         # `the password is hunter22`
         raw = m.group("val")
         value = raw.rstrip(".)]}:!?")
         word = value.lower()
@@ -328,7 +327,7 @@ CLEAN_NAMES = (
     "DEVELOPER_DIR", "SDKROOT", "DOTNET_ROOT", "FLUTTER_ROOT", "PUB_CACHE", "GEM_HOME", "GEM_PATH",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "MAESTRO_CLI_NO_ANALYTICS", "MAESTRO_DRIVER_STARTUP_TIMEOUT",
-    # E2E minor 22 (round 9): kept when set, so a Python gate run writes no __pycache__ into the worktree (DIRTY)
+    # kept when set, so a Python gate run writes no __pycache__ into the worktree (DIRTY)
     "PYTHONDONTWRITEBYTECODE",
 )
 # Always set in the clean environment, after everything else.

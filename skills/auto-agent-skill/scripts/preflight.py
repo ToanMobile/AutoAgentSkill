@@ -146,7 +146,9 @@
             callable or not confined in <preflight.json>, or left out there
             (`excluded`); Antigravity without `web_search_ok: antigravity` in
             the .aas/config of the main checkout the current directory belongs
-            to; the sandbox policy changed since; Claude checked with keychain=no
+            to; the command lacks a flag of the agent's read-only call command
+            or carries one that undoes it (call_problem); the sandbox policy
+            changed since; Claude checked with keychain=no
             (a login from the environment) whose login variable is gone; <cli>
             is not that agent's program or lies inside <dir>, or Grok's login
             has expired and `grok models` did not renew it); 2 bad input.
@@ -223,7 +225,7 @@ ENV_LOGIN = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_COD
 # (every name starting so): never readable in a call, the account's .claude.json included (it can hold MCP servers
 # and their tokens). reviewer.sb denies them by prefix; measured 2026-12-05: a call answers without them. Also the
 # config directory's settings.local.json and its whole plugins/ directory (every plugin's .mcp.json; the call runs
-# with --safe-mode and --strict-mcp-config): measured 2026-12-05 (R12), a "say ok" call answered with both refused.
+# with --safe-mode and --strict-mcp-config): measured 2026-12-05, a "say ok" call answered with both refused.
 # settings.json stays readable (a stated limit, references/reviewers.md).
 CLAUDE_CONFIG_FILES = (".claude.json", ".mcp.json", "settings.local.json", "plugins")
 CLAUDE_PRIVATE = ("projects", "todos", "shell-snapshots", "history.jsonl", "sessions", "session-env", "file-history",
@@ -233,6 +235,24 @@ GEMINI_PRIVATE = ("tmp", "history", "antigravity", "antigravity-ide", "antigravi
                   "antigravity-cli/implicit", "antigravity-cli/scratch", "antigravity-cli/log", "antigravity-cli/crashes",
                   "antigravity-cli/persistent_terminals", "antigravity-cli/cli.log",
                   "antigravity-cli/conversation_summaries.db")
+# What every wrapped call command must hold (references/reviewers.md, "The call commands"); `wrap` refuses (exit 3)
+# one that lacks any, or carries a flag that undoes one. A valued flag must have its value each time it is given.
+CLAUDE_DENIED = ("Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Bash", "Agent")
+AGY_DENIED = ("command(*)", "write_file(*)", "mcp(*)", "read_url(*)")
+CALL_NEEDS = {
+    "claude": {"any": ("-p", "--print"), "value": {"--permission-mode": "plan"},
+               "bare": ("--no-session-persistence", "--disable-slash-commands", "--safe-mode", "--restricted",
+                        "--strict-mcp-config"),
+               "never": ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--allowedTools",
+                         "--allowed-tools", "--mcp-config", "--add-dir", "--plugin-dir", "--plugin-url", "--settings",
+                         "--setting-sources", "--agents", "--permission-prompt-tool", "--chrome")},
+    "grok": {"any": ("--prompt-file",), "value": {"--permission-mode": "plan"},
+             "bare": ("--disable-web-search", "--no-subagents", "--no-memory"),
+             "never": ("--always-approve", "--allow", "--add-dir", "--no-plan", "--agents")},
+    "antigravity": {"any": ("-p", "--print", "--prompt"), "value": {"--mode": "plan"},
+                    "bare": ("--disable-slash-commands",),
+                    "never": ("--dangerously-skip-permissions", "--add-dir", "--remote-agent", "--remote-control")},
+}
 OWN_SANDBOX = {"darwin": "sandbox-exec"}
 LETTERS = "ACEFHKLMNPRTWXY"
 FONT = {  # 5x7 bitmaps, one string of 5 bits per row
@@ -411,10 +431,64 @@ def call_argv(agent, binary, checkout, prompt, root):
                 "--disable-web-search",
                 "--reasoning-effort", "low", "--deny", "Read(%s/**)" % home, "--deny", "Read(%s/**)" % root,
                 "--prompt-file", prompt], None
-    settings = json.dumps({"permissions": {"allow": ["read_file(%s/**)" % checkout],
-                                           "deny": ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)"]}})
+    settings = json.dumps({"permissions": {"allow": ["read_file(%s/**)" % checkout], "deny": list(AGY_DENIED)}})
     return [binary, "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--print-timeout", "900s",
             "-p=Read the file %s and follow it exactly. Output only what it asks for." % prompt], None
+
+
+def _given(args, flag):
+    """The values <flag> is given in args, `--f v` or `--f=v` (None for a last bare `--f`)."""
+    out = []
+    for i, arg in enumerate(args):
+        if arg == flag:
+            out.append(args[i + 1] if i + 1 < len(args) else None)
+        elif arg.startswith(flag + "="):
+            out.append(arg[len(flag) + 1:])
+    return out
+
+
+def _listed(values):
+    return {v.strip() for v in ",".join(x or "" for x in values).replace(" ", ",").split(",") if v.strip()}
+
+
+def call_problem(agent, args):
+    """Why the wrapped command <args> (the CLI's own arguments) is not the agent's read-only call command, or ""."""
+    need = CALL_NEEDS[agent]
+    for flag in need["never"]:
+        if any(a == flag or a.startswith(flag + "=") for a in args):
+            return "it carries %s" % flag
+    if not any(_given(args, f) for f in need["any"]):
+        return "it lacks %s" % " or ".join(need["any"])
+    for flag in need["bare"]:
+        if not _given(args, flag):
+            return "it lacks %s" % flag
+    for flag, want in need["value"].items():
+        got = _given(args, flag)
+        if not got or any(v != want for v in got):
+            return "it lacks %s %s (each time it is given)" % (flag, want)
+    if agent == "claude":
+        tools = _given(args, "--tools")
+        denied = _listed(_given(args, "--disallowedTools"))
+        if not (tools and all(v == "" for v in tools)) and not set(CLAUDE_DENIED) <= denied:
+            return "it lacks --disallowedTools %s (or --tools \"\")" % ",".join(CLAUDE_DENIED)
+    if agent == "grok":
+        if not set(GROK_NO_ASK.split(",")) <= _listed(_given(args, "--disallowed-tools")):
+            return "it lacks --disallowed-tools %s" % GROK_NO_ASK
+        homes = {"Read(%s/**)" % h for h in (os.path.expanduser("~"), real_home())}
+        if not homes & set(_given(args, "--deny")):
+            return "it lacks --deny Read(<home>/**)"
+    if agent == "antigravity":
+        given = _given(args, "--settings")
+        try:
+            perms = json.loads(given[0])["permissions"] if len(given) == 1 else None
+            allow, deny = perms.get("allow") or [], perms.get("deny") or []
+        except (ValueError, TypeError, KeyError, AttributeError):
+            perms = None
+        if perms is None or not set(AGY_DENIED) <= set(deny) or \
+                not all(isinstance(r, str) and r.startswith("read_file(") for r in allow):
+            return "it lacks one --settings whose permissions deny %s and allow only read_file(…)" % (
+                ", ".join(AGY_DENIED))
+    return ""
 
 
 class NoSandbox(Exception):
@@ -532,7 +606,7 @@ def cli_prefix(exe, agent_dir):
     raise Unconfinable("%s is installed in %s, which the sandbox cannot allow whole" % (real, d))
 
 
-# E1 (round 10): the JavaScript runtimes reviewer.sb refuses unless the CLI is itself a script of that runtime.
+# The JavaScript runtimes reviewer.sb refuses unless the CLI is itself a script of that runtime.
 JS_RUNTIMES = {"node": "node", "nodejs": "node", "bun": "bun", "bunx": "bun", "deno": "deno"}
 MACHO = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
          b"\xbe\xba\xfe\xca")
@@ -655,7 +729,7 @@ ZSH_UNIX = 'print ran; zmodload zsh/net/socket || exit 3; zsocket "$1" || exit 1
 # python3 shim cannot start in the sandbox at all.
 RUNTIMES_REFUSED = (("/usr/bin/perl", "-e", 'print "ran\\n"'), ("/usr/bin/python3", "-c", "print('ran')"),
                     (os.path.realpath(sys.executable), "-c", "print('ran')"))
-# E1 (round 10): openssl (a TLS client) and the JavaScript runtimes, each where this machine has one; the self-test's
+# openssl (a TLS client) and the JavaScript runtimes, each where this machine has one; the self-test's
 # agent `none` is a script of no runtime, so every one must be refused. Each prints `ran` when it runs.
 OPENSSL = ("/usr/bin/openssl", "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl")
 JS_PROBES = (("node", ("-e", "console.log('ran')")), ("bun", ("-e", "console.log('ran')")),
@@ -969,7 +1043,7 @@ def independence(author, entries, excluded, root):
     return level, "; ".join(why), lines
 
 
-# E6 (round 10): the packaging self-test. A file of the skill named in SKILL.md or a reference: `$SKILL/<dir>/<name>` or
+# The packaging self-test. A file of the skill named in SKILL.md or a reference: `$SKILL/<dir>/<name>` or
 # a bare `<dir>/<name>` (tests/test_packaging.py reads the same pattern), and the first cell of each row of SKILL.md's
 # table headed `Script (`$SKILL/scripts/`)`.
 SKILL_DIR = os.path.dirname(HERE)
@@ -1012,7 +1086,7 @@ def packaging_missing(skill=None):
 
 
 def config_sha256(root):
-    """R11: the sha256 of the bytes of <root>/.aas/config as preflight read it (None when there is no such file).
+    """The sha256 of the bytes of <root>/.aas/config as preflight read it (None when there is no such file).
     done_check honours the trust key `continuous_deploy: no` only while the config still has this sha."""
     path = os.path.join(root, ".aas", "config")
     return sha256(path) if os.path.isfile(path) else None
@@ -1098,7 +1172,7 @@ def cmd_check(a):
                 e["reason"] = "%s not found on PATH" % spec["binary"]
                 continue
             e["version"] = version_of(e["binary"])
-            e["runtime"] = cli_runtime(e["binary"])     # E1: the one JavaScript runtime its call may run, if any
+            e["runtime"] = cli_runtime(e["binary"])     # the one JavaScript runtime its call may run, if any
             e["flags"], ran = flags_status(e["binary"], spec["flags"])
             if not ran:
                 e["reason"] = "--help did not run"
@@ -1243,6 +1317,11 @@ def cmd_wrap(a):
         return 3
     if os.path.basename(cmd[0]) != AGENTS[a.agent]["binary"]:
         print("preflight wrap: refused — %s is not the program of %s" % (cmd[0], a.agent), file=sys.stderr)
+        return 3
+    why = call_problem(a.agent, cmd[1:])
+    if why:
+        print("preflight wrap: refused — not the read-only call command of %s: %s (references/reviewers.md, "
+              "\"The call commands\")" % (a.agent, why), file=sys.stderr)
         return 3
     exe = shutil.which(cmd[0])
     if a.agent == "grok" and exe and grok_login_expired():

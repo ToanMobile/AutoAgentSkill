@@ -5,7 +5,7 @@ Usage:
   check_review.py check --answer FILE --run-dir DIR --diff NUMBERED_DIFF --receipt FILE --spec FILE --request FILE
                         --mechanical N --prompt FILE --plan FILE [--request-ref FILE]... [--signatures FILE]
                         --journal FILE [--derived-signatures FILE] [--callers FILE]
-                        [--prior N --prior-findings FILE --prior-severity F<n>=P0|P1|P2 ...] [--proof-dir DIR]
+                        [--previous FILE ... --prior-findings FILE [--prior N]] [--proof-dir DIR]
                         [--images-answer FILE --images-run-dir DIR --images-prompt FILE] [--visual-mismatch REASON]
                         [--ev DIR] [--repo DIR [--base SHA] [--head SHA]] [--mobile] [--ext-pay-requested SENTENCE]
                         [--first FILE] [--agent NAME] [--provider NAME] [--model NAME] [--stand-in]
@@ -16,6 +16,7 @@ Usage:
   check_review.py verdict --answer FILE --run-dir DIR --receipt FILE --head SHA --diff FINGERPRINT
                         --numbered-diff FILE --ci-file FILE --prompt FILE [--repo DIR] [--first FILE]
   check_review.py plan-lists --plan FILE --diff NUMBERED_DIFF [--signatures FILE] [--derived-signatures FILE]
+  check_review.py prior-findings --previous FILE [--previous FILE ...]
 
 `plan-lists` prints the review's PLAN_LISTS block (reviewers.md step 1): three
 heading lines, `## Files the plan names that the diff does not touch` (the
@@ -59,15 +60,15 @@ defines.
     recorded in `<run dir>/prompt` (any of its lines) or `<run dir>/stdin`,
     and it must hold, as build_prompt.py wrote them (inline, or spilled with
     the same sha256): --diff as its DIFF block, --spec as SPEC, --request as
-    REQUEST, each --request-ref as a REQUEST_REF[_<n>] block (R4: when the
+    REQUEST, each --request-ref as a REQUEST_REF[_<n>] block (when the
     spec has `request_ref=<file> sha256=<hash>`, each such reference needs
     its own --request-ref, the file with that sha256 or a copy with that
     file's name, e.g. the redacted one under $W/io/; none given is exit 2),
     an AREA_EVIDENCE[_<n>] block naming each prod-<AREA>-*.log the receipt's
     `area evidence:` line lists (else exit 2), and a RECEIPT
     block that begins with --receipt; PLAN = --plan (the plan file,
-    unchanged); PRIOR_FINDINGS = --prior-findings, exactly when --prior is
-    given. A spilled block must be, under the run's recorded `cwd`, the file
+    unchanged); PRIOR_FINDINGS = --prior-findings, exactly when --previous
+    holds a finding. A spilled block must be, under the run's recorded `cwd`, the file
     `.aas/blocks/<NAME>.txt` with the size and sha256 its note gives. The
     output also records `request_sha256`, `spec_sha256`, `request_ref_sha256`
     (a list, one per --request-ref, in order) and `prior_findings_sha256`:
@@ -75,10 +76,10 @@ defines.
     build_prompt.prompt_block). done_check.py compares `request_sha256` and
     `spec_sha256` with build_prompt.request_block / spec_block of the
     journal, and `request_ref_sha256` with the REQUEST_REF bodies of the
-    spec line's `request_ref=` files (R4); this script itself only binds each
+    spec line's `request_ref=` files; this script itself only binds each
     --request-ref to the prompt and to the spec line (above). For a re-run by done_check.py it records the call: `argv`
     (its arguments as given), `inputs_sha256` ({each argument that names a
-    file: its sha256}), `ext_pay_requested`, `prior_severity`, `callers_file`
+    file: its sha256}), `ext_pay_requested`, `prior_severity` and `previous`, `callers_file`
     and `callers_sha256`, `signatures_sha256`, `derived_signatures_sha256`,
     `proof_dir` and `mobile`. The prompt must also be, byte for byte, what
     build_prompt.rebuild writes for its blocks (station review, the seat's
@@ -113,7 +114,7 @@ defines.
     unless the receipt says `tier: S`); `ORACLE-RED` when the receipt
     carries `behavioral_red_unproven`; `BEHAVIOUR-CHANGE` when the receipt's
     kind is refactor or config; `PLAN-OMISSION` and `DIFF-SCOPE` on every
-    tier (r10 A1: every review prompt carries the approved plan as its PLAN
+    tier (every review prompt carries the approved plan as its PLAN
     block, tier XS and S included, and --plan is always given); `PLAN-TEST` and `PLAN-COMPLETENESS` on tier XS (a `yes`: a hunk
     line or `path:1`; a `no`: a hunk line); `ROOT-CAUSE` on a bug fix
     (`bugfix=y` on the SPEC, or a `root_cause:` entry anywhere in --journal; a
@@ -129,7 +130,7 @@ defines.
     An answer for a PROD, UI or STORE item of those tables that was not
     asked (an area the task does not have) is not an unknown ID: a `no` is
     listed in `ignored_items`; a `yes` is a finding at the item's severity.
-    ROOT-CAUSE (R1) is required when the SPEC says `bugfix=y` or the journal
+    ROOT-CAUSE is required when the SPEC says `bugfix=y` or the journal
     holds a `root_cause:` entry anywhere (before or after the call; a
     `bugfix=` value other than y or n is exit 2); `merge` refuses a seat
     whose `call:` line a `root_cause:` entry follows (stale) and, on a bug
@@ -142,16 +143,17 @@ defines.
     `not located — <rule>`, a sentence quoted word for word from the request
     (--request and every --request-ref), `image:<file>`,
     `evidence:<file>:<line>` (a file on the receipt, in --ev and named in
-    the AREA_EVIDENCE block(s) of the prompt sent (R5: a file the reviewer
+    the AREA_EVIDENCE block(s) of the prompt sent (a file the reviewer
     was never sent is no evidence), the line within its 100-line excerpt;
     without --ev, such a citation or a receipt that lists a prod-*.log is
     exit 2), `plan:risk_areas` (PROD-ROLLOUT and
     PROD-PRIV only: the area's entry in the plan's JSON `risk_areas`).
   - A `no` needs a citation on: the P0 fixed items and `AC-n` (a hunk line);
     `SPEC-DRIFT` (`AC-1: "<sentence>"; AC-2: …`, one verbatim sentence per
-    AC; on every tier (r10 A4) also `context: "<sentence>"` for each `not
-    covered: "<s>" — context (…)` entry of the SPEC file (check_plan.
-    parse_spec), quoted word for word: without it the `no` is not accepted);
+    AC; on every tier also, for each `not covered: "<s>" — <reason>` entry
+    of the SPEC file whatever its reason (check_plan.parse_spec),
+    `not covered: "<s>"` (or `context: "<s>"`) quoted word for word:
+    without it the `no` is not accepted);
     `PROD-*` (a hunk line, or `evidence:`; when a `prod-<AREA>-<n>.log`
     of the item's area is on the receipt, `evidence:` of that file is
     required); `UI-*` (a hunk line or `image:`).
@@ -173,8 +175,9 @@ defines.
   - Scores: G1..G7 once each, 0..100; under 100 needs a reason; under 95 needs
     a `path:line` in a hunk; exactly 100 needs the `path:line` examined.
     A receipt of tier S skips them (`no_scores`). Tier XS scores exactly G1,
-    G3, G4 and G6 (r10 A3), by the same rules; a standard under 90, or a mean
-    of the four under 95, fails the reviewer (REJECT, `reject_kind` SCORE: with one
+    G3, G4 and G6, plus G2 and G5 when the diff changes a production file
+    (`files_to_look_at`), by the same rules; a standard under 90, or a mean
+    of those scored under 95, fails the reviewer (REJECT, `reject_kind` SCORE: with one
     reviewer nothing can adjudicate it), and `llm_avg` and `effective` stay
     null.
   - `issues`: objects, each with its own id (not a checklist or standard id),
@@ -213,9 +216,14 @@ defines.
     when the list is missing, else `own`. An entry covers a line when the
     last identifier before `(` of both is the same (`Cart.add_item(x)` and
     `add_item`) and its command contains it.
-  - With --prior N the `prior` list must answer F1..FN, and every one of
-    them needs its original severity: --prior-severity F<n>=P0|P1|P2, once
-    per finding. An `UPHELD` (or unanswered) finding blocks at that
+  - PRIOR_FINDINGS (prior_severities, prior_list, previous_items): one
+    --previous per `audit_rework:` entry since the newest `plan_approved:`
+    (in $EV: `review-merged-w<w>-r<r>.json`, a copy of that round's merged
+    result, or `merge-verdict-r<k>.json` for a BLOCK), each checked against
+    the files that produced it. They give F1..Fn and each one's severity
+    (never the author: --prior-severity is refused); --prior-findings must
+    be what `prior-findings` prints for them, and the `prior` list must
+    answer every F. An `UPHELD` (or unanswered) finding blocks at that
     severity: a P0 counts as a P0, a P1 as a P1. An upheld P2 counts as a
     P1: review.md lets no `UPHELD` entry pass. The `P0` and `P1` counts of
     the output include them; each such finding carries `original_severity`.
@@ -303,11 +311,10 @@ or `image:<file>` naming an image the adjudicating reviewer itself viewed (a
 `base:` citation counts only beside one of these); anything else, or no
 citation, counts as CONCUR.
 A tier S or XS receipt takes one seat (tier XS: not a stand-in, and checked
-with --plan and the XS items and scores of `check`: a seat checked by an
-older check_review.py, without G1 and G6 or without PLAN-OMISSION and
-DIFF-SCOPE, is exit 2); a PASS is `PASS (tier S, one reviewer)` or
-`PASS (tier XS, one reviewer)`, with no merged score (the XS seat's G1, G3, G4
-and G6 are in its `reviewers` entry). A REBUT of an adjudication may cite
+with --plan and the XS items and scores of `check`: a seat without them,
+or without PLAN-OMISSION and DIFF-SCOPE, is exit 2); a PASS is `PASS (tier
+S, one reviewer)` or `PASS (tier XS, one reviewer)`, with no merged score
+(the XS seat's scores are in its `reviewers` entry). A REBUT of an adjudication may cite
 `base:path:line` beside a hunk line: it is checked on the receipt's base.
 --one-independent REASON (with --a only) is the review of reviewers.md,
 "One independent reviewer": the other agent is excluded by policy and no
@@ -389,22 +396,24 @@ ITEM_AREAS = {"PROD-SECRET-EXPOSED": {"OBS", "INFRA", "PRIV", "SEC"}}
 PLAN_CITABLE = {"ROLLOUT", "PRIV"}                         # areas whose `no` may cite plan:risk_areas
 UI_BUILTIN = ["UI-STATES", "UI-A11Y", "UI-ERGO", "UI-TOKENS", "UI-LAYOUT", "UI-COPY", "UI-L10N", "UI-VISUAL", "UI-PROOF"]
 STANDARDS = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
-# A4/R1: a bug fix (`bugfix=y` on the spec, or a `root_cause:` line anywhere in the journal) is asked whether the diff patches a caller
-# instead of the function the root cause names (review.md §5); answered on any other task, a `no` is set aside
+# A bug fix (`bugfix=y` on the spec, or a `root_cause:` line anywhere in the journal) is asked whether the diff patches a
+# caller instead of the function the root cause names (review.md §5); answered on any other task, a `no` is set aside
 ROOT_CAUSE = {"ROOT-CAUSE": "P1"}
-# Tier XS: one reviewer, who also answers two plan items and scores G1, G3, G4 and G6 (review.md §5, §6; r10 A3)
+# Tier XS: one reviewer, who also answers two plan items and scores G1, G3, G4 and G6, plus G2 and G5 when the diff
+# changes a production file (review.md §5, §6)
 XS_ITEMS = {"PLAN-TEST": "P1", "PLAN-COMPLETENESS": "P1"}
 XS_STANDARDS = ["G1", "G3", "G4", "G6"]
+XS_PRODUCTION = ["G2", "G5"]
 XS_FLOOR = 90                                              # each XS standard at least 90 (review.md §9) ...
 XS_MEAN = 95                                               # ... and their mean at least 95: nobody adjudicates it
-PLAN_ITEMS = {"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"}   # r10 A1: every tier (the PLAN block is always sent)
+PLAN_ITEMS = {"PLAN-OMISSION": "P1", "DIFF-SCOPE": "P1"}   # every tier (the PLAN block is always sent)
 LOOK_CAP = 20                                              # review.md §3, §7: over 20 production files, diff_too_large
 OMISSION = {"PLAN-OMISSION", "STUB", *XS_ITEMS}            # plus every AC-n
 NOT_REBUTTABLE = {"ORACLE-RED", "BEHAVIOUR-CHANGE", "SPEC-DRIFT", "PROD-UNDECLARED"}
 DOC_EXT = (".md", ".markdown", ".rst", ".adoc")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 CITE = re.compile(r"^(base:)?(\S+?):(\d+)(?:-(\d+))?(?:\s.*)?$", re.S)
-# A1: the punctuation a citation written in prose sits in, `(src/a.py:40)`, `"src/a.py:40".` or `[src/a.py:40],`. A
+# The punctuation a citation written in prose sits in, `(src/a.py:40)`, `"src/a.py:40".` or `[src/a.py:40],`. A
 # leading `.` is never stripped (`./src/a.py`, `.github/ci.yml` are paths); a token is read as written first.
 CITE_OPEN = "([{<\"'`\u201c\u2018,;:"
 CITE_CLOSE = ")]}>\"'`\u201d\u2019.,;:"
@@ -413,12 +422,12 @@ PASSING = ("Consensus PASS", "PASS after adjudication", "PASS (tier S, one revie
            "PASS (one independent reviewer)")
 EXCERPT = 100                                              # AREA_EVIDENCE shows a file's last 100 lines, numbered from 1
 EFFORTS = ("low", "medium", "high", "xhigh", "max")        # any other value is under low or unknown: refused
-# A3: an answer produced at `low` is transport, never a seat; no call is made at low (review.md §8)
+# An answer produced at `low` is transport, never a seat; no call is made at low (review.md §8)
 LOW_EFFORT = "low"
 
 
 def low_effort_note(agent):
-    """A3: what to do when a seat's only answer ran at low effort (review.md §8, reviewers.md "When an agent cannot be
+    """What to do when a seat's only answer ran at low effort (review.md §8, reviewers.md "When an agent cannot be
     called")."""
     return (f"{agent} answered only at low effort: a low-effort answer is never a review seat (review.md §8); seat "
             "another provider where reviewers.md allows it (\"When an agent cannot be called\"), else write "
@@ -431,6 +440,12 @@ def item_areas(name):
 
 
 AGENT_CLI = {"claude": ("claude", "anthropic"), "grok": ("grok", "xai"), "antigravity": ("agy", "google")}
+AGENT_NAMES = "|".join(AGENT_CLI)
+
+
+def xs_standards(production_files):
+    """The standards a tier XS reviewer scores: G2 and G5 too when the diff changes a production file."""
+    return sorted(XS_STANDARDS + (XS_PRODUCTION if production_files else []), key=STANDARDS.index)
 
 
 def call_of(cmdline):
@@ -512,7 +527,7 @@ def start_of(location):
 
 
 def bare_cite(token):
-    """A1: a citation token without the punctuation of the prose around it: leading `( [ { < " ' ` , ; :` and curly
+    """A citation token without the punctuation of the prose around it: leading `( [ { < " ' ` , ; :` and curly
     quotes, trailing `) ] } > " ' ` . , ; :` and curly quotes (`(src/a.py:40).` -> `src/a.py:40`). A leading `.` stays."""
     return str(token or "").strip().lstrip(CITE_OPEN).rstrip(CITE_CLOSE).strip()
 
@@ -642,8 +657,8 @@ class Context:
             raise BadInput(f"--ev {self.ev} is not a directory")
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
-        self.sent_evidence = None                 # R5 (`check`): the AREA_EVIDENCE text the prompt sent
-        self.promotion, self.context = Promotion(self.plan), []     # round 8: P2 promotion; r10 A4: context sentences
+        self.sent_evidence = None                 # `check`: the AREA_EVIDENCE text the prompt sent
+        self.promotion, self.context = Promotion(self.plan), []     # P2 promotion; the not-covered sentences
         self.proof_dir = args.proof_dir
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
@@ -652,7 +667,7 @@ class Context:
 
     def classify(self, token):
         """One citation token -> (kind, detail). Kinds: hunk, base, head, file1, image, evidence, plan, notlocated, bad.
-        A1: a token is read as written; when that is `bad`, it is read once more without the punctuation around it
+        A token is read as written; when that is `bad`, it is read once more without the punctuation around it
         (bare_cite: `(src/a.py:40)`, `"src/a.py:40".`), and that reading counts when it is not `bad`. Every line it names
         is still checked: only the brackets, quotes and trailing marks of prose are dropped."""
         first = self.classify_one(token)
@@ -695,7 +710,7 @@ class Context:
                 return "bad", f"evidence file {name} is not on the receipt"
             if self.sent_evidence is None or not names_file(self.sent_evidence, name):
                 return "bad", (f"evidence file {name} was not in the AREA_EVIDENCE block of the prompt sent: a reviewer "
-                               "cites only evidence it was given (R5)")
+                               "cites only evidence it was given")
             if not os.path.isfile(os.path.join(self.ev, name)):
                 return "bad", f"evidence file {name} is not in the evidence directory"
             if not match.group(2):
@@ -811,9 +826,9 @@ class Context:
         return {int(label[3:]) for label, text in drift_parts(evidence) if label.startswith("AC-") and self.quoted(text)}
 
     def context_quoted(self, evidence):
-        """SPEC-DRIFT `no` (every tier, r10 A4): the sentences given as `context: "<sentence>"` (whitespace
-        normalised), each as written and without one enclosing pair of quotes. The caller compares them exactly with
-        the SPEC's context sentences, so a sentence that begins or ends with a quote, or a short one, can be quoted."""
+        """SPEC-DRIFT `no`: the sentences given as `not covered: "<sentence>"` (or `context: "<sentence>"`), whitespace
+        normalised, each as written and without one enclosing pair of quotes. The caller compares them exactly with
+        the SPEC's not-covered sentences, so a sentence that begins or ends with a quote, or a short one, can be quoted."""
         found = set()
         for label, text in drift_parts(evidence):
             if label == "context":
@@ -822,12 +837,13 @@ class Context:
 
 
 def drift_parts(evidence):
-    """The parts of a SPEC-DRIFT `no` evidence: [(label, text)], label `AC-<n>` or `context`. An `AC-<n>:` opens a
-    part anywhere (as before); a `context:` only at the start or after a `;`, so a quoted sentence that holds the word
-    is not cut. Each text runs to the next part, without the separators around it."""
+    """The parts of a SPEC-DRIFT `no` evidence: [(label, text)], label `AC-<n>` or `context` (written `not covered:`
+    or `context:`). An `AC-<n>:` opens a part anywhere; the other label only at the start or after a `;`, so a quoted
+    sentence that holds the words is not cut. Each text runs to the next part, without the separators around it."""
     text = str(evidence or "")
     marks = sorted([(m.start(), m.end(), f"AC-{int(m.group(1))}") for m in re.finditer(r"\bAC-(\d+)\s*:", text)]
-                   + [(m.start(1), m.end(), "context") for m in re.finditer(r"(?:^|;)\s*(context)\s*:", text, re.I)])
+                   + [(m.start(1), m.end(), "context")
+                      for m in re.finditer(r"(?:^|;)\s*(context|not\s+covered)\s*:", text, re.I)])
     parts = []
     for k, (start, end, label) in enumerate(marks):
         stop = marks[k + 1][0] if k + 1 < len(marks) else len(text)
@@ -890,7 +906,7 @@ def expected_ids(args, ctx, prod, ui):
     kind = re.search(r"\bkind:\s*([a-z]+)", receipt)
     if kind and kind.group(1) in ("refactor", "config"):
         ids["BEHAVIOUR-CHANGE"] = "P1"
-    if args.plan:                 # r10 A1: required on every tier (required_signatures: --plan is never absent)
+    if args.plan:                 # required on every tier (required_signatures: --plan is never absent)
         ids.update(PLAN_ITEMS)
     if bug_fix(args):
         ids.update(ROOT_CAUSE)
@@ -924,7 +940,7 @@ BUGFIX_FIELD = re.compile(r"(?<![\w.-])bugfix\s*=\s*([^\s|;,]*)", re.I)
 
 
 def bugfix_flag(spec_text, where="the SPEC"):
-    """R1: the spec line's `bugfix=y|n` field: True for y, False for n or no field (done_check.py makes a missing
+    """The spec line's `bugfix=y|n` field: True for y, False for n or no field (done_check.py makes a missing
     field an item). Fail closed: any other value (`bugfix=`, `bugfix=maybe`) is exit 2, and when the field is given
     more than once a single `y` decides."""
     values = [v.strip().lower() for v in BUGFIX_FIELD.findall(str(spec_text or ""))]
@@ -936,9 +952,9 @@ def bugfix_flag(spec_text, where="the SPEC"):
 
 
 def bug_fix(args):
-    """A4, R1: is this task a bug fix for the seat's review? True when the SPEC sent (--spec, bound to the journal's
+    """Is this task a bug fix for the seat's review? True when the SPEC sent (--spec, bound to the journal's
     spec_block before the seat's call) says `bugfix=y`, or when the journal (--journal) holds a non-empty
-    `root_cause:` entry ANYWHERE (build_prompt.journal_entries; SA m16: an entry written after the seat's `call:`
+    `root_cause:` entry ANYWHERE (build_prompt.journal_entries; an entry written after the seat's `call:`
     line counts too, and `merge` then refuses that seat as stale). Fail closed: a journal that cannot be read, a
     build_prompt.py without journal_entries, or a `bugfix=` value other than y or n, is exit 2."""
     spec = getattr(args, "spec", None)
@@ -1075,10 +1091,10 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 problems.append("SPEC-DRIFT: a `no` must quote, for every AC, the sentence of the request it traces to, "
                                 f"word for word: `AC-1: \"<sentence>\"; AC-2: \"<sentence>\"` (missing or not verbatim: {', '.join(missing)})")
             unquoted = [s for s in ctx.context if s not in ctx.context_quoted(evidence)]
-            if unquoted:                      # r10 A4: every tier, every context sentence (review.md §7)
-                problems.append("SPEC-DRIFT: a `no` must also quote, word for word, each context sentence of the "
-                                "SPEC block's `not covered:` list (`— context (…)`) and call it context: "
-                                "`…; context: \"<sentence>\"` (missing: "
+            if unquoted:                      # every tier, every not-covered sentence (review.md §7)
+                problems.append("SPEC-DRIFT: a `no` must also quote, word for word, each `not covered:` sentence of "
+                                "the SPEC block (a context sentence, `restates`, `out of scope per`, any reason): "
+                                "`…; not covered: \"<sentence>\"` (missing: "
                                 + "; ".join(json.dumps(s, ensure_ascii=False) for s in unquoted) + ")")
         elif name.startswith("AC-"):
             if "hunk" not in kinds:
@@ -1205,7 +1221,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             facts["scores"][name] = score
             reason = str(entry.get("deduction_reason", "")).strip()
             cited = [d for k, d in ctx.cites(entry.get("evidence", "")) if k == "hunk"]
-            # A1: a citation inside the reason's prose, its enclosing punctuation dropped (classify reads it bare too)
+            # A citation inside the reason's prose, its enclosing punctuation dropped (classify reads it bare too)
             cited += [d for piece in reason.split(";") for token in re.findall(r"\S+:\d+(?:-\d+)?", piece)
                       for k, d in [ctx.classify(token)] if k == "hunk"]
             if score < 100 and not reason:
@@ -1230,30 +1246,139 @@ def upheld(name, raised, location, verified):
 
 
 def prior_severities(args):
-    """{F<n>: severity} for F1..FN from --prior-severity; every prior finding needs exactly one."""
+    """{F<n>: severity} of the PRIOR_FINDINGS block, read from --previous, never from the author (review.md §3, §8).
+    The journal's `audit_rework:` entries since the newest `plan_approved:` (before this seat's `call:` line) each need
+    one --previous, in order; --prior-findings must be exactly what `prior-findings` prints for them (sent exactly when
+    it holds a finding), and --prior, when given, their number. Anything else is exit 2."""
+    if args.prior_severity:
+        raise BadInput("--prior-severity is not read: each F<k>'s severity comes from --previous (review.md §8)")
     if args.prior < 0:
         raise BadInput("--prior takes the number of PRIOR_FINDINGS entries sent")
-    found = {}
-    for item in args.prior_severity:
-        match = re.fullmatch(r"F0*(\d+)=(P[012])", item.strip(), re.I)
-        if not match:
-            raise BadInput(f"--prior-severity {item}: write F<n>=P0, F<n>=P1 or F<n>=P2")
-        name, severity = f"F{match.group(1)}", match.group(2).upper()
-        if found.get(name, severity) != severity:
-            raise BadInput(f"--prior-severity gives {name} two severities")
-        found[name] = severity
-    wanted = [f"F{n}" for n in range(1, args.prior + 1)]
-    missing = [name for name in wanted if name not in found]
-    if missing:
-        raise BadInput(f"--prior {args.prior} needs the original severity of every prior finding: "
-                       f"add --prior-severity <F>=P0|P1|P2 for {', '.join(missing)}")
-    extra = [name for name in found if name not in wanted]
-    if extra:
-        raise BadInput(f"--prior-severity names {', '.join(extra)}, outside F1..F{args.prior} of --prior {args.prior}")
-    return found
+    bp = builder()
+    lines = journal_lines(args.journal)
+    entries = bp.journal_entries(bp.journal_slice(lines, bp.call_index(lines, run=args.run_dir, answer=args.answer)))
+    rounds = 0
+    for prefix, _ in entries:
+        rounds = 0 if prefix == "plan_approved" else rounds + (prefix == "audit_rework")
+    if len(args.previous) != rounds:
+        raise BadInput(f"the journal has {rounds} `audit_rework:` line(s) since `plan_approved:`, and {len(args.previous)} "
+                       "--previous: pass, in order, the result file of each such round ($EV/review-merged-w<wave>-"
+                       "r<round>.json, or $EV/merge-verdict-r<k>.json for a merge verdict BLOCK)")
+    folder = os.path.dirname(os.path.abspath(args.answer))
+    for path in args.previous:
+        if os.path.dirname(os.path.abspath(path)) != folder:
+            raise BadInput(f"--previous {path}: pass the file in $EV ({folder}), beside the answer")
+    found = prior_list(args.previous)
+    if args.prior and args.prior != len(found):
+        raise BadInput(f"--prior {args.prior}: --previous holds {len(found)} finding(s)")
+    args.prior = len(found)
+    if bool(found) != bool(args.prior_findings):
+        raise BadInput("--prior-findings (the PRIOR_FINDINGS block file sent) goes with --previous exactly when its "
+                       f"rounds hold a finding ({len(found)} here)")
+    if found and read(args.prior_findings, "PRIOR_FINDINGS block file").rstrip("\n") != prior_text(found):
+        raise BadInput(f"--prior-findings {args.prior_findings} is not what `check_review.py prior-findings` prints "
+                       "for --previous: write the block with it, build the prompt again and call again")
+    return {name: severity for name, severity, _ in found}
 
 
-ANSWER_NAME = re.compile(r"^(review|images)-w(\d+)-r(\d+)-(claude|grok|antigravity)(-retry)?\.out$")
+PREVIOUS_NAME = re.compile(r"^(review-merged-w\d+-r\d+|merge-verdict-r\d+)\.json$")
+
+
+def prior_list(paths):
+    """[(F<k>, severity, block line)]: the findings the rounds of `paths` sent to rework, in order, numbered from F1
+    (review.md §11). A score finding is P0 under 70, else P1; an UPHELD F<k> of a later round is that earlier F."""
+    out = []
+    for path in paths:
+        for item in previous_items(path):
+            name = str(item.get("id", ""))
+            if "original_severity" in item and re.fullmatch(r"F\d+", name):
+                if int(name[1:]) > len(out):
+                    raise BadInput(f"--previous {path}: {name} is upheld there but no earlier --previous raised it")
+                continue
+            severity = str(item.get("severity"))
+            if severity == "score":
+                score = item.get("score")
+                severity = "P1" if isinstance(score, int) and not isinstance(score, bool) and score >= 70 else "P0"
+            elif severity not in ORDER:
+                raise BadInput(f"--previous {path}: finding {name} has severity {severity!r}")
+            text = normal(str(item.get("description") or item.get("evidence") or ""))[:600]
+            fid = f"F{len(out) + 1}"
+            out.append((fid, severity, f"{fid} {severity} {item.get('category') or name} "
+                                        f"{normal(str(item.get('location') or 'not located'))} — {text}"))
+    return out
+
+
+def prior_text(found):
+    return "\n".join(line for _, _, line in found)
+
+
+def previous_items(path):
+    """The findings one earlier round sent to rework, checked against what produced them (exit 2 otherwise):
+    a `review-merged-w<w>-r<r>.json` that ended REWORK, each of its `rework_findings` a finding of its seats' check
+    files (beside it, with the sha256 it records), all of them when nothing was adjudicated and every P0 in any case;
+    or a `merge-verdict-r<k>.json` that said BLOCK, its blockers read again from its answer file (beside it, same
+    sha256): `MERGE-<kind>` at P0 for secret, security or an unknown kind, else P1; `ci:` and `receipt:` ones aside."""
+    name, folder = os.path.basename(path), os.path.dirname(os.path.abspath(path))
+    if not PREVIOUS_NAME.match(name):
+        raise BadInput(f"--previous {path}: name it review-merged-w<wave>-r<round>.json (a copy of that round's "
+                       "review-merged.json) or merge-verdict-r<k>.json")
+    try:
+        data = json.loads(read(path, "previous result"))
+    except ValueError as err:
+        raise BadInput(f"--previous {path} is not JSON: {err}")
+    if not isinstance(data, dict):
+        raise BadInput(f"--previous {path} is not a result object")
+
+    def beside(record, field, what):
+        named = os.path.join(folder, os.path.basename(str(record.get(field) or "")))
+        if not record.get(field) or hashlib.sha256(read_bytes(named, what)).hexdigest() != record.get(
+                field.replace("_file", "_sha256")):
+            raise BadInput(f"--previous {path}: its {what} {record.get(field)} is not beside it with the sha256 it "
+                           "records")
+        return named
+    if name.startswith("merge-verdict"):
+        if data.get("result") != "BLOCK":
+            raise BadInput(f"--previous {path}: a merge verdict sends findings to rework only when it says BLOCK")
+        text = read_bytes(beside(data, "answer_file", "answer file"), "answer").decode("utf-8", "replace")
+        items = []
+        for block in json_objects(text, {"verdict", "blockers"}, nested=True):
+            for entry in block.get("blockers") if isinstance(block.get("blockers"), list) else []:
+                entry = entry if isinstance(entry, dict) else {"problem": str(entry)}
+                location, kind = str(entry.get("location", "")).strip(), str(entry.get("kind", "")).strip().lower()
+                if not location.lower().startswith(("ci:", "receipt:")):
+                    items.append({"id": f"MERGE-{kind}", "category": f"MERGE-{kind or 'unknown'}", "location": location,
+                                  "severity": "P1" if kind in BLOCKER_KINDS and kind not in ("secret", "security") else "P0",
+                                  "description": entry.get("problem")})
+        return items
+    rework, seats = data.get("rework_findings"), data.get("reviewers")
+    if (data.get("result") != "REWORK" or not isinstance(rework, list) or not isinstance(seats, list) or not seats
+            or not all(isinstance(f, dict) for f in rework) or not all(isinstance(r, dict) for r in seats)):
+        raise BadInput(f"--previous {path} is not the merged result of a review round that ended REWORK")
+    pool = []
+    for seat in seats:
+        check = beside(seat, "check_file", "check file")
+        try:
+            items = json.loads(read(check, "check file")).get("findings_verified")
+        except (ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list) or not all(isinstance(f, dict) for f in items):
+            raise BadInput(f"--previous {path}: {check} is not a check output")
+        pool += items
+
+    def key(item):
+        return str(item.get("id")), str(item.get("severity")), start_of(item.get("location", ""))
+    if not {key(f) for f in rework} <= {key(f) for f in pool}:
+        raise BadInput(f"--previous {path}: a rework finding is not a finding of its seats' check files")
+    # nothing adjudicated: every finding of the seats went to rework; else every P0 (a score under 70 too) did
+    must = {key(f) for f in dedupe(pool) if not data.get("bound") or f.get("severity") == "P0"
+            or (f.get("severity") == "score" and not (isinstance(f.get("score"), int) and f["score"] >= 70))}
+    if must - {key(f) for f in rework}:
+        raise BadInput(f"--previous {path}: its rework findings leave out a finding of its seats that cannot have "
+                       "been adjudicated away")
+    return rework
+
+
+ANSWER_NAME = re.compile(rf"^(review|images)-w(\d+)-r(\d+)-({AGENT_NAMES})(-retry)?\.out$")
 
 
 def answer_name(path, station, agent, run_dir):
@@ -1296,7 +1421,7 @@ def images_entry(args, ids, agent, review):
     if not only or any(block.get(key) for key in ("scores", "issues", "prior", "caller_searches")):
         raise BadInput(f"{name} must hold exactly one `answers` entry, UI-VISUAL, and nothing else: {hint}")
     effort = effort_of(cmdline)
-    if effort == LOW_EFFORT:      # A3: a low-effort answer is transport, never a seat's answer
+    if effort == LOW_EFFORT:      # a low-effort answer is transport, never a seat's answer
         raise BadInput(f"the image-only run {args.images_run_dir} ran at low effort: it is no answer (review.md §8); "
                        f"{hint}")
     return answers[0], name, hashlib.sha256(data).hexdigest(), effort
@@ -1480,7 +1605,7 @@ def first_check(args, agent, named):
 def run_check(args):
     prod, ui, source = reference_items()
     ctx = Context(args)
-    # A2: every changed production file is looked at; over 20 the change is too large to review (exit 2)
+    # every changed production file is looked at; over 20 the change is too large to review (exit 2)
     required = files_to_look_at(read(args.diff, "numbered diff"), ctx.plan)
     ids = expected_ids(args, ctx, prod, ui)
     raised = prior_severities(args)
@@ -1496,8 +1621,9 @@ def run_check(args):
         ctx.base = ctx.base or base
         ctx.rev = args.head or head or ctx.rev
     tier = ctx.tier
-    # the tier table of SKILL.md: no scores on tier S; G1, G3, G4 and G6 on tier XS (r10 A3); G1-G7 above
-    args.standards = [] if tier == "S" else XS_STANDARDS if tier == "XS" else STANDARDS
+    # the tier table of SKILL.md: no scores on tier S; G1, G3, G4 and G6 on tier XS (and G2, G5 when the diff
+    # changes production code); G1-G7 above
+    args.standards = [] if tier == "S" else xs_standards(required) if tier == "XS" else STANDARDS
     args.no_scores = not args.standards
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
         raise BadInput("--visual-mismatch takes what the image shows instead, and is for a task with the UI area")
@@ -1508,16 +1634,14 @@ def run_check(args):
     if args.images_answer and not args.images_prompt:
         raise BadInput("--images-answer needs --images-prompt, the prompt build_prompt.py --station images wrote for "
                        "that call: the image-only answer is bound to what it was sent, as the review is")
-    if bool(args.prior) != bool(args.prior_findings):
-        raise BadInput("--prior N and --prior-findings FILE (the PRIOR_FINDINGS block file sent) go together")
-    request_refs_given(args)                 # R4: a spec with request_ref= is reviewed with its REQUEST_REF
+    request_refs_given(args)                 # a spec with request_ref= is reviewed with its REQUEST_REF
     data = read_bytes(args.answer, "answer")
     run, run_code = run_record(args.run_dir, data, "--answer")
     prompt_sha = verify_prompt(args.run_dir, args.prompt)
     agent = call_of(run)[0]
     sent = review_prompt(args, agent)
-    ctx.sent_evidence = area_evidence_sent(sent, ctx.receipt, args.prompt)      # R5: what the reviewer was sent
-    # A5: the DECISIONS block sent, bound to the journal's decision: lines before this call (review.md §8); the
+    ctx.sent_evidence = area_evidence_sent(sent, ctx.receipt, args.prompt)      # what the reviewer was sent
+    # the DECISIONS block sent, bound to the journal's decision: lines before this call (review.md §8); the
     # REQUEST and SPEC sent, bound to the same prefix of the same journal (a journal of another task does not fit)
     decisions = sent.get("DECISIONS")
     expected = journal_expected(args)
@@ -1532,7 +1656,7 @@ def run_check(args):
             raise BadInput(f"{flag} {getattr(args, name.lower())} is not the {name} block build_prompt.py gives for "
                            f"--journal {args.journal} before this seat's `call:` line ({name.lower()}_block): pass "
                            "this task's journal, or build the prompt again from it and call again")
-    ctx.context = context_sentences(read(args.spec, "spec"))       # r10 A4: every tier
+    ctx.context = context_sentences(read(args.spec, "spec"))       # every tier
     provider = AGENT_CLI[agent][1]
     for flag, given, derived in (("--agent", args.agent, agent), ("--provider", args.provider, provider)):
         if given is not None and given.strip().lower() != derived:
@@ -1573,14 +1697,16 @@ def run_check(args):
            "request_sha256": body_sha("REQUEST", args.request),
            "spec_sha256": body_sha("SPEC", args.spec),
            "request_ref_sha256": [body_sha("REQUEST_REF", ref) for ref in args.request_ref],
-           # A5: the DECISIONS block body as sent (null: none was), compared by done_check.py with decisions_block
+           # the DECISIONS block body as sent (null: none was), compared by done_check.py with decisions_block
            "decisions_sha256": hashlib.sha256(decisions.encode("utf-8")).hexdigest() if decisions is not None else None,
            "files_to_look_at": [], "not_looked_at": [],
            "prior_findings_sha256": body_sha("PRIOR_FINDINGS", args.prior_findings) if args.prior_findings else None,
-           # the call itself, so done_check.py can run it again as it was made (B, part d): argv as given, every file
+           # the call itself, so done_check.py can run it again as it was made: argv as given, every file
            # it names by sha256, and the flags it cannot infer
            **call_inputs(args),
-           "ext_pay_requested": args.ext_pay_requested, "prior_severity": list(args.prior_severity),
+           "ext_pay_requested": args.ext_pay_requested, "prior_severity": raised,
+           "previous": [{"file": os.path.basename(path), "sha256": file_sha(path, "previous result")}
+                        for path in args.previous],
            "callers_file": os.path.abspath(args.callers) if args.callers else None,
            "callers_sha256": file_sha(args.callers, "callers file"),
            "signatures_sha256": file_sha(args.signatures, "signatures file"),
@@ -1616,21 +1742,21 @@ def run_check(args):
         out["score_pass"] = out["effective"] >= 95 and min(facts["scores"].values()) >= 90
         score_fail = not out["score_pass"]
     xs_low_mean = False
-    if args.standards == XS_STANDARDS and len(facts["scores"]) == len(XS_STANDARDS):
-        # tier XS (review.md §9): each of G1, G3, G4 and G6 at least 90 and their mean (exact, not rounded) at least 95
+    if tier == "XS" and args.standards and len(facts["scores"]) == len(args.standards):
+        # tier XS (review.md §9): each standard scored at least 90 and their mean (exact, not rounded) at least 95
         out["scores"] = facts["scores"]
-        xs_low_mean = sum(facts["scores"].values()) < XS_MEAN * len(XS_STANDARDS)
+        xs_low_mean = sum(facts["scores"].values()) < XS_MEAN * len(args.standards)
         out["score_pass"] = min(facts["scores"].values()) >= XS_FLOOR and not xs_low_mean
         score_fail = not out["score_pass"]
     low_avg = (out["llm_avg"] is not None and out["llm_avg"] < 95) or xs_low_mean
-    floor = XS_FLOOR if args.standards == XS_STANDARDS else 90
+    floor = XS_FLOOR if tier == "XS" else 90
     score_findings = [f for f in facts["findings"] if f["severity"] == "score" and (f["score"] < floor or low_avg)]
     out["findings_verified"] = findings + facts["upheld"] + (score_findings if score_fail else [])
 
     substantive = bool(out["blocking_yes"] or out["P0"] or out["P1"] or out["upheld"] or score_fail)
     signature_problems = []
     out["caller_coverage"] = check_signatures(args, blocks[0], signature_problems, wanted)
-    # A3: a passing answer cites one line of every changed production file (review.md §7; `required`, above)
+    # a passing answer cites one line of every changed production file (review.md §7; `required`, above)
     seen = looked_at(ctx, blocks[0], required)
     out["files_to_look_at"] = [path for path, _ in required]
     out["not_looked_at"] = [path for path, names in required if not names & seen]
@@ -1661,7 +1787,7 @@ def run_check(args):
     out["inconclusive"] = problems
     kind = "P0" if out["P0"] else "P1" if (out["P1"] or out["blocking_yes"] or out["upheld"]) else "SCORE" if score_fail else None
     if out["effort"] == LOW_EFFORT and not substantive:
-        # A3: an answer produced at low effort is transport, never a seat: it cannot pass, and it is not asked again
+        # An answer produced at low effort is transport, never a seat: it cannot pass, and it is not asked again
         out["verdict"], out["class"], out["reject_kind"] = "TRANSPORT", "low_effort", None
         out["inconclusive"] = problems + [low_effort_note(agent)]
         return out, 1
@@ -1669,7 +1795,7 @@ def run_check(args):
         out["verdict"], out["class"], out["reject_kind"] = ("REJECT" if substantive else "PASS"), "well_formed", kind
         return out, 0
     if out["effort"] == LOW_EFFORT:
-        final = True              # A3: never re-asked at low effort; its blocking findings stand (fail closed)
+        final = True              # never re-asked at low effort; its blocking findings stand (fail closed)
     if not final:
         out["verdict"], out["class"] = "INCONCLUSIVE", "ask_again"
         out["reask"] = ("Your answer could not be accepted as it stands:\n- " + "\n- ".join(problems) +
@@ -1754,7 +1880,7 @@ def load_seat(path):
     if (seat["agent"], seat["provider"]) != (agent, AGENT_CLI[agent][1]):
         raise BadInput(f"{path} names {seat['agent']}/{seat['provider']}, but its recorded call is {agent}'s: "
                        "the agent and provider are those of the run")
-    # A3: the effort is the run's; a low-effort answer is never a passing or pending seat
+    # the effort is the run's; a low-effort answer is never a passing or pending seat
     if effort_of([str(arg) for arg in seat["run_cmdline"]]) == LOW_EFFORT and seat["effort"] != LOW_EFFORT:
         raise BadInput(f"{path} records effort {seat['effort']!r}, but its recorded call ran at low effort")
     if seat["effort"] == LOW_EFFORT and seat["verdict"] in ("PASS", "INCONCLUSIVE", "NO_RESULT"):
@@ -1775,7 +1901,7 @@ def author_providers(journal):
     try:
         import done_check
         text = journal_text(journal)
-        if hasattr(done_check, "journal_of"):           # R8: done_check's own reader (_journal.journal_entries)
+        if hasattr(done_check, "journal_of"):           # done_check's own reader (_journal.journal_entries)
             entries = done_check.journal_of(text)
         else:
             entries = [(m.group(1), m.group(2).strip()) for m in map(done_check.LINE.match, text.split("\n")) if m]
@@ -1882,11 +2008,12 @@ def run_merge(args):
     if (tier_of.group(1) if tier_of else None) == "XS" and any(
             not set(XS_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
         raise BadInput(f"the tier XS seat was not asked {', '.join(XS_ITEMS)}: check it again with this check_review.py")
-    if (tier_of.group(1) if tier_of else None) == "XS" and any(
-            seat["verdict"] == "PASS" and sorted(map(str, seat.get("scores") or {})) != sorted(XS_STANDARDS)
-            for seat in seats):
-        raise BadInput(f"the tier XS seat passed without the scores {', '.join(XS_STANDARDS)} (review.md §6): check "
-                       "it again with this check_review.py")
+    for seat in seats:
+        want = xs_standards(seat.get("files_to_look_at"))
+        if ((tier_of.group(1) if tier_of else None) == "XS" and seat["verdict"] == "PASS"
+                and sorted(map(str, seat.get("scores") or {})) != want):
+            raise BadInput(f"the tier XS seat passed without exactly the scores {', '.join(want)} (review.md §6): "
+                           "check it again with this check_review.py")
     if any(not set(PLAN_ITEMS) <= set(map(str, seat.get("ids_asked") or [])) for seat in seats):
         raise BadInput(f"a seat was not asked {', '.join(PLAN_ITEMS)} (every tier: review.md §5): check it again with "
                        "this check_review.py")
@@ -1897,7 +2024,7 @@ def run_merge(args):
         stale = stale_seat(args.journal, seat)
         if stale:
             raise BadInput(f"{path}: {stale}")
-    # R1: on a bug fix (the newest spec says bugfix=y, or the journal holds a root_cause: entry) every seat was asked
+    # on a bug fix (the newest spec says bugfix=y, or the journal holds a root_cause: entry) every seat was asked
     # ROOT-CAUSE; a check file made without it (an older check_review.py) is checked again
     spec_of = getattr(builder(), "spec_block", None)
     if spec_of is None:
@@ -1953,7 +2080,7 @@ def run_merge(args):
                            "(a checkout that holds --head): a rebuttal's citation is verified against them")
         if subprocess.run(["git", "-C", args.repo, "cat-file", "-e", f"{args.head}^{{commit}}"], capture_output=True).returncode != 0:
             raise BadInput(f"--repo {args.repo} is not a git checkout that holds the commit --head {args.head}")
-        # r10 A2: a REBUT may cite `base:path:line` beside a hunk line (review.md §7, §11): it is checked on the
+        # a REBUT may cite `base:path:line` beside a hunk line (review.md §7, §11): it is checked on the
         # receipt's base, the base the reviewers were sent
         ctx = Context(argparse.Namespace(diff=args.numbered_diff, receipt=None, plan=None, request=None, ev=None,
                                          repo=args.repo, base=receipt_range(receipt)[0], proof_dir=None))
@@ -1976,7 +2103,7 @@ def run_merge(args):
                 prompt = getattr(args, f"{flag}_prompt")
                 bound_prompts[name] = verify_prompt(run_dir, prompt)
                 prompts[flag] = (prompt, rebuilt_prompt(prompt, run_dir, f"--{flag}-prompt", flag, call_of(cmdline)[0]))
-                # a run that did not exit 0, or ran at low effort (A3: transport, never an answer), gave no answer:
+                # a run that did not exit 0, or ran at low effort (transport, never an answer), gave no answer:
                 # every finding it would have removed survives
                 answers[flag] = (cli_name(cmdline), (json_any(data.decode("utf-8", "replace")) or {})
                                  if code == 0 and extra_effort[flag] != LOW_EFFORT else {})
@@ -1991,7 +2118,7 @@ def run_merge(args):
         return seat["verdict"] in ("TRANSPORT", "NO_RESULT")
 
     def pending(seat):
-        """The note for a seat with no result: a low-effort answer (A3) says what to do instead."""
+        """The note for a seat with no result: a low-effort answer says what to do instead."""
         if seat.get("class") == "low_effort":
             return low_effort_note(seat.get("agent") or "the reviewer")
         return f"{seat['verdict']}: handle by reviewers.md"
@@ -2050,7 +2177,7 @@ def run_merge(args):
     elif stand_in:
         result, note = "REWORK", "a stand-in is seated: no adjudication"
     elif any(rejected(seat) and seat.get("effort") == LOW_EFFORT for seat in seats):
-        # A3: a low-effort answer is never a seat: its rejection is not argued away by an adjudication
+        # a low-effort answer is never a seat: its rejection is not argued away by an adjudication
         result, note = "REWORK", "a rejection at low effort: its findings are not adjudicated"
     elif all(rejected(seat) for seat in seats) or any(seat["P0"] for seat in seats):
         result, note = "REWORK", "a P0, or both reviewers reject"
@@ -2142,7 +2269,7 @@ def run_merge(args):
         "caller_coverage": {name: seat["caller_coverage"] for name, seat in by.items()},
         "reversible_no": sorted({item["decision"] for seat in seats for item in seat["irreversible"]}),
         "needs_human": needs,
-        # the call itself (B, part d): argv as given, every file it names by sha256, the journal and its authors
+        # the call itself: argv as given, every file it names by sha256, the journal and its authors
         **call_inputs(args), "journal_sha256": file_sha(args.journal, "journal"), "author_providers": sorted(providers),
         "one_independent_given": args.one_independent,
     }
@@ -2151,7 +2278,7 @@ def run_merge(args):
 
 # ---------------------------------------------------------------- verdict
 
-VERDICT_NAME = re.compile(r"^merge-r(\d+)-(claude|grok|antigravity)(-retry)?\.out$")
+VERDICT_NAME = re.compile(rf"^merge-r(\d+)-({AGENT_NAMES})(-retry)?\.out$")
 CHECKED = ("CI", "RECEIPT", "DIFF", "SECRETS", "NO_AUTO_MERGE", "SCOPE")
 BLOCKER_KINDS = ("bug", "security", "secret", "regression", "ci", "receipt", "no-auto-merge", "scope")
 
@@ -2312,13 +2439,13 @@ def sibling(name):
         raise BadInput(f"cannot load {name}.py beside this script ({type(err).__name__}: {err})")
 
 
-# ---------------------------------------------------------------- round 8: context, P2, coverage, DECISIONS
+# ---------------------------------------------------------------- context, P2, coverage, DECISIONS
 
 def context_sentences(spec_text):
-    """r10 A4 (review.md §7, SPEC-DRIFT), every tier: every `not covered: "<s>" — context (…)` sentence of the SPEC
-    block, which the reviewer's `no` must quote as context. Read with check_plan.parse_spec (one reading); a label
-    that begins with `context` counts, whatever follows it (fail closed: more sentences, never fewer). check_plan's
-    own `conditional_context` list, when it has one, is added (it is a subset)."""
+    """review.md §7, SPEC-DRIFT, every tier: every `not covered: "<s>" — <reason>` sentence of the SPEC block, whatever
+    its reason (context, restates, out of scope per, …), which the reviewer's `no` must quote. Read with
+    check_plan.parse_spec (one reading); check_plan's own `conditional_context` list, when it has one, is added (it is
+    a subset)."""
     if "not covered" not in spec_text:
         return []
     plan_rules = sibling("check_plan")
@@ -2326,9 +2453,8 @@ def context_sentences(spec_text):
         raise BadInput("check_plan.py has no parse_spec: the context sentences of the SPEC block cannot be read")
     found = []
     for entry in plan_rules.parse_spec(spec_text).get("not_covered", []):
-        sentence, why = entry.get("sentence"), str(entry.get("why") or "")
-        if sentence and re.match(r"(?i)^context\b", why.strip()):
-            found.append(normal(sentence))
+        if entry.get("sentence"):
+            found.append(normal(entry["sentence"]))
     own = getattr(plan_rules, "conditional_context", None)          # check_plan's own list, when it has one
     found += [normal(s) for s in (own(spec_text) if own else []) if isinstance(s, str) and s.strip()]
     return list(dict.fromkeys(found))
@@ -2399,7 +2525,7 @@ AREA_LOG = re.compile(r"\bprod-[A-Z]+-(?:\d+|unavailable)\.log\b")
 
 
 def request_refs_given(args):
-    """R4 (E2E D2, H2): when the SPEC (--spec, bound to the journal's spec: line) carries `request_ref=<file>
+    """When the SPEC (--spec, bound to the journal's spec: line) carries `request_ref=<file>
     sha256=<hash>`, the reviewer had to be sent that reference: each one needs its own --request-ref, a file whose
     sha256 is the spec's or a copy with the same file name (the redacted copy under $W/io/). None given, a reference
     with no file name or sha256, or one with no matching --request-ref, is exit 2."""
@@ -2433,7 +2559,7 @@ def names_file(text, name):
 
 
 def area_evidence_sent(blocks, receipt, prompt):
-    """R5 (E2E H1): the text of the prompt's AREA_EVIDENCE[_<n>] block(s) (inline or spilled, as rebuilt_prompt
+    """The text of the prompt's AREA_EVIDENCE[_<n>] block(s) (inline or spilled, as rebuilt_prompt
     read them); "" when it has none. Each prod-<AREA>-*.log the receipt's `area evidence:` line lists (the whole
     receipt when it has no such line) must be named there (reviewers.md, the block table), else exit 2: a reviewer
     is never held to, nor credited with, evidence it was not sent."""
@@ -2452,7 +2578,7 @@ def area_evidence_sent(blocks, receipt, prompt):
 def files_to_look_at(diff_text, plan_text):
     """review.md §7: the changed production files a passing answer must cite (gate_receipt.is_production with the
     plan's `production_paths`; a file with no added or removed line cannot be cited and is left out), every one of
-    them. A2: more than 20 is exit 2, `diff_too_large: split the change` (review.md §3): no file is dropped from what
+    them. More than 20 is exit 2, `diff_too_large: split the change` (review.md §3): no file is dropped from what
     a reviewer must look at. [(path, {its names})]."""
     blocks = PLAN_BLOCK.findall(plan_text or "")
     try:
@@ -2464,7 +2590,7 @@ def files_to_look_at(diff_text, plan_text):
     gate = sibling("gate_receipt")
     if not hasattr(gate, "is_production"):
         raise BadInput("gate_receipt.py has no is_production: the changed production files cannot be told")
-    # SA m15: the old path counts too: a production file renamed (with edits) into tests/ or docs/ is still looked at
+    # the old path counts too: a production file renamed (with edits) into tests/ or docs/ is still looked at
     prod = [(path, names, count) for path, names, count in file_changes(diff_text)
             if count and any(gate.is_production(name, declared) for name in sorted(set(names) | {path}))]
     if len(prod) > LOOK_CAP:
@@ -2505,7 +2631,7 @@ def looked_at(ctx, block, required):
 
 
 def journal_lines(path):
-    """R8: the journal's lines as every script counts them (_journal.lines_of: split on LF only, a CRLF's CR dropped),
+    """The journal's lines as every script counts them (_journal.lines_of: split on LF only, a CRLF's CR dropped),
     so a line index of build_prompt.call_index is an index here. Exit 2 when _journal.py has no lines_of."""
     lines_of = getattr(sibling("_journal"), "lines_of", None)
     if lines_of is None:
@@ -2514,7 +2640,7 @@ def journal_lines(path):
 
 
 def journal_text(path):
-    """R8: the journal file's text as stored (_journal.read_journal, newline="": a lone CR is no line break). Exit 2
+    """The journal file's text as stored (_journal.read_journal, newline="": a lone CR is no line break). Exit 2
     when it cannot be read."""
     reader = getattr(sibling("_journal"), "read_journal", None)
     if reader is None:
@@ -2550,13 +2676,13 @@ def journal_expected(args):
 
 
 def stale_seat(journal, seat):
-    """E2E-2 (review.md §8, merge): why this seat no longer reviews the task's request, or None. Its newest `call:`
+    """review.md §8, merge: why this seat no longer reviews the task's request, or None. Its newest `call:`
     line (build_prompt.call_index by its run directory or answer file) must be in the journal, and no entry after it
     may change the request (build_prompt.request_changing: a `request:`, a `steer:` other than `steer: land=merge|pr`,
-    an `unblocked:` that is no approval or resume) or be a newer `spec:` or `narrowed:` entry. A1: the journal is read
+    an `unblocked:` that is no approval or resume) or be a newer `spec:` or `narrowed:` entry. The journal is read
     as whole entries (build_prompt.journal_entries): a line that continues an entry is read with it, so an approval
     followed by a continuation line is a change of the request, as done_check.py and next_step.py read it.
-    R1 (SA m16): a `root_cause:` entry after the seat's `call:` line makes the seat stale too: it was not reviewed
+    A `root_cause:` entry after the seat's `call:` line makes the seat stale too: it was not reviewed
     as the bug fix it is (ROOT-CAUSE)."""
     bp = builder()
     index, changing, entry, entries = (getattr(bp, name, None) for name in
@@ -2718,8 +2844,14 @@ def plan_lists_text(plan_path, diff_path, signatures_path=None, derived_path=Non
     return "\n\n".join(parts) + "\n"
 
 
+def run_prior_findings(args):
+    """The PRIOR_FINDINGS block for --previous (review.md §3): one line per finding, F1..Fn; empty when none."""
+    found = prior_list(args.previous)
+    return (prior_text(found) + "\n" if found else ""), 0
+
+
 def run_plan_lists(args):
-    # A2: the 20-production-file limit is checked before any call (review.md §3), here as in `check`
+    # the 20-production-file limit is checked before any call (review.md §3), here as in `check`
     files_to_look_at(read(args.diff, "numbered diff"), read(args.plan, "plan"))
     return plan_lists_text(args.plan, args.diff, args.signatures, args.derived_signatures), 0
 
@@ -2773,8 +2905,8 @@ def review_prompt(args, agent):
                            f"{'' if 'PLAN_LISTS' not in blocks else ' what `check_review.py plan-lists` prints for --plan, --diff, --signatures and --derived-signatures'}"
                            ": write it with `check_review.py plan-lists` (reviewers.md step 1) and build the prompt again")
     if not args.prior and "PRIOR_FINDINGS" in blocks:
-        raise BadInput(f"--prompt {args.prompt} holds a PRIOR_FINDINGS block: pass --prior N, --prior-findings and one "
-                       "--prior-severity per finding")
+        raise BadInput(f"--prompt {args.prompt} holds a PRIOR_FINDINGS block, but --previous holds no finding: pass "
+                       "--previous (one per audit_rework: line) and --prior-findings")
     return blocks
 
 
@@ -2893,6 +3025,9 @@ def main(argv):
     lists.add_argument("--diff", required=True, metavar="FILE", help="the numbered diff sent as the DIFF block")
     lists.add_argument("--signatures", metavar="FILE", help="$EV/signatures.txt: must be the plan's changed_signatures")
     lists.add_argument("--derived-signatures", metavar="FILE", help="$EV/signatures-derived.txt, the gate's")
+    prior = sub.add_parser("prior-findings", help="print the PRIOR_FINDINGS block of a review round (review.md §3)")
+    prior.add_argument("--previous", action="append", required=True, metavar="FILE",
+                       help="the result file of each earlier round sent to rework, in order")
     check = sub.add_parser("check", help="check one reviewer's answer file")
     for flag, text in (("--answer", "the reviewer's untouched answer file"), ("--diff", "the numbered diff sent as the DIFF block"),
                        ("--receipt", "the gate receipt"), ("--spec", "the SPEC block file (one `AC-n:` line per AC)"),
@@ -2924,13 +3059,14 @@ def main(argv):
     check.add_argument("--prompt", required=True, metavar="FILE",
                        help="the prompt file build_prompt.py wrote: its sha256 must be one the run recorded, and it "
                             "holds the DIFF, SPEC, REQUEST and RECEIPT blocks this answer is checked against")
-    check.add_argument("--prior", type=int, default=0, metavar="N", help="number of PRIOR_FINDINGS entries sent (F1..FN)")
+    check.add_argument("--prior", type=int, default=0, metavar="N", help="optional: the number of PRIOR_FINDINGS entries")
+    check.add_argument("--previous", action="append", default=[], metavar="FILE",
+                       help="the result file of each earlier round sent to rework (one per audit_rework: line), in order")
     check.add_argument("--prior-findings", metavar="FILE",
-                       help="the PRIOR_FINDINGS block file sent (required with --prior): the prompt holds it unchanged")
+                       help="the PRIOR_FINDINGS block file sent: what `prior-findings` prints for --previous")
     check.add_argument("--images-prompt", metavar="FILE",
                        help="the prompt of the image-only call (required with --images-answer): its run recorded it")
-    check.add_argument("--prior-severity", action="append", default=[], metavar="F<n>=P0|P1|P2",
-                       help="the severity prior finding F<n> was raised at; required once for each of F1..FN")
+    check.add_argument("--prior-severity", action="append", default=[], help=argparse.SUPPRESS)   # refused
     check.add_argument("--proof-dir", metavar="DIR", help="this commit's proof images (required for the UI area)")
     check.add_argument("--images-answer", metavar="FILE",
                        help="the answer file of this reviewer's image-only call: it replaces only the UI-VISUAL entry")
@@ -2996,7 +3132,7 @@ def main(argv):
     args.argv = list(argv)
     try:
         out, code = {"check": run_check, "merge": run_merge, "verdict": run_verdict,
-                     "plan-lists": run_plan_lists}[args.command](args)
+                     "plan-lists": run_plan_lists, "prior-findings": run_prior_findings}[args.command](args)
     except BadInput as err:
         print(json.dumps({"verdict": None, "errors": [str(err)]}))
         print(f"error: {err}", file=sys.stderr)
@@ -3005,7 +3141,7 @@ def main(argv):
         print(json.dumps({"verdict": None, "errors": [f"{type(err).__name__}: {err}"]}))
         print(f"error: bad input ({type(err).__name__}: {err})", file=sys.stderr)
         return 2
-    if isinstance(out, str):                    # plan-lists: the block text itself
+    if isinstance(out, str):                    # plan-lists, prior-findings: the block text itself
         sys.stdout.write(out)
         return code
     print(json.dumps(out, indent=1, ensure_ascii=False))

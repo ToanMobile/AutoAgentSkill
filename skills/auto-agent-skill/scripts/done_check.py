@@ -9,450 +9,50 @@ Usage:
                 [--ignore-review LOGIN=REASON]... [--bug] [--add ITEM]...
                 [--verdict $EV/merge-verdict-r<k>.json]...
   done_check.py pii-scan [--log $EV/pii-scan.jsonl] PATH...
-                                     (B9: the personal-data scan of the evidence;
-                                     R9: --log appends the record the build reads)
   done_check.py report-check REPORT --done-check FILE --receipt FILE [--journal FILE] [--repo DIR]
-                                     (r9 B3: $EV/report.md against its tier and line 1)
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
-  --merged         $EV/review-merged.json, as `check_review.py merge` printed it;
-                   left out only when the task has none (blocked or stopped
-                   before its review ended): the item `no review result`, and
-                   no review result is claimed (E2E minor 3)
-  --receipt        the gate receipt of the head being reported ($G/receipt.txt);
-                   receipt.json beside it must hold its sha256
-                   (`gate_receipt.py`), or an item is added
+  --merged         $EV/review-merged.json (`check_review.py merge`); left out
+                   only when the task stopped before its review ended
+  --receipt        the gate receipt of the head reported ($G/receipt.txt),
+                   with receipt.json beside it
   --ev             the evidence directory
-  --head           the head being reported (the PR head)
-  --fingerprint    what diff_fingerprint.py prints for that head, first field
-  --ci-file        $EV/ci-checks.json: `gh pr checks <n> --json
-                   name,state,workflow,link`, saved through run_logged.py. The
-                   CI state is derived from it: `green` (every check finished,
-                   at least one SUCCESS, the rest SKIPPED or NEUTRAL), `red`
-                   (one failed, was cancelled or has an unknown state),
-                   `running` (one has not finished), `none` (no check ran;
-                   an empty file is `none`)
-  --pr-file        $EV/pr-view.json: `gh pr view <n> --json
-                   state,headRefOid,reviews,mergeable,body`. Its `headRefOid`
-                   must be --head; its `body` must be $EV/pr-body.md,
-                   whitespace normalised (r9 B3; no `body`: an item). The latest APPROVED, CHANGES_REQUESTED or
-                   DISMISSED review of each author decides; each latest
-                   CHANGES_REQUESTED adds an item
-  --ignore-review  LOGIN=REASON: an account whose feedback does not count
-                   (review.md section 12). Honoured only when the run
-                   directory $EV/collaborators-<login>/ (`run_logged.py
-                   start` of `gh api repos/<o>/<r>/collaborators/<login>/
-                   permission`, exit 0) answers `user.login` <login> with
-                   `permission` `read` or `none`; otherwise that account's
-                   review still counts. Both are listed in the output
-  --repo           a checkout that holds the receipt's base commit; default
-                   (for the re-check and --no-forge): the checkout that holds
-                   the journal's .aas/. The newest `CI:` journal line counts
-                   only with --repo, in the form `CI: <job> runs <command>
-                   (<file>:<line>[-<line>])`, when <job> is a check of
-                   --ci-file that ended SUCCESS, <file> is a GitHub Actions
-                   workflow (.github/workflows/<name>.yml) of the receipt's
-                   base, and, the workflow parsed (B6), the cited lines lie
-                   inside the `run:` value of a step of the job <job> (its
-                   key, its `name:`, or `<name> (<values>)` with a strategy
-                   matrix) and <command> is one whole command line of that
-                   script (a `|` line, backslash-joined lines, or the whole
-                   one-line value), never a substring; never a step or job
-                   with `if:`/`continue-on-error:`, a `shell:` step or
-                   default, or a script with shell control flow (exit, if,
-                   case, loops, a heredoc, set +e, || true)
-  --no-forge       no forge, no forge CLI, or no PR: CI is `none`. Refused
-                   when the evidence directory holds ci-checks.json or
-                   pr-view.json. The checkout (--repo, else the one holding
-                   the journal's .aas/) is read: when it has a remote, an
-                   item is added unless a `needs_human: open the pull
-                   request …` line exists
-  --bug            the task fixes a bug (also assumed with `bugfix=y` on the
-                   newest spec: line, or a `root_cause:` line)
-  --add ITEM       an item only you can see. Items can be added, never removed.
-  --verdict FILE   the independent merge verdict, `check_review.py verdict`'s
-                   output saved as $EV/merge-verdict-r<k>.json (repeatable;
-                   the highest round k counts). See "Merge verdict" below.
+  --head           the head reported (the PR head)
+  --fingerprint    the first field diff_fingerprint.py prints for that head
+  --ci-file        $EV/ci-checks.json (`gh pr checks <n> --json
+                   name,state,workflow,link`): CI is green, red, running or none
+  --pr-file        $EV/pr-view.json (`gh pr view <n> --json
+                   state,headRefOid,reviews,mergeable,body,comments`)
+  --ignore-review  LOGIN=REASON, honoured only when the run directory
+                   $EV/collaborators-<login>/ shows permission read or none
+  --repo           a checkout holding the receipt's base; default: the
+                   checkout that holds the journal's .aas/
+  --no-forge       no forge, no forge CLI or no PR: CI is none
+  --bug            the task fixes a bug (also `bugfix=y`, or a root_cause: line)
+  --add ITEM       an item only you can see: items are added, never removed
+  --verdict FILE   the merge verdict of round k (check_review.py verdict)
 
-The script reads; it never writes the journal.
+Every condition the build checks is a row of the id table in
+references/handover.md ("When DONE may be written"), and every entry of
+`missing` and `merge_blockers` ends with its row's id, `[D-…]` or `[M-…]`.
+The script reads; it never writes the journal. Journal entries are read by
+scripts/_journal.py alone.
 
-Merge verdict (handover.md, "The independent merge verdict"). A BLOCK on
-this head blocks the merge on this head for good, whatever its diff, round or
-file (asking another agent never buys an approval; only a new head gets a
-fresh verdict). A BLOCK is read from: every merge-verdict-r*.json of the
-evidence directory and of --verdict; the run directory's out.log of each of
-those files, MALFORMED included (any verdict object saying BLOCK or with a
-blocker); every $EV/merge-r*-*.out; the out.log of every journal
-`call: merge …` line (`run=`); and every journal `merge_verdict: BLOCK …
-head=<sha>` line. An answer file, or a `call: merge` line (not
-transport_failure or discarded), with no verdict file of its bytes
-(`answer_sha256`) is a blocker, and so is a `call: merge` line whose answer
-file is missing. A verdict file in $EV named other than merge-verdict-r<k>.json
-or merge-verdict-r<k>-malformed.json is a blocker, and so is a
-`-malformed.json` that does not say MALFORMED. Without --verdict and with
-no BLOCK, merge_blockers holds `no independent merge verdict on this head`.
-Otherwise the newest round for this head and diff (of --verdict and of the
-evidence directory's merge-verdict-r<k>.json) counts only when, recomputed
-here: its run directory (`run_dir`) holds an out.log whose sha256 is
-`answer_sha256`, an `exit` of 0 and a `cmdline` that runs `preflight.py wrap
---agent <agent> -- <its CLI>` with the file's agent and provider, not at
-effort `low`; that run directory is the `run=` of the newest journal
-`call: merge <agent> …` line naming its answer file, and lies under a `tmp:`
-directory of the journal; $EV holds that answer as
-merge-r<k>-<agent>[-retry].out; its head and diff are --head and
---fingerprint; and its provider is none of the author's (the newest spec
-line's `author=`, every `session: start <agent>` line, and $EV/preflight.json's
-`author`; an author that cannot be told is a blocker). An APPROVE_MERGE also
-needs `diff_verified` true (check_review.py verdict --repo), a
-`prompt_sha256` that the run directory's `prompt` or `stdin` record holds
-(check_review.py verdict --prompt), a head equal to the PR head the receipt
-names (its `trial merge of:` sha when present, else its `head:`), and the
-answer itself to hold exactly one verdict JSON object saying APPROVE_MERGE
-with no blockers, `checked` exactly the six items, this head and diff.
-A BLOCK adds `BLOCK: <problem> …` per blocker, a MALFORMED one item. Output:
-`merge_verdict` (APPROVE_MERGE, BLOCK, MALFORMED, or none when no verdict
-counts) and `merge_ok`: true only when missing and merge_blockers are empty
-and merge_verdict is APPROVE_MERGE. Merge only on `merge_ok: true`.
+Prints one JSON object, saved as $EV/done-check.json: `report` (DONE or NOT
+DONE), `report_first_line` (DONE WITH WATCH when every open needs_human line
+is a post-merge watch), `handover_token`, `missing`, `merge_blockers`,
+`merge_verdict` (APPROVE_MERGE, BLOCK, MALFORMED or none), `merge_ok` (true
+only when both lists are empty and the verdict is APPROVE_MERGE), every
+needs_human line with its id, `approvals` (each `unblocked:` line in the
+approval form with the lines it closes), `approvers` (`approvers:` of
+.aas/config), and what was read. Exit 0: `missing` is empty; 1: it is not;
+2: usage error, or a file that cannot be read.
 
-Merge risk. The receipt line `merge risk: SEC <..>; DATA <..>; API <..>;
-ROLLOUT <..>; RELY <..>; OBS <..>` (gate_receipt.py, from the diff): each area whose value is not
-`none` (`found <path:line>`, `cannot tell`, anything else) is a merge
-blocker `merge risk <AREA>: <value>`, and so is an area missing from the
-line or a receipt without it. An active SEC area is a blocker in every case.
-Each `for_human` sentence of the newest $EV/plan-selfcheck-w*-r*.json is the
-blocker `for the human: "<sentence>": a human merges`. Two PASS seats with
-a stand-in are `PASS (one independent reviewer)` (F3, as check_review.py merge:
-the independent seat's score; two stand-ins: no PASS): the blocker `one reviewer`, and
-the item until `needs_human: review the diff — only …` is closed.
-
-The review seats' check files (agy C5): `diff_verified` true; on every tier
-`plan_sha256` equal to the newest `plan_approved: … sha256=<h>` and to the
-plan file beside the journal (<slug>.plan.md); on every tier PLAN-OMISSION
-and DIFF-SCOPE in `ids_asked` (A1, round 10); on M and L the plan's
-`changed_signatures` in `signatures_required`; on XS PLAN-TEST and
-PLAN-COMPLETENESS in `ids_asked`.
-An image-only answer's `images_run_dir` is re-verified like the seat's run.
-Each seat's `run_dir` is the `run=` of the newest journal `call:` line naming
-its answer file, by that seat's agent, and lies under a `tmp:` directory; it
-is re-verified as a verdict's is: its out.log has the seat's `answer_sha256`,
-its `exit` is 0, its `cmdline` is the check's `run_cmdline` and runs
-`preflight.py wrap --agent <agent> -- <its CLI>`, and its `prompt` or `stdin`
-record holds the check's non-null `prompt_sha256`. So is every file of
-`bound`, through the run of its newest `call:` line (name
-adjudication|rebuttal-w<k>-r<n>-<agent>.out, that agent's CLI, a recorded
-prompt; `bound_prompts`, when merge writes it, names the prompt). A seat
-whose provider, derived from `run_cmdline`, is an author's (see "Merge
-verdict") is a stand-in whatever its file says: a merge blocker, and an item
-on tier XS or L, priority P0 or `standin: deny`; an author that cannot be
-told is an item. A `PASS after adjudication` holds only when every blocking
-finding of the rejecting seat can be rebutted (check_review.rebuttable) and
-has a REBUT with evidence in the passing seat's bound adjudication answer and
-a WITHDRAW in the rejecting seat's bound rebuttal answer.
-
-The re-check (S-M5): each seat's check file must be what `check_review.py
-check` prints when its recorded call (`argv`, every other file it names
-unchanged by `inputs_sha256`) is replayed here, in process, with the pinned
-inputs: the
-answer in --ev, its run_dir, --receipt, the approved plan, the numbered diff
-of the receipt's base..head in the checkout, REQUEST, SPEC and DECISIONS built
-by build_prompt.request_block / spec_block / decisions_block from the journal
-lines before that seat's newest `call:` line (S1: what it was sent; S-M4,
-A5: the check's `request_sha256`, `spec_sha256` and `decisions_sha256` must
-be theirs; a --journal of the call gets the journal up to that line), and the
-prompt file its
-run recorded, which must still exist (an image-only answer: the prompt of
-`images_prompt_sha256`, recorded by its own run). review-merged.json must be
-what its recorded `merge` call prints for those check files and the bound
-answers (`journal_sha256` aside: the journal grows). No `argv` is an item.
-The path keys (argv, inputs_sha256, callers_file, proof_dir) are left out of
-the equality; the files are compared by their sha256 keys. A difference, a refused input or a check_review.py that does not
-load is an item `re-check: …`. A `request:` or `spec:` line, or a line
-build_prompt.request_changing accepts (S1: a `steer:` other than `steer:
-land=…`, an `unblocked:` that is neither an approval `… — approved by
-<human>` nor a resume `quota|infra|t3 — resumed by <agent>`), written after
-the earliest seat's `call:` line is the item `the request changed after
-review (<line>): re-run station 5`; without request_changing, every later
-`steer:` or `unblocked:` line is (fail closed).
-
-Who may receive the source ($ROOT/.aas/config, $ROOT from the journal's
-<root>/.aas/tasks/, else --repo): the agents of `providers` (default claude,
-grok, antigravity), antigravity only with `web_search_ok: antigravity`. A
-seat, bound answer, vote, plan-check seat or merge verdict of any other agent
-is an item. Fewer than two providers that may review and are not the
-author's is the merge blocker `one independent provider (<why>): a human
-clicks merge` (T-M3).
-Each `external_consumers` entry {consumer, contract} of that plan needs a
-`needs_human: confirm consumer <consumer> of <contract>` line, or a merge
-blocker is added.
-
-Evidence after the gate. Every file of receipt.json's `sources` (a path
-relative to --ev, or absolute) must still have its sha256, or `evidence
-changed after the gate: <file>` is an item; the journal only grows, so its
-recorded hash must be that of a prefix of the current journal.
-
-Bug fix (R1, round 9). The newest spec line carries `bugfix=y|n` exactly once
-(else the item `spec: add bugfix=y|n`); `bugfix=n` while a `request:` line or a
-REQUEST_REF file of its `request_ref=` holds a bug word (BUG_WORDS: fix, bug,
-crash, error, broken, regression, does not work, lỗi, sửa lỗi, hỏng, không
-chạy) is an item unless a `decision:` line names `bugfix`. A bug fix needs
-repro.txt or `repro: not run — <reason>`.
-
-REQUEST_REF (R4). Each seat's `request_ref_sha256` must be, once each, the sha256
-of the block body (build_prompt.prompt_block) of every file the spec line in
-force at its `call:` line names as `request_ref=<file> sha256=<hash>` (saved in
-$EV with that sha256), and nothing else; a copy with a credential redacted
-counts when that `call:` line names each redacted line.
-
-continuous_deploy. The newest spec line must say `continuous_deploy=no
-(<file>|none)`; with --repo the cited file must exist in the receipt's base,
-and no CI definition there that deploys, publishes or releases may run
-unattended on the base branch (`base=` of the spec line): on a `push` to it
-(branch filters read), `merge_group`, `workflow_run` (unless its `branches`
-filter leaves the base out), `schedule` or `repository_dispatch` (r9 B1), or with
-an `on:` or branch filter in a form not read here (SA m8: it runs). Deploys:
-DEPLOY_WORDS (deploy words, and commands that ship without one: s3 sync,
-kubectl apply, docker push, gh-pages, …), or a reusable workflow it calls that
-does (`./.github/workflows/<file>` followed; another repository's: cannot
-tell; SA m9). A deployer with no workflow on the base (a PaaS file: vercel.json,
-netlify.toml, wrangler.toml, fly.toml, render.yaml, app.yaml, heroku.yml,
-railway.*, amplify.yml…; a Procfile with app.json, runtime.txt, .buildpacks
-or project.toml beside it, or with a `web:` or `release:` process; an Argo CD or
-Flux manifest) is `continuous_deploy: cannot tell`, unless the human-written
-.aas/config holds `continuous_deploy: no`. R11: that line, and
-`trusted_authors:`, count only when .aas/config is the file preflight.py read
-(its sha256 is `config_sha256` of $EV/preflight.json) and is not in the diff. Otherwise the merge blocker `continuous_deploy unconfirmed: <why>` (`yes`
-is `the base deploys continuously`).
-
-Tiers. The receipt's `diff:` line gives the tier. On `tier: S` or `tier: XS`
-the merged result `PASS (tier S, one reviewer)` or `PASS (tier XS, one
-reviewer)` passes with no scores (SKILL.md, tier table); tier XS refuses a
-stand-in in that seat. That result on a receipt of another tier is an item.
-
-needs_human ids. The k-th `needs_human:` line of the journal is `N<k>`. It is
-closed by a later `unblocked: N<k>[, N<k>…] — <the user's words>` naming it.
-An `unblocked:` line without an id closes no line. A resume line closes only
-the line of its own stop: `unblocked: quota — resumed by …` closes
-`needs_human: quota exhausted …`, `unblocked: infra — resumed by …` closes
-`needs_human: restore <agent>`, `unblocked: t3 — resumed by …` closes
-`needs_human: T3 needs a fresh session …`.
-
-Human approvals. These items are satisfied once their `needs_human:` line is
-closed by id, by an `unblocked:` line written after the newest `review:`
-line: a human-only locked file (`approve the diff of …`), a hard-tier lock
-below a consensus (`approve the locked-file diff …`), one independent
-reviewer (`review the diff — only …`, or `audit the callers …`), UI images
-nobody could view (`view the proof images …`), a required UI measure that
-could not be taken (`measure <item> …`, or `UI measures for <screen>` for
-all four), and each entry of the merged result's `needs_human` list (a
-requested external payment link among them): its `needs_human:` line begins
-with the entry's text up to its first ` — `. A disputed SEC-001 or SEC-002
-hit is approved on the receipt: each line `SEC-00<n> confirmed by a human:
-<path>:<line> (N<k>)` needs N<k> to be a closed `confirm SEC-00<n> false
-positive at <path>:<line>`. Each approval is a merge blocker, and so is a `needs_human:`
-line to run an install with package scripts, a legal or design review, or an
-area run. An open `needs_human: confirm consumer <x> of <contract>` line (an
-external consumer of a published contract, plan.md) is a merge blocker.
-
-Post-merge watch (R6, round 10). When the receipt's risk areas include OBS,
-ROLLOUT, MONEY, PERF or RELY, or DATA that its `tier reasons:` line says the plan
-promoted, the journal must hold `needs_human: post-merge watch of <signals> for
-<duration> — abort when <metric> <threshold>` (r9, F5: a watch line with no
-`— abort when` threshold is an item). That line is the hand-over of the
-watch: it need not be closed for DONE, and it is always a merge blocker; a
-`state: … → done` line while it is open is an item (r9 B6).
-
-Other merge blockers: an area DATA, API or ROLLOUT that the receipt's `tier
-reasons:` line says the plan promoted; a receipt line `PERF: indicative`; a
-seat of the merged result whose `effort` is `low` (the one Grok retry; r9 A3:
-an item too, a transport failure and not a seat, until a human's `review the
-diff — …` line is approved after the newest review: line), or a merged result
-that records no `effort`; a `decision:` line whose `user_visible=` or
-`changes_ac=` is not exactly `n` (r9 B2); with `--verdict` (closing step 5.3,
-after the report), `report: <problem>` for each part of its tier that
-$EV/report.md lacks (report_problems: line 1 as report_first_line, `— XONG` …
-under vi; line 2's same_account badge after a stand-in; line 3's gate:, CI:,
-independence: and a next step of the list that fits line 1; the sections as
-`## <n>. <title>` headings outside code fences (SA m14), in order, titled in
-the report language — vi under report_lang vi or auto with a Vietnamese
-request, en under en; a blocked task's `[blocked]` and `Tried:` lines;
-Merged result: above XS; Evidence:, naming the bundle and the evidence branch
-above XS, whose aas-evidence/<slug> @ <sha> commit must be in the checkout).
-
-The receipt is never rewritten after the review (gate.md step 4). A receipt
-that says `GATE BLOCKED` with the line `lock is the only blocking reason`
-counts as the CLEAR receipt of its head when the merged review grants the
-approval its locked files need: soft tier, any PASS; hard tier, `Consensus
-PASS` with no stand-in, or the human approval; human-only tier, the human
-approval (the receipt may write `human-only tier` or `human tier`). A
-receipt that waits for area evidence never counts as CLEAR.
-
-Other merge blockers also: an active area MONEY, INFRA or SEC on the
-receipt.
-
-A receipt that waits for area evidence (`area evidence is the only blocking
-reason`) is the item `gate is BLOCKED: evidence … waits for a human` until
-every source of its machine line `waiting: <kind> <name> · …` has its own
-closed approval: secrets/sast `run <tool> for SECRETS|SAST` and prod `run
-<what> for <AREA>` closed after the newest `gate:` line, ui `measure <item>
-…`/`UI measures for …` closed after the newest `review:` line (no `waiting:`
-line: the tools, items and logs the receipt's own lines mark unavailable,
-and every $EV/prod-*-unavailable.log). It never counts as CLEAR.
-
-Risk areas, read from the receipt's `risk areas:` line: every active area
-except UI needs a `prod-<AREA>-<n>.log` or its `prod-<AREA>-unavailable.log`
-(the latter is an item of its own until a closed `needs_human: run <what>
-for <AREA>` line, `run a dependency audit …` for DEP, written after the
-newest `gate:` line shows the run was done elsewhere; it stays a merge
-blocker); a receipt that says `lock: not measured at production volume` (R7,
-round 10: a migrated table rehearsed on fewer rows than data_rehearsal_rows)
-is the merge blocker `merge risk DATA: cannot tell (lock: not measured at
-production volume)`; `PERF`
-needs a `load test:` line in $EV/pr-body.md (section 5) and a `needs_human:
-run load test <what> — <where>` line (r9 B5: an item without it; the merge
-blocker `load test not run` until it is closed in the approval form after the
-newest `gate:` line); `UI` needs the
-receipt line `ui measures: contrast=ok labels=ok hit-targets=ok clipping=ok keyboard=ok`
-(gate_receipt.py checks the logs; any other value is an item), and `text-scale=ok`
-and `rtl=ok` when the line names them (r9: the repo ships localisation or RTL files). ROLLOUT or OBS
-needs the non-empty lines `rollout stages:` and `abort when:`, DATA `engine:`
-and `replica lag:`, PERF, RELY or ROLLOUT `slo:` and `abort when:` (r9, F5), in
-the `## Operations` section of $EV/pr-body.md; a
-placeholder value (none, n/a, TBD, -, ?, <…>) is no value (an item); a DATA
-value `unknown`/`not known`/`unsure`, or a placeholder, is the merge blocker
-`merge risk DATA: cannot tell` (B8).
-
-Adopted PRs (task `pr-<n>`, B7): the run_logged.py run directory pr-<n>.run/
-(`gh pr view <n> --json …,number,…,author`, exit 0, in $EV or the newest
-$ROOT/.aas/tasks/land-*.evidence/) gives the author, never a bare JSON file;
-unless it is the gh user (run directory gh-user.run/ of `gh api user`) or a bot
-(`is_bot`) listed in .aas/config `trusted_authors:`, both an `unblocked: run code
-of PR #<n> by <author> — approved by <human>` line and a `needs_human: run code
-of PR #<n> by <author> …` closed in that approval form must come before the
-first `gate:` or `red_seen:` line and, by their time stamps, before the first
-run directory of the task started after pr-<n>.run/ (TA m11: in $EV, the gate
-directory or $RUNS; a gh command and an agent call aside); else, or without
-that file, an item.
-
-Commits (r9 B4, SA m13): every commit of `git log <receipt base>..--head` in the
-checkout, merge commits and both parents included (an adopted PR: minus the
-commits of its taken-over head, `headRefOid` of pr-<n>.run/; minus what
-origin/<base> holds) carries `Task: <slug>` (the
-journal's name) in its last paragraph, and no subject starts WIP, fixup!,
-squash! or amend!; else an item per commit, and an item when they cannot be
-read.
-
-Store demo account (r9 B7): when the receipt's `store:` line is not `not
-applicable` and the diff base..head touches sign-in (SIGN_IN_PATH on a
-changed path, SIGN_IN_CODE on an added line), a `needs_human: provide a store
-demo account — …` line is needed (an item without it, the merge blocker
-`store demo account not provided` until it is closed in the approval form after
-the newest `gate:` line: R2, SA m12).
-
-Store, pre-existing (R5, round 10): each receipt line `store: pre-existing
-critical (not this diff): <id>, <id>…` (an id is `<CODE> <path>:<line>`, as
-gate_receipt.py prints it: a store critical in a file the scoped diff does not
-touch) is the merge blocker `store: pre-existing critical (not this diff): <ids>:
-a human merges`, and each id needs `needs_human: fix pre-existing store issue
-<id> in its own task` (an item without it; open, the usual open-line item).
-
-Personal data (R9, round 10). With a forge, $EV/repo-visibility.json (`gh repo
-view --json visibility`) must exist (`PII: … is missing`); a visibility other
-than PRIVATE or INTERNAL, or one that cannot be read, is public. On a public
-repo, read from the records of $EV/pii-scan.jsonl (`pii-scan --log`, each file
-with its sha256 and hits): a scan that read a `pr-body.md` with no hit, written
-before the first `pr:` line (at that line's time stamp's precision: a minute for
-`next_step.py do journal`'s stamps; an adopted PR aside); $EV/pr-body.md as it
-is now scanned clean; and, unless .aas/config says `evidence: local`, every file
-of $EV/bundle/ as it is now scanned clean. Each miss is an item `PII: …`; a
-closed `needs_human: check the published PR body for personal data — …` (the
-body) or `needs_human: check the evidence bundle for personal data — …` (the
-bundle), in the approval form, ends it.
-
-Evidence bundle (E2E H3): above tier XS, $EV/bundle/ holds pieces 1, 2, 4, 5
-and 8 (`<nn>-<name>.md`), 7 above tier S, 3 when a big decision was voted, 6
-with proof images; each missing one is an item. `tier S` is a merge blocker as
-`tier XS` is.
-
-Tier XS (B9, B11): every `call: review` answer with text needs its check
-file $EV/<answer stem>.check.json; a check file that is not JSON, or one of a
-tier XS seat with PLAN-TEST in `blocking_yes` or a PLAN-TEST finding, is an
-item (back to station 1 as tier
-M); with a PR, $EV/pr-body.md must hold the receipt's sha256 and every
-`decision:` line verbatim. B5 (round 10, Grok C10): on every repo the tier XS
-evidence branch aas-evidence/<slug> is staged in $EV/bundle/ as receipt.txt,
-oracle.txt, mutation-auto.json and each review seat's check file, each the
-original or its copy with lines redacted (`tier XS evidence: …` items); report-
-check asks its Evidence line for `evidence branch: aas-evidence/<slug> @ <sha>`
-or `not pushed (<reason>)`, as above XS.
-
-Every reviewer's answer file, and its image-only answer file when the merged
-result names one, must be in the evidence directory with exactly the bytes
-whose sha256 the merged result recorded; so must every file of the merged
-result's `bound` (adjudication and rebuttal answers), and every name of
-`adjudication_files` must be in `bound`.
-
-Big decisions. A `decision:` line is big when it says `class: big`; when one
-of its machine fields `changes_ac=`, `widens_scope=`, `user_visible=`,
-`locked_path=` is `y`, missing, given twice or not exactly y|n, or its
-`class:` is not exactly big|small (B5; only these exact tokens are set aside
-before the question is read); or when
-its question or options read as one of SKILL.md's list (an AC dropped,
-deferred, narrowed or changed; the scope widened; a locked path; an open
-question; a T5 step; two product readings or interpretations; user-visible
-behaviour the request did not mention; a plan-challenge deadlock; `pass_env`,
-`home_allow` or `allow-credential-env`), whatever class word it carries. Only
-process phrases count: narrowing the task, request, AC, plan or spec; a
-locked file, path or test; widening the scope or adding to it, with a verb;
-a reading of the spec, request, requirement or issue. Its votes:
-  - yours: `vote-Q<n>-w<k>-r<round>-<you>.out`, whose vote equals the newest
-    `vote_self: Q<n> <agent> <option>`;
-  - another agent's: `vote-Q<n>-w<k>-r<round>-<agent>[-retry].out` (not
-    `-discarded`), or a counted vote on Q<n> in a
-    `plan-check-w*-r*-<agent>.json` that check_plan.py wrote (not a stand-in,
-    verdict CONVERGED, REVISE or NEEDS_DECISION) whose answer file is in the
-    evidence directory with its `answer_sha256` and whose first `call:` line
-    comes after the newest `vote_self: Q<n>` and before the decision.
-    Either file must be, byte for byte, the `out.log` of the run directory
-    its newest `call:` line names (`run=<dir>`, a line with a token whose
-    basename is the file's name), with `exit` 0 and a `cmdline` that holds
-    `--agent <agent>`. A challenger that raised Q<n> itself (the question
-    is in `raised_questions` of that plan-check file) was called before any
-    `vote_self: Q<n>` could exist: that one in-round vote is exempt from the
-    order and counts for the first vote round; every later call is not.
-A vote is one JSON object {"question": "Q<n>", "vote": <n>, "most_conservative":
-<n>, …} (`option` is read as `vote`); a vote of 0, or not among the line's
-options, is missing, and its file is the recorded reason. With one other
-agent's vote counted, the third is excused only by a recorded reason: a
-failed vote call, a vote file with no valid vote, or a `reviewer_down:` line
-of that agent with no `reviewer_up:` of it before the newest call of the
-deciding round (r9 B2). The winner: an option with 2 votes; otherwise the
-`most_conservative` named by 2 voters; otherwise undecided, which needs a
-`needs_human: decide Q<n> …` line. The decision's `chosen: (<n>)` must be the
-winner, and its `votes:` must show each counted voter's option.
-
-`red_signal_amended:` lines count only after the newest `plan_approved:`;
-two for the same test is an item.
-
-Journal entries (R8, round 9): read by scripts/_journal.py alone
-(read_journal, journal_entries; split on LF only): an entry opens only at
-column 0, with nothing but an optional time stamp before a known prefix; any
-other line continues the entry above it, so a continuation line never forges
-an approval, and an entry written over several lines is read whole (an
-approval or a resume must still be one line).
-
-Prints one JSON object: `report` (DONE or NOT DONE), `report_first_line`
-(the report's line 1: NOT DONE, DONE, or DONE WITH WATCH when every open
-needs_human line is a `post-merge watch` line), `handover_token` (the
-`handover:` line's token: DONE, DONE_WITH_WATCH or NOT DONE; r9 B6), `missing`,
-`merge_blockers`, `merge_verdict`, `merge_ok`, every needs_human line with
-its id, `approvals` (R3, round 10: every `unblocked:` line in the approval form,
-with the `needs_human:` lines it closes, which section 7 of the report lists
-under `Approvals:` and report-check verifies; an approval is a journal line the
-agent can write too, so the report shows each one), and what was read.
-Save it as `$EV/done-check.json`.
-
-Exit codes: 0 the missing list is empty (DONE); 1 at least one item (NOT
-DONE); 2 usage error, or a file that cannot be read or parsed.
+pii-scan prints `<file>:<line> <kind>` for each e-mail address, phone number
+or credential in the text files of the paths (UTF-8/16/32, gzip; a file that
+is neither text nor a real image exits 2); --log appends one JSON record per
+scan, which the build reads. report-check checks $EV/report.md against its
+tier, line 1 and section 7's Approvals lines (exit 0 ok, 1 problems, 2 usage).
 """
 import argparse
 import contextlib
@@ -478,11 +78,11 @@ import locked_files  # noqa: E402  (the CI definition list, one place)
 OWN_PREFIXES = ("state", "needs_human", "unblocked", "narrowed", "review", "vote_self", "decision", "repro",
                 "root_cause", "red_signal_amended", "plan_approved", "handover", "CI", "call", "reviewer_down",
                 "reviewer_up", "spec", "session", "tmp", "merge_verdict", "gate", "red_seen", "request", "plan_round")
-import _journal  # noqa: E402  (R8: the one entry reader of the scripts; no reader of done_check's own)
+import _journal  # noqa: E402  (the one entry reader of the scripts; no reader of done_check's own)
 
 
 def read_journal(path):
-    """The journal's text as stored (R8: `_journal.read_journal`, newline="": a lone CR stays inside its line)."""
+    """The journal's text as stored (`_journal.read_journal`, newline="": a lone CR stays inside its line)."""
     text = _journal.read_journal(path)
     if text is None:
         raise BadInput(f"cannot read journal {path}")
@@ -490,7 +90,7 @@ def read_journal(path):
 
 
 def journal_of(text):
-    """[(prefix, text)] of done_check's own prefixes, each entry whole: `_journal.journal_entries` (R8, round 9), the
+    """[(prefix, text)] of done_check's own prefixes, each entry whole: `_journal.journal_entries`, the
     one reader every script uses. An entry opens only at column 0 with nothing but an optional time stamp before a
     known prefix; any other line, a line that holds `unblocked:` after other words included, continues the entry
     above it. Lines are split on LF only. So a continuation line never forges an approval, a `needs_human:` or a
@@ -499,7 +99,7 @@ def journal_of(text):
 
 
 def journal_lines(text):
-    """The journal's physical lines with their line ends, split on LF only (R8), in the order and number
+    """The journal's physical lines with their line ends, split on LF only, in the order and number
     `_journal.lines_of` counts them, so an index of `journal_entries(…, with_index=True)` is an index here."""
     parts = re.split(r"(?<=\n)", text)
     return parts[:-1] if parts and parts[-1] == "" else parts
@@ -517,7 +117,7 @@ RESUME = re.compile(r"^(quota|infra|t3)\b", re.I)     # the kind of a resume for
 
 
 def s1_predicate(name):
-    """build_prompt's S1 predicate `name` (is_approval, is_resume), the one rule next_step uses too (G, part d); a
+    """build_prompt's predicate `name` (is_approval, is_resume), the one rule next_step uses too; a
     build_prompt without it gives a predicate that is always False, so nothing counts as an approval or resume."""
     try:
         sys.dont_write_bytecode = True
@@ -529,7 +129,7 @@ def s1_predicate(name):
 # The needs_human: line each resume form ends, and no other.
 OWN_STOP = {"quota": re.compile(r"^quota exhausted\b", re.I), "infra": re.compile(r"^restore\s+\S", re.I),
             "t3": re.compile(r"^T3 needs a fresh session\b", re.I)}
-BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+(\S.*)$", re.S)     # B8: an entry may span lines
+BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+(\S.*)$", re.S)     # an entry may span lines
 # The needs_human: lines that carry a human approval.
 APPROVAL = {"human_only": r"approve the diff of\s", "hard_lock": r"approve the locked-file diff\s",
             "one_reviewer": r"review the diff [—–-]+ only\s", "callers": r"audit the callers\s",
@@ -537,19 +137,19 @@ APPROVAL = {"human_only": r"approve the diff of\s", "hard_lock": r"approve the l
             "ui_measure": r"measure\s", "ui_measures": r"UI measures for\s",
             "sec": r"confirm SEC-00[12] false positive at\s"}
 WATCH = re.compile(r"^post-merge watch of\s+\S.*\bfor\s+\S", re.I)   # the hand-over of the watch (WATCH_AREAS)
-# R6 (round 10): the areas whose change is watched after the merge by a human; DATA only when the plan promoted it
+# the areas whose change is watched after the merge by a human; DATA only when the plan promoted it
 WATCH_AREAS = ("OBS", "ROLLOUT", "MONEY", "PERF", "RELY")
 PROMOTED = re.compile(r"\barea (DATA|API|ROLLOUT) \(the plan's entry says promoted\)")
-# R7 (round 10): gate_receipt.py's DATA line when a migrated table held fewer rows than data_rehearsal_rows
+# gate_receipt.py's DATA line when a migrated table held fewer rows than data_rehearsal_rows
 NOT_AT_VOLUME = re.compile(r"\block: not measured at production volume\b")
-# R5 (round 10): a store critical in a file the scoped diff does not touch; the ids are store_check.py's (AND-001 …)
+# a store critical in a file the scoped diff does not touch; the ids are store_check.py's (AND-001 …)
 STORE_PRE = re.compile(r"^store:[ \t]*pre-existing critical \(not this diff\):[ \t]*(.*)$", re.M)
 STORE_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d{3}\b")
-# R9 (round 10): personal data before anything is published on a public repo
+# personal data before anything is published on a public repo
 PII_LOG = "pii-scan.jsonl"                  # `done_check.py pii-scan --log "$EV/pii-scan.jsonl" …` appends one record
 PII_BODY_ASKED = re.compile(r"^check the (?:published )?PR body for personal data\b", re.I)
 PII_BUNDLE_ASKED = re.compile(r"^check the evidence bundle for personal data\b", re.I)
-# B5 (round 10, Grok C10): what a tier XS task stages in $EV/bundle/ for aas-evidence/<slug>, beside the seats' checks
+# what a tier XS task stages in $EV/bundle/ for aas-evidence/<slug>, beside the seats' checks
 XS_EVIDENCE = (("receipt.txt", "the gate receipt, $G/receipt.txt"), ("oracle.txt", "the oracle output, $G/oracle.txt"),
                ("mutation-auto.json", "the mechanical mutants, $EV/mutation-auto.json"))
 # Other needs_human: lines that keep a change off auto-merge (production.md section 4).
@@ -561,7 +161,7 @@ ALWAYS_FLOOR = {"SEC", "MONEY", "DEP", "INFRA"}       # production.md section 2 
 # The unconditional area lines of production.md section 4; SEC in every case (strict: authorisation is hard to
 # rule out from a diff), DATA, API, ROLLOUT, RELY and OBS through the receipt's `merge risk:` line.
 NO_AUTO_MERGE_AREAS = ("MONEY", "INFRA", "SEC")
-MERGE_RISK_AREAS = ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS")   # gate_receipt.py prints six (C5)
+MERGE_RISK_AREAS = ("SEC", "DATA", "API", "ROLLOUT", "RELY", "OBS")   # gate_receipt.py prints six
 CONSUMER = re.compile(r"^confirm consumer\s+\S.*\bof\s+\S", re.I)     # plan.md external_consumers, one per consumer
 # The merge verdict: check_review.py verdict's output, and what done_check recomputes from it.
 VERDICT_FILE = re.compile(r"^merge-verdict-r(\d+)\.json$")
@@ -576,13 +176,13 @@ PROVIDER_OF = {"claude": "anthropic", "grok": "xai", "antigravity": "google"}
 AGENT_ALIAS = {"agy": "antigravity"}
 DEPLOY_WORDS = re.compile(
     r"(?i)\b(?:deploy|publish|release)\w*"
-    # SA m9: commands that ship with no deploy word in them
+    # commands that ship with no deploy word in them
     r"|\b(?:aws\s+s3\s+(?:sync|cp|mv)|gsutil\s+(?:-m\s+)?(?:cp|rsync)|az\s+storage\s+blob\s+(?:upload|sync)"
     r"|kubectl\s+(?:apply|replace|set\s+image|rollout)|helm\s+(?:upgrade|install)|terraform\s+apply|pulumi\s+up"
     r"|docker\s+(?:push|buildx\s+build\b[^\n]*--push)|gh-pages|ghp-import|twine\s+upload|vercel\s+[^\n]*--prod"
     r"|git\s+push\s+(?:heroku|dokku|production|prod)\b|rsync\s|scp\s|eb\s+(?:create|use|swap)|cap\s+production)")
-UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md section 3, required items (C9)
-# r9 (C, E): items gate_receipt.py adds to the `ui measures:` line when the HEAD tree ships localisation files
+UI_MEASURES = ("contrast", "labels", "hit-targets", "clipping", "keyboard")   # ui.md section 3, required items
+# items gate_receipt.py adds to the `ui measures:` line when the HEAD tree ships localisation files
 # (text-scale) or an RTL locale (rtl); when the line names one, it is held to the same rule as the five above
 UI_MEASURES_OPTIONAL = ("text-scale", "rtl")
 XS_ASKED = ("PLAN-TEST", "PLAN-COMPLETENESS")    # check_review.py's XS_ITEMS: the tier XS seat's plan items
@@ -591,19 +191,19 @@ CI_RUNNING = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUES
 VOTE_FILE = re.compile(r"^vote-(Q\d+)-w\d+-r(\d+)-(.+?)(-retry\d*|-discarded)?\.out$")
 # SKILL.md's big-decision list, read off a decision's question and options (not its votes, why or reversible).
 VERB_AC = r"(?i:drop|defer|narrow|rewrit|remov|chang|relax|replac|weaken|split)\w*"
-# Process phrases only (Grok/agy C11): `narrow the type`, `row locked` or `add a field to scope` is no big decision.
+# Process phrases only: `narrow the type`, `row locked` or `add a field to scope` is no big decision.
 VERB_WIDEN = r"(?:widen|broaden|expand|extend|grow|enlarg)\w*"
 VERB_ADD = r"(?:add|includ|bring|pull|mov|put)\w*"
 OWNER = r"(?:the\s+|this\s+|its\s+|our\s+|their\s+)?(?:task|request|plan|change|PR|spec)?(?:'s)?\s*"
 THING = r"(?:task|request|ACs?|AC-\d+|plan|spec|scope)"
-VERB_SCOPE = r"(?:add|includ|widen|expand|pull|bring|move|put|reduc|cut|shrink|drop)\w*"   # B5: a verb before `scope`
+VERB_SCOPE = r"(?:add|includ|widen|expand|pull|bring|move|put|reduc|cut|shrink|drop)\w*"   # a verb before `scope`
 BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
              re.compile(rf"\bAC(?:-\d+|s)?\b.*\b{VERB_AC}|\b{VERB_AC}.*\bAC(?:-\d+|s)?\b")),
             ("the scope widened", re.compile(
                 rf"(?i:\b{VERB_WIDEN}\s+{OWNER}scope\b|\bscope\s+(?:is\s+|was\s+|gets\s+|got\s+)?{VERB_WIDEN}"
                 rf"|\b{VERB_ADD}\b.*?\b(?:to|into)\s+(?:the|this|its|our|their)\s+{OWNER}scope\b"
                 rf"|\b{VERB_ADD}\b.*?\binto\s+scope\b|\boutside\s+(?:of\s+)?{OWNER}scope\b|\bscope=\S"
-                # the r7 auditor's phrasings, with a verb (B5: `in this scope` alone is a variable's scope, no decision)
+                # an auditor's phrasings, with a verb (`in this scope` alone is a variable's scope, no decision)
                 rf"|\b{VERB_SCOPE}\s+(?:the\s+|this\s+)?scope\b"
                 rf"|\b{VERB_SCOPE}\s+(?:\S+\s+){{1,5}}?(?:in|into|to|of|out\s+of)\s+(?:the\s+|this\s+)?scope\b"
                 r"|\bbe\s+(?:in|out\s+of)\s+(?:the\s+|this\s+)?scope\b|\bout[- ]of[- ]scope\b)")),
@@ -622,7 +222,7 @@ BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
                                      rf"|\b(?:reduc|cut|shrink|trim|limit)\w*\s+(?:down\s+)?(?:the\s+|this\s+|its\s+)?scope\b"
                                      rf"|\b{VERB_AC}\b.*?\brequirements?\b)")),
             ("two product readings", re.compile(
-                # B5: only a reading of the task: `spec interpretation`, `interpret the request`, not `header interpretation`
+                # only a reading of the task: `spec interpretation`, `interpret the request`, not `header interpretation`
                 r"(?i:\b(?:spec|request|requirement|AC|issue)s?\s+interpretations?\b"
                 r"|\binterpret\w*\s+(?:the|this)\s+(?:spec|request|requirement|issue)s?\b|\bproduct readings?\b"
                 r"|\b(?:two|2|both|other|second|another)\s+readings?\b|\breadings?\s+(?:of|\(\d)|\breads?\s+as\b)")),
@@ -634,7 +234,7 @@ BIG_TEXT = (("an AC dropped, deferred, narrowed or changed",
             ("pass-env, home-allow or allow-credential-env", re.compile(
                 r"(?i:\bpass[-_ ]env\b|\bhome[-_ ]allow\b|\ballow[-_]credential[-_]env\b)")))
 NOT_QUESTION = re.compile(r"^\s*(?:votes|chosen|why|reversible)\s*:", re.I)
-# B5: the machine fields of a `decision:` line (SKILL.md, "Full autonomy"); a `y`, or a field missing, makes it big
+# the machine fields of a `decision:` line (SKILL.md, "Full autonomy"); a `y`, or a field missing, makes it big
 DECISION_FIELDS = ("changes_ac", "widens_scope", "user_visible", "locked_path")
 # Only an exact machine token is stripped before BIG_TEXT reads the question: words glued to one stay and are read
 MACHINE_WORD = re.compile(r"(?<![\w-])(?:(?:changes_ac|widens_scope|user_visible|locked_path)=[yn]|class\s*[:=]\s*"
@@ -710,7 +310,7 @@ def always_areas():
 
 def needs_human_lines(journal):
     """Number the needs_human: lines and find the unblocked: line that closes each. A line closed by its id again
-    (after a newer review, E2E-6) counts from its newest closing; `closings` keeps every (index, text)."""
+    (after a newer review) counts from its newest closing; `closings` keeps every (index, text)."""
     lines, unknown, without_id = [], [], []
     for i, (prefix, text) in enumerate(journal):
         if prefix == "needs_human":
@@ -729,7 +329,7 @@ def needs_human_lines(journal):
                 known = {line["id"] for line in lines}
                 unknown += sorted(named - known)
                 for line in lines:
-                    if line["id"] in named:            # the newest closing counts (E2E-6)
+                    if line["id"] in named:            # the newest closing counts
                         line["closed_by"], line["closed_at"] = text, i
                         line["closings"].append((i, text))
             else:
@@ -739,7 +339,7 @@ def needs_human_lines(journal):
 
 def run_elsewhere(ev, nh, journal):
     """{AREA: the needs_human line that shows its run was done elsewhere, or None} for every
-    $EV/prod-<AREA>-unavailable.log. Run elsewhere (agy C9): a closed `needs_human: run <what> for <AREA>` (DEP:
+    $EV/prod-<AREA>-unavailable.log. Run elsewhere: a closed `needs_human: run <what> for <AREA>` (DEP:
     `run a dependency audit …`) written after the newest `gate:` line, as a closed UI measure line is; never
     auto-merged."""
     gates_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "gate"]
@@ -888,7 +488,7 @@ def run_commands(lines, at, key_col):
 
 
 # A `run:` script whose failure might not turn the step red, or that might skip the command: shell control flow, an
-# early exit, a heredoc body, errexit switched off (B6, audit r8)
+# early exit, a heredoc body, errexit switched off
 SCRIPT_GUARD = re.compile(r"^(?:exit|return|if|then|else|elif|fi|case|esac|while|until|for|do|done|trap|set\s+\+\w*e)\b|"
                           r"^[({]|<<|\|\|\s*(?:true|:|exit)\b|;\s*(?:exit|true)\b")
 # Step or job keys that can skip a step or keep its failure from failing the check
@@ -897,7 +497,7 @@ GUARD_KEYS = ("if", "continue-on-error", "shell")
 
 def workflow_jobs(text):
     """{job id: {"name": its `name:` or None, "matrix": bool, "runs": [(run line, [(command, first, last)]), …]}} of a GitHub
-    Actions workflow, read with a small indentation parser (B6): the `run:` value of each item of each job's
+    Actions workflow, read with a small indentation parser: the `run:` value of each item of each job's
     `steps:` list. A job whose steps cannot be read (a flow list, an anchor) has no runs."""
     lines = text.splitlines()
     top = next((i for i, l in enumerate(lines) if re.match(r"""^['"]?jobs['"]?\s*:\s*(?:#.*)?$""", l)), None)
@@ -979,7 +579,7 @@ def ci_line_shown(ci_line, receipt, repo, checks):
     where = f"{runs.group('file')}:{runs.group('first')}" + (f"-{runs.group('last')}" if runs.group("last") else "")
     if first < 1 or last < first:
         return f"{where}: not a line range"
-    # B6 (Grok C4): the workflow is parsed; the cited lines lie inside a `run:` value of a step of the named job, and
+    # the workflow is parsed; the cited lines lie inside a `run:` value of a step of the named job, and
     # the command is one whole command line of that script (or the whole one-line value), never a substring of it
     if not re.match(r"^\.github/workflows/[^/]+\.ya?ml$", runs.group("file")):
         return (f"{runs.group('file')} is not a GitHub Actions workflow (.github/workflows/<name>.yml): only a "
@@ -1050,25 +650,64 @@ def vote_in(path, question, options):
     return vote, conservative
 
 
-def bound_to_run(path, agent, journal):
-    """None when the evidence file is the out.log of the run its newest `call:` line names, else why not."""
+VOTE_BLOCKS = re.compile(r"^(?:QUESTION|REQUEST|REQUEST_REF(?:_\d+)?|SPEC|DECISIONS)$")
+VOTE_LEAK = re.compile(r"vote_self|\"vote\"\s*:|\bvotes?\s*:|\b(?:my|our|the author's) (?:vote|preference)\b|"
+                       r"\bI (?:vote|prefer)\b", re.I)
+
+
+def vote_run(path, agent, journal, excluded):
+    """(why not, run dir): `path` is the out.log of the run its newest `call:` line names, a call of `agent` under a
+    `tmp:` directory that exited 0 and runs that agent's own CLI under `preflight.py wrap`, an agent .aas/config
+    allows (call_run, run_problems: the checks of a review seat)."""
     name = os.path.basename(path)
     calls = [text for prefix, text in journal if prefix == "call" and names(name, text)]
     run = re.search(r"(?:^|\s)run=(\S+)", calls[-1]) if calls else None
     if not run:
-        return f"no `call:` line names {name} with `run=<run dir>`"
+        return [f"no `call:` line names {name} with `run=<run dir>`"], None
+    why = [w for w in [call_run(journal, run.group(1), name, agent)] if w]
+    problems, cmdline = run_problems(run.group(1), hashlib.sha256(raw(path)).hexdigest(), agent, excluded)
+    return why + problems, (run.group(1) if cmdline is not None else None)
+
+
+def vote_prompt(run, name, question, agent, text):
+    """Why the one prompt the run recorded is not what `build_prompt.py --station vote --agent <agent>` writes for
+    blocks rebuilt from the journal before the vote's `call:` line, or None: REQUEST (and SPEC and DECISIONS once
+    the journal has a `spec:` line) equal to build_prompt's, REQUEST_REF blocks, and a QUESTION that names the
+    question and shows no vote; no other block."""
+    digests = sorted(set(prompts_recorded(run)))
+    if len(digests) != 1:
+        return f"its run {run} records {'no' if not digests else 'more than one'} prompt"
+    prompt, why = recorded_prompt(run, digests[0])
+    if why:
+        return why
     try:
-        with open(os.path.join(run.group(1), "out.log"), "rb") as handle:
-            same = handle.read()
-        code = read(os.path.join(run.group(1), "exit"), "run exit").strip()
-        cmdline = read(os.path.join(run.group(1), "cmdline"), "run cmdline").splitlines()
-    except (OSError, BadInput):
-        return f"the run directory {run.group(1)} of {name} is gone or incomplete (out.log, exit, cmdline)"
-    return (f"{name} is not byte for byte the out.log of {run.group(1)}" if same != raw(path) else
-            f"the run of {name} exited {code}, not 0" if code != "0" else
-            f"the run of {name} is not a call of agent {agent} (`--agent {agent}` not in its cmdline)"
-            if not any((a == "--agent" and b.lower() == agent) or a.lower() == f"--agent={agent}"
-                       for a, b in zip(cmdline, cmdline[1:] + [""])) else None)
+        _, bp = review_tools()
+        data = raw(prompt).decode("utf-8")
+        nonce, blocks, spilled = bp.parse_prompt(data)
+        at = bp.call_index(text, answer=name)
+        spec = any(p == "spec" for p, _ in bp.journal_entries(bp.journal_slice(text, at)))
+        want = {"REQUEST": bp.request_block(text, at), "SPEC": bp.spec_block(text, at) if spec else None,
+                "DECISIONS": bp.decisions_block(text, at)}
+        problems = [f"block {n} is not sent with a vote" for n in blocks if not VOTE_BLOCKS.match(n)]
+        problems += [f"its {n} is not the journal's before the call" for n in want
+                     if (n in blocks or n == "REQUEST" or spec) and blocks.get(n) != want[n]]
+        ask = blocks.get("QUESTION") or ""
+        if not re.search(rf"\b{re.escape(question)}\b", ask) or VOTE_LEAK.search(ask):
+            problems.append(f"its QUESTION does not name {question}, or shows a vote")
+        if not problems and bp.rebuild("vote", blocks, nonce, spilled, agent=agent) != data:
+            problems.append("it is not what build_prompt.py --station vote writes for its blocks")
+    except Exception as err:                    # noqa: BLE001  (a prompt that cannot be rebuilt binds nothing)
+        problems = [f"it cannot be rebuilt ({type(err).__name__}: {str(err)[:120]})"]
+    return f"its prompt {prompt}: " + "; ".join(problems) if problems else None
+
+
+def vote_checked(path, agent, journal, excluded, text, question):
+    """Why the vote file of `agent` does not count (empty: it counts): its run (vote_run) and its prompt."""
+    why, run = vote_run(path, agent, journal, excluded)
+    if run and not why:
+        prompt = vote_prompt(run, os.path.basename(path), question, agent, text)
+        why += [prompt] if prompt else []
+    return why
 
 
 def names(name, text):
@@ -1083,7 +722,7 @@ def raw(path):
 
 def call_run(journal, run_dir, answer, agent, role=None):
     """None when run_dir is the `run=` of the newest `call:` line (of `role`, when given) naming the answer file, that
-    line names `agent`, and run_dir lies under a `tmp:` directory of the journal; else why not (e2e L8)."""
+    line names `agent`, and run_dir lies under a `tmp:` directory of the journal; else why not."""
     what = f"`call: {role} …` line" if role else "`call:` line"
     calls = [text for prefix, text in journal if prefix == "call" and names(answer, text)
              and (role is None or text.split()[0] == role)]
@@ -1158,7 +797,7 @@ def config_path(journal_path, repo):
 
 def config_trust(journal_path, repo, ev, checkout, base, head):
     """None when the trust keys of .aas/config (`continuous_deploy: no`, `trusted_authors:`) may be honoured, else
-    why not (R11, SA m10): the file must be the one preflight.py read at station 0 — its sha256 equal to
+    why not: the file must be the one preflight.py read at station 0 — its sha256 equal to
     `config_sha256` of $EV/preflight.json (null there: no file then, so none may exist now) — and it must not be
     in the diff base..head. Agents never edit .aas/config; a line written after the preflight is not a human's
     as far as the files show."""
@@ -1297,9 +936,9 @@ def approved_plan(journal_path, journal):
 
 
 def seat_inputs(checks, tier, plan_facts):
-    """Items where a seat's check was not made from the approved plan and a verified diff (agy C5): `diff_verified`
+    """Items where a seat's check was not made from the approved plan and a verified diff: `diff_verified`
     true; `plan_sha256` = the approved plan on every tier; PLAN-OMISSION and DIFF-SCOPE among `ids_asked` on every
-    tier (A1, round 10), with PLAN-TEST and PLAN-COMPLETENESS on XS; on tiers M and L every changed_signatures entry
+    tier, with PLAN-TEST and PLAN-COMPLETENESS on XS; on tiers M and L every changed_signatures entry
     of the plan among `signatures_required`."""
     plan, path, digest, why = plan_facts
     items = []
@@ -1308,18 +947,18 @@ def seat_inputs(checks, tier, plan_facts):
         if check.get("diff_verified") is not True:
             items.append(f"the check of {who} did not verify its numbered diff against the repo (`diff_verified` is not "
                          "true: check_review.py check --repo)")
-        if why:                                # every tier, S included (A1, r8)
+        if why:                                # every tier, S included
             items.append(f"the check of {who} cannot be compared with the approved plan: {why}")
         elif not digest or sha256(path) != digest:
             items.append(f"the plan {os.path.basename(path)} is not the one the newest plan_approved: line hashes")
         elif check.get("plan_sha256") != digest:
             items.append(f"the check of {who} was made against another plan than the approved one (`plan_sha256`)")
         asked = set(map(str, check.get("ids_asked") or []))
-        # A1 (round 10): the prompt carries PLAN on every tier, and these two are the plan-scope check of every tier
+        # the prompt carries PLAN on every tier, and these two are the plan-scope check of every tier
         for need in ("PLAN-OMISSION", "DIFF-SCOPE"):
             if need not in asked:
                 items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier {tier or '?'}")
-        if tier == "XS":                       # the one XS reviewer answers check_review.XS_ITEMS from the plan (A2)
+        if tier == "XS":                       # the one XS reviewer answers check_review.XS_ITEMS from the plan
             for need in XS_ASKED:
                 if need not in asked:
                     items.append(f"the check of {who} did not ask {need} (`ids_asked`), required on tier XS")
@@ -1357,8 +996,8 @@ def run_problems(run, digest, agent, excluded):
 
 
 def seat_runs(checks, journal, excluded=None):
-    """Items where a seat's run directory is not the one its `call:` line names, under a `tmp:` directory (e2e L8),
-    or does not stand behind its answer (agy C5): out.log, exit 0, its cmdline that of the check, the agent's CLI
+    """Items where a seat's run directory is not the one its `call:` line names, under a `tmp:` directory,
+    or does not stand behind its answer: out.log, exit 0, its cmdline that of the check, the agent's CLI
     under `wrap`, and a `prompt_sha256` the run read."""
     items = []
     for i, check in enumerate(checks):
@@ -1394,7 +1033,7 @@ def seat_runs(checks, journal, excluded=None):
 
 def seat_standins(checks, author_providers):
     """The agents of the seats whose provider, derived from the recorded run command line, is an author's: stand-ins,
-    whatever their check file says (agy C5)."""
+    whatever their check file says."""
     found = []
     for check in checks:
         agent = verdict_call(check.get("run_cmdline") or []) if isinstance(check.get("run_cmdline"), list) else None
@@ -1433,7 +1072,7 @@ def bound_runs(merged, journal, excluded):
 
 
 def adjudication_holds(checks, merged, ev, receipt):
-    """Items where a `PASS after adjudication` does not hold on re-check (agy C5): every blocking finding of the
+    """Items where a `PASS after adjudication` does not hold on re-check: every blocking finding of the
     rejecting seat is rebuttable (review.md section 10, check_review.rebuttable: never a P0, SPEC-DRIFT, ORACLE-RED,
     BEHAVIOUR-CHANGE, PROD-UNDECLARED, SCOPE-HARD or a hard-tier or human-only file) and has a REBUT with evidence in
     the passing seat's bound adjudication answer and a WITHDRAW in the rejecting seat's bound rebuttal answer."""
@@ -1490,7 +1129,7 @@ def adjudication_holds(checks, merged, ev, receipt):
     return items
 
 
-RECHECK = "re-check: "      # the items of the in-process re-run of check_review.py (S-M5); one prefix for all
+RECHECK = "re-check: "      # the items of the in-process re-run of check_review.py; one prefix for all
 # Keys of check_review's output that hold paths: a replay with the pinned files names other paths; the files'
 # contents are compared through the sha256 keys (plan_sha256, diff_sha256, prompt_sha256, callers_sha256, …).
 PATH_KEYS = {"argv", "inputs_sha256", "callers_file", "proof_dir"}
@@ -1545,10 +1184,10 @@ def differing(fresh, saved):
 
 class Recheck:
     """Re-runs `check_review.py check` for every seat and `merge` for the merged result, in process, from the files
-    the task pins (S-M5): the answer in $EV, the run directory, the gate receipt, the approved plan, REQUEST, SPEC
-    and DECISIONS built by build_prompt from the journal prefix that ends at the seat's `call:` line (S1: what that
+    the task pins: the answer in $EV, the run directory, the gate receipt, the approved plan, REQUEST, SPEC
+    and DECISIONS built by build_prompt from the journal prefix that ends at the seat's `call:` line (what that
     reviewer was sent), and the prompt file the run recorded. `checkout` is --repo, else the checkout that holds the
-    journal's .aas/ (B3)."""
+    journal's .aas/."""
 
     def __init__(self, args, journal, plan_facts, tier, checkout=None):
         self.args, self.journal, self.tier = args, journal, tier
@@ -1557,7 +1196,7 @@ class Recheck:
         self.items, self.tmp = [], tempfile.mkdtemp(prefix="done-check-recheck-")
         self.diff = None
         self.text = read_journal(args.journal)
-        self.lines = journal_lines(self.text)           # R8: LF only, as _journal counts the entries' indices
+        self.lines = journal_lines(self.text)           # LF only, as _journal counts the entries' indices
         try:
             self.cr, self.bp = review_tools()
         except Exception as err:            # noqa: BLE001  (fail closed: no re-check, no seat counts)
@@ -1590,7 +1229,7 @@ class Recheck:
 
     def call_at(self, answer):
         """The index, in the journal's physical lines, of the newest `call:` entry naming the answer file, or None
-        (R8: the entries of `_journal.journal_entries`, never a line read on its own)."""
+        (the entries of `_journal.journal_entries`, never a line read on its own)."""
         found = None
         for i, prefix, text in _journal.journal_entries(self.text, with_index=True):
             if prefix == "call" and answer and names(answer, text):
@@ -1599,7 +1238,7 @@ class Recheck:
 
     def blocks_before(self, at):
         """({REQUEST, SPEC[, DECISIONS]}: body or None, [items]) built from the journal lines before index `at`: the
-        blocks the reviewer called on that line was sent (S1). DECISIONS only when build_prompt has decisions_block."""
+        blocks the reviewer called on that line was sent. DECISIONS only when build_prompt has decisions_block."""
         prefix, out, items = "".join(self.lines[:at]), {}, []
         builders = [("REQUEST", self.bp.request_block), ("SPEC", self.bp.spec_block)]
         if hasattr(self.bp, "decisions_block"):
@@ -1613,7 +1252,7 @@ class Recheck:
         return out, items
 
     def request_refs_sent(self, check, at, who):
-        """R4 (round 9, E2E H2): items where the seat's `request_ref_sha256` is not the REQUEST_REF blocks the spec in
+        """items where the seat's `request_ref_sha256` is not the REQUEST_REF blocks the spec in
         force at its `call:` line names (`request_ref=<file> sha256=<hash>`): each saved file in $EV with that
         sha256, its block body (build_prompt.prompt_block) sent once, nothing else sent; a copy with a credential
         redacted counts when its `call:` line names each redacted line (reviewers.md)."""
@@ -1671,8 +1310,46 @@ class Recheck:
                          "request_ref= fields do not name")
         return items
 
+    def previous(self, check, who):
+        """Items where a seat's prior severities do not come from the earlier rounds: each `--previous` of its argv is
+        a file of $EV (not review-merged.json) unchanged since the check (its `previous` sha256), and its
+        `prior_severity` is what `check_review.prior_list` reads from them now; `--prior N` (N > 0) needs them."""
+        argv = [str(a) for a in check.get("argv") or []]
+
+        def values(flag):
+            return [argv[k + 1] for k, a in enumerate(argv[:-1]) if a == flag] + \
+                [a.split("=", 1)[1] for a in argv if a.startswith(flag + "=")]
+        prior, files = (values("--prior") or ["0"])[-1], values("--previous")
+        raised, lead = check.get("prior_severity") or {}, f"{RECHECK}the check of {who}"
+        if prior == "0" and not files and not raised:
+            return []
+        if not files:
+            return [f"{lead} has --prior {prior} or a `prior_severity` but no --previous <earlier result in $EV>: its "
+                    "prior severities are not derived"]
+        sent = {str(p.get("file")): p.get("sha256") for p in check.get("previous") or [] if isinstance(p, dict)}
+        paths, items = [], []
+        for path in files:
+            name = os.path.basename(path)
+            where = os.path.join(self.args.ev, name)
+            if os.path.realpath(path) != os.path.realpath(where) or name == "review-merged.json" \
+                    or not os.path.isfile(where):
+                items.append(f"{lead}: --previous {name}: it is not an earlier result in $EV")
+            elif sent.get(name) != sha256(where):
+                items.append(f"{lead}: --previous {name}: not the file its `previous` sha256 names")
+            paths.append(where)
+        if items:
+            return items
+        try:
+            found = {fid: severity for fid, severity, _ in self.cr.prior_list(paths)}
+        except Exception as err:            # noqa: BLE001  (fail closed: what cannot be read derives nothing)
+            return [f"{lead}: --previous {', '.join(files)}: {str(err)[:200] or type(err).__name__}"]
+        if found != raised or prior not in ("0", str(len(found))):
+            items.append(f"{lead}: its `prior_severity` {json.dumps(raised)[:200]} is not what --previous holds "
+                         f"({json.dumps(found)[:200]})")
+        return items
+
     def changed_after(self, checks):
-        """Items for every line that changes the request written after the earliest seat's `call:` line (S1): a `spec:`
+        """Items for every line that changes the request written after the earliest seat's `call:` line: a `spec:`
         or `request:` line, or a line build_prompt.request_changing() accepts. An approval (`— approved by`), a resume
         (`unblocked: quota|infra|t3 — resumed by …`) and `steer: land=…` change nothing. Fails closed: without
         request_changing, a later `steer:` or `unblocked:` line is an item."""
@@ -1686,7 +1363,7 @@ class Recheck:
         items = []
         for prefix, text in self.bp.journal_entries("".join(self.lines[min(calls):])):
             short = " ".join((f"{prefix}: {text}" if prefix else str(text)).split())[:160]
-            if prefix in ("spec", "request", "narrowed"):     # checked here, as build_prompt says (G, part d)
+            if prefix in ("spec", "request", "narrowed"):     # checked here, as build_prompt says
                 changed = True
             elif not callable(judge):
                 changed = None if prefix in ("steer", "unblocked") else False
@@ -1755,7 +1432,7 @@ class Recheck:
         if self.cr is None or self.why:
             return [f"{RECHECK}the check of {who} cannot be re-run: {self.why}"]
         items, pinned = [], {}
-        # S1: the blocks the seat was sent are built from the journal prefix that ends at its `call:` line, so an
+        # the blocks the seat was sent are built from the journal prefix that ends at its `call:` line, so an
         # approval, a resume or `steer: land=` written after it never changes them; a line that changes the request
         # after it is an item of its own (changed_after)
         answer = os.path.basename(str(check.get("answer_file") or ""))
@@ -1765,7 +1442,7 @@ class Recheck:
                     "the REQUEST it was sent cannot be rebuilt"]
         blocks, why = self.blocks_before(at)
         items += [f"{RECHECK}the check of {who}: {w}" for w in why]
-        # S-M4 and A5: REQUEST, SPEC and DECISIONS sent are the journal's (the sha256 of the UTF-8 block body)
+        # REQUEST, SPEC and DECISIONS sent are the journal's (the sha256 of the UTF-8 block body)
         for name, key in (("REQUEST", "request_sha256"), ("SPEC", "spec_sha256"), ("DECISIONS", "decisions_sha256")):
             if name == "DECISIONS" and key not in check:
                 continue                    # a check_review.py that does not bind DECISIONS yet: its re-run says so
@@ -1786,8 +1463,9 @@ class Recheck:
             if name != "DECISIONS":
                 pinned[f"--{name.lower()}"] = self.write(f"{name.lower()}.txt", body + "\n")
         items += self.request_refs_sent(check, at, who)
+        items += self.previous(check, who)
         if "--journal" in (check.get("argv") or []):
-            # A5: check_review.py check --journal reads the journal before the seat's `call:` line; the replay gets
+            # check_review.py check --journal reads the journal before the seat's `call:` line; the replay gets
             # the journal up to that line, so lines written after it (approvals, resumes, the handover) change nothing
             pinned["--journal"] = self.write("journal-prefix.md", "".join(self.lines[:at + 1]))
         run = str(check.get("run_dir") or "")
@@ -1802,7 +1480,7 @@ class Recheck:
                 return items + [f"{RECHECK}the check of {who} was not made against the approved plan"]
             pinned["--plan"] = self.plan_path
         if check.get("images_answer_file"):
-            # S-m7: the image-only answer is bound to its own prompt, recorded by its own run
+            # the image-only answer is bound to its own prompt, recorded by its own run
             images_run = str(check.get("images_run_dir") or "")
             images_prompt, why = recorded_prompt(images_run, check.get("images_prompt_sha256")) if images_run else \
                 (None, "its check names no images_run_dir")
@@ -1838,7 +1516,7 @@ class Recheck:
         if not files or len(files) > 2 or any(not f or "/" in f for f in files):
             return [f"{RECHECK}review-merged.json names no one or two seat check files"]
         journal_at = self.args.journal
-        if merged.get("journal_sha256"):      # merge read the journal as it stood then; it only grew since (part d)
+        if merged.get("journal_sha256"):      # merge read the journal as it stood then; it only grew since
             prefix = journal_prefix(self.args.journal, str(merged["journal_sha256"]))
             if prefix is None:
                 return [f"{RECHECK}review-merged.json's `journal_sha256` is no prefix of the journal: the journal "
@@ -1878,7 +1556,7 @@ class Recheck:
 
 def merged_unsupported(merged, ev, receipt_sha, tier, standins=()):
     """Items where review-merged.json says what the seats' check files in the evidence directory do not support.
-    `standins`: the agents whose seat is the author's provider, stand-ins whatever their check file says (B1)."""
+    `standins`: the agents whose seat is the author's provider, stand-ins whatever their check file says."""
     items, checks = [], []
     seats = merged["reviewers"] or []
     if not 1 <= len(seats) <= 2:
@@ -2017,12 +1695,12 @@ def sources_changed(sources, ev, journal):
     return items
 
 
-# B1 (agy C7): the events that run a workflow on the base with no human in between. `push` honours its branch
+# the events that run a workflow on the base with no human in between. `push` honours its branch
 # filters; `workflow_run` its `branches`/`branches-ignore` (of the run that triggers it); `merge_group` (the merge
 # queue of the base), `schedule` and `repository_dispatch` (both run on the default branch, which the base may be)
 # always count.
 BASE_EVENTS = ("push", "merge_group", "workflow_run", "schedule", "repository_dispatch")
-# B1: an auto-deployer that needs no CI workflow: a PaaS that builds from the repo, or a GitOps controller.
+# an auto-deployer that needs no CI workflow: a PaaS that builds from the repo, or a GitOps controller.
 PAAS_FILES = {"vercel.json": "Vercel", "netlify.toml": "Netlify", "wrangler.toml": "Cloudflare",
               "wrangler.json": "Cloudflare", "wrangler.jsonc": "Cloudflare", "fly.toml": "Fly.io",
               "render.yaml": "Render", "app.yaml": "App Engine", "app.yml": "App Engine", "heroku.yml": "Heroku",
@@ -2031,13 +1709,13 @@ PAAS_FILES = {"vercel.json": "Vercel", "netlify.toml": "Netlify", "wrangler.toml
 PROCFILE_PLATFORM = ("app.json", "runtime.txt", ".buildpacks", "project.toml", "heroku.yml", "manifest.yml")
 
 
-UNREAD_ON = "on: (a form not read here)"     # SA m8: an `on:` whose events cannot be read is taken to run (fail closed)
+UNREAD_ON = "on: (a form not read here)"     # an `on:` whose events cannot be read is taken to run (fail closed)
 
 
 def on_events(text):
     """{event: [lines of its block]} of a GitHub workflow's `on:` (an inline `on: push` or `on: [a, b]` gives each
     event an empty block; a flow mapping `on: {…}` gives every event word it names an empty block); None when the
-    workflow has no `on:` key. SA m8: a YAML form not read here (a scalar or flow list on the next line, a sequence
+    workflow has no `on:` key. A YAML form not read here (a scalar or flow list on the next line, a sequence
     at the key's own column, an alias, a block that names no event) gives {UNREAD_ON: [None]}: it runs, never
     "no trigger"."""
     lines = text.splitlines()
@@ -2077,7 +1755,7 @@ def on_events(text):
 
 def branch_filters(body):
     """{branches|branches-ignore|tags|tags-ignore|paths|paths-ignore: [patterns]} of an event's block; None when a
-    filter is written in a form not read here (SA m8: a flow list over several lines, an alias, a tag)."""
+    filter is written in a form not read here (a flow list over several lines, an alias, a tag)."""
     filters, key = {}, None
     for l in body:
         found = re.match(r"""^\s+['"]?(branches|branches-ignore|tags|tags-ignore|paths|paths-ignore)['"]?\s*:\s*(.*)$""", l)
@@ -2142,7 +1820,7 @@ def push_to_base(path, text, base):
 
 
 def deploy_markers(repo, base, paths):
-    """[(path, platform)] of the base's files that deploy it with no CI workflow (B1): a PaaS file, a Procfile with
+    """[(path, platform)] of the base's files that deploy it with no CI workflow: a PaaS file, a Procfile with
     a platform file beside it, an Argo CD or Flux manifest."""
     found, names = [], set(paths)
     for path in paths:
@@ -2157,7 +1835,7 @@ def deploy_markers(repo, base, paths):
             elif re.search(r"^(?:web|release)\s*:", subprocess.run(
                     ["git", "-C", repo, "show", f"{base}:{path}"], capture_output=True, text=True,
                     errors="replace").stdout, re.M):
-                found.append((path, "Procfile with a web or release process (Heroku-style: cannot tell)"))   # SA m9
+                found.append((path, "Procfile with a web or release process (Heroku-style: cannot tell)"))
     grep = subprocess.run(["git", "-C", repo, "grep", "-l", "-I", "-E",
                            r"^[[:space:]]*apiVersion:[[:space:]]*['\"]?([a-z.]*toolkit\.fluxcd\.io/|argoproj\.io/)", base, "--",
                            "*.yaml", "*.yml"], capture_output=True, text=True, errors="replace")
@@ -2174,7 +1852,7 @@ REUSABLE = re.compile(r"""^\s*(?:-\s*)?uses:\s*['"]?(\S+?/\.github/workflows/[^\
 
 def ships_from(path, text, base, paths, git, seen=None):
     """True when the CI definition deploys, publishes or releases (DEPLOY_WORDS), or calls a reusable workflow of the
-    base that does (SA m9: `uses: ./.github/workflows/<file>`, followed); a string (`cannot tell …`) when it calls one
+    base that does (`uses: ./.github/workflows/<file>`, followed); a string (`cannot tell …`) when it calls one
     that cannot be read here (another repository's); False otherwise."""
     if DEPLOY_WORDS.search(text):
         return True
@@ -2218,20 +1896,20 @@ def deploy_unconfirmed(spec, receipt, repo, config=None, config_why="not compare
             return (f"{path} on the base runs on " + ("a push to the base" if events == ["push"] else
                                                       "`" + "`, `".join(events) + "`")
                     + (" and deploys, publishes or releases" if ships is True else f" and {ships}"))
-    # B1: a PaaS or GitOps deployer needs no workflow; only the human-written `.aas/config` line rules it out
+    # a PaaS or GitOps deployer needs no workflow; only the human-written `.aas/config` line rules it out
     markers = deploy_markers(repo, base, paths)
     said_no = str((config or {}).get("continuous_deploy", "")).strip().lower() == "no"
     if markers and not (said_no and config_why is None):
         return ("continuous_deploy: cannot tell (" + "; ".join(f"{p}: {w}" for p, w in markers[:3])
                 + (f"; {len(markers) - 3} more" if len(markers) > 3 else "")
                 + "): a human merges, unless a human writes `continuous_deploy: no` in .aas/config"
-                # R11: the line counts only in the .aas/config preflight.py read at station 0, unchanged since
+                # the line counts only in the .aas/config preflight.py read at station 0, unchanged since
                 + (f" (its `continuous_deploy: no` does not count: {config_why})" if said_no else ""))
     return None
 
 
 def agent_of(word):
-    """The agent (claude, grok, antigravity) a journal or flag word names, or None."""
+    """The agent (a key of PROVIDER_OF) a journal or flag word names, or None."""
     word = AGENT_ALIAS.get(str(word or "").strip().lower(), str(word or "").strip().lower())
     return next((a for a in PROVIDER_OF if word == a or word.startswith(a + "-")), None)
 
@@ -2472,10 +2150,10 @@ def merge_verdict(args, journal, specs):
     return "APPROVE_MERGE", blockers, facts
 
 
-OPS_ROLLOUT = ("rollout stages", "abort when")       # B8: ROLLOUT or OBS active
-OPS_DATA = ("engine", "replica lag")                # B8: DATA active; `unknown` is merge risk `cannot tell`
-OPS_SLO = ("slo", "abort when")                       # r9 (F5, Claude C7): PERF, RELY or ROLLOUT active
-WATCH_ABORT = re.compile(r"[—–-]\s*abort when\s+\S", re.I)  # r9 (F5): the watch line carries the abort threshold
+OPS_ROLLOUT = ("rollout stages", "abort when")       # ROLLOUT or OBS active
+OPS_DATA = ("engine", "replica lag")                # DATA active; `unknown` is merge risk `cannot tell`
+OPS_SLO = ("slo", "abort when")                       # PERF, RELY or ROLLOUT active
+WATCH_ABORT = re.compile(r"[—–-]\s*abort when\s+\S", re.I)  # the watch line carries the abort threshold
 # A label value that says nothing: an item (and, on a DATA label, merge risk `cannot tell`)
 OPS_PLACEHOLDER = re.compile(r"^(?:none|n/?a|tbd|tbc|todo|fixme|tba|-+|—|–|\?+|\.+|<[^>]*>|\[[^\]]*\]|x+)\W*$", re.I)
 # A value that says the writer cannot tell: on a DATA label merge risk `cannot tell`, elsewhere an item
@@ -2494,7 +2172,7 @@ SELFCHECK_FILE = re.compile(r"^plan-selfcheck-w(\d+)-r(\d+)\.json$")
 def selfcheck_for_human(ev):
     """(the `for_human` entries of the newest $EV/plan-selfcheck-w<w>-r<r>.json, foreign_request, why it is unreadable).
 
-    check_plan.py selfcheck lists there each `not covered: "<s>" — for the human` sentence (D, r8): while any is
+    check_plan.py selfcheck lists there each `not covered: "<s>" — for the human` sentence: while any is
     listed, a human merges. No selfcheck file: ([], False, None) (the plan stations require it, not this check)."""
     found = []
     for path in glob.glob(os.path.join(glob.escape(ev), "plan-selfcheck-w*-r*.json")):
@@ -2541,7 +2219,7 @@ def gh_run(run_dir, wanted, what):
 
 
 REQUEST_REF = re.compile(r"(?<![\w-])request_ref=([^\s|;,]+)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
-# R1 (round 9): the words of a request that reports a bug; `bugfix=n` beside one needs a `decision:` line on it
+# the words of a request that reports a bug; `bugfix=n` beside one needs a `decision:` line on it
 BUG_WORDS = re.compile(r"(?i)\b(?:fix(?:es|ed|ing)?|bug(?:s|gy)?|crash(?:es|ed|ing)?|errors?|broken|regressions?"
                        r"|does\s+not\s+work|doesn['’]t\s+work)\b"
                        r"|(?<!\w)(?:sửa\s+)?lỗi(?!\w)|(?<!\w)hỏng(?!\w)|(?<!\w)không\s+chạy(?!\w)")
@@ -2607,7 +2285,7 @@ def run_started(run_dir):
 
 
 def first_run_after(since, places, register, skip):
-    """(started, run directory) of the earliest run_logged.py run started after `since` (TA m11: the install, the
+    """(started, run directory) of the earliest run_logged.py run started after `since` (the install, the
     gate, the oracle, any command of this task), or None. Read from every run directory (a `started` and a
     `cmdline` file) at most two levels under each of `places` and from each directory of the register file; a run
     of `gh` (it runs no code of the PR), an agent's call through `preflight.py wrap` (sandboxed) and the run
@@ -2644,15 +2322,14 @@ def first_run_after(since, places, register, skip):
 def adopted_pr(journal_path, journal, ev, config, root, gate_dir=None):
     """Items for an adopted PR (task `pr-<n>`, handover.md "Landing open PRs"): its code runs here only when its
     author is the gh user or a bot listed in `.aas/config` `trusted_authors:` (honoured only in the .aas/config
-    preflight.py read, R11), or when a human approved it with BOTH lines (round 9, the stricter ruling): the
+    preflight.py read), or when a human approved it with BOTH lines: the
     `needs_human: run code of PR #<n> by <author> …` line closed in the approval form, and the line `unblocked: run
     code of PR #<n> by <author> — approved by <human>`. Both come before the first `gate:` or `red_seen:` line and
-    (TA m11) carry time stamps before the start of the first run directory of the task after pr-<n>.run/ (the
+    carry time stamps before the start of the first run directory of the task after pr-<n>.run/ (the
     install, the gate, the oracle: first_run_after). The author is read from the run_logged.py run directory
     `pr-<n>.run/` (`cmdline` `gh pr view <n> … --json …,number,…,author…`, `exit` 0, `out.log` its JSON) in $EV,
     else in the newest queue evidence directory $ROOT/.aas/tasks/land-*.evidence/; the gh user from the run
-    directory `gh-user.run/` (`gh api user`) beside it. A JSON file with no run behind it is never read (audit r8:
-    a hand-written gh-user.json skipped the approval)."""
+    directory `gh-user.run/` (`gh api user`) beside it. A JSON file with no run behind it is never read (a hand-written gh-user.json once skipped the approval)."""
     adopted = re.fullmatch(r"pr-(\d+)\.md", os.path.basename(journal_path))
     if not adopted:
         return []
@@ -2699,7 +2376,7 @@ def adopted_pr(journal_path, journal, ev, config, root, gate_dir=None):
         return when is not None and when < ran[0]
 
     form = re.compile(rf"^run code of PR #{n} by {re.escape(login)} — ", re.I)
-    approval = s1_predicate("is_approval")        # the whole line exactly an approval form (G, part d)
+    approval = s1_predicate("is_approval")        # the whole line exactly an approval form
     direct = any(prefix == "unblocked" and form.match(text) and approval(text) and in_time(at)
                  for at, (prefix, text) in enumerate(journal))
     asked = re.compile(rf"^run code of PR #{n} by {re.escape(login)}(?:\s|$)", re.I)
@@ -2717,7 +2394,7 @@ def adopted_pr(journal_path, journal, ev, config, root, gate_dir=None):
             + " (the author is not the gh user nor a bot of `trusted_authors:`; both lines are needed)"]
 
 
-# B7 (Grok C8): a store build whose diff touches sign-in needs a demo account for the store's reviewer, which only a
+# a store build whose diff touches sign-in needs a demo account for the store's reviewer, which only a
 # human can set up (it lives in the store console, never in the diff): `needs_human: provide a store demo account …`
 SIGN_IN_PATH = re.compile(r"(?i)sign[-_ ]?(?:in|up)|log[-_ ]?(?:in|on)|o?auth(?!or)|(?<![a-z])sso(?![a-z])|passkey"
                           r"|credential")
@@ -2726,8 +2403,8 @@ SIGN_IN_CODE = re.compile(r"GoogleSignIn|GIDSignIn|ASAuthorization|SignInWithApp
                           r"|androidx\.credentials|CredentialManager|Auth0|supabase\.auth|google[-_]sign[-_]?in"
                           r"|expo-auth-session|expo-apple-authentication|(?i:\b(?:sign[-_ ]?in|log[-_ ]?in)\s*\()")
 DEMO_ASKED = re.compile(r"^provide a store demo account\b", re.I)
-LOAD_TEST_ASKED = re.compile(r"^run load test\s+\S", re.I)          # B5 (Grok C7)
-# B4 (agy C3): a commit subject that is not finished work
+LOAD_TEST_ASKED = re.compile(r"^run load test\s+\S", re.I)
+# a commit subject that is not finished work
 UNFINISHED_SUBJECT = re.compile(r"^\s*(?:fixup!|squash!|amend!|\[?wip\]?(?![\w-]))", re.I)
 
 
@@ -2747,11 +2424,11 @@ def receipt_base(receipt):
 
 
 def commit_hygiene(repo, base, head, slug, exclude=None, base_branch=None):
-    """Items for the task's own commits, every commit of `git log base..head` (SA m13: both parents of a merge are
+    """Items for the task's own commits, every commit of `git log base..head` (both parents of a merge are
     walked, and the merge commit itself is read too), minus what `exclude` (an adopted PR's head when it was taken
     over) and `origin/<base_branch>` (the base as this checkout knows it: a merge of the base brings its commits,
     which are not the task's) already hold: each carries the trailer `Task: <slug>` in its last paragraph, and no
-    subject starts `WIP`, `fixup!`, `squash!` or `amend!` (B4; handover.md, "Commits")."""
+    subject starts `WIP`, `fixup!`, `squash!` or `amend!` (handover.md, "Commits")."""
     if not base:
         return ["commit hygiene: the receipt has no `base: <sha>`, so the task's commits cannot be read"]
     span = ["log", "--format=%H%x00%B%x1e", f"{base}..{head}"]
@@ -2805,7 +2482,7 @@ def touches_sign_in(repo, base, head):
 
 def one_challenger(journal_text):
     """The reason of the newest converged `plan_round:` line when it says `(one challenger) challengers=1 — <reason>`
-    (D4, check_plan.py merge --single), else None."""
+    (check_plan.py merge --single), else None."""
     rounds = [text for prefix, text in _journal.journal_entries(journal_text)
               if prefix == "plan_round" and "result=CONVERGED" in text]
     if not rounds or "(one challenger)" not in rounds[-1]:
@@ -2826,7 +2503,7 @@ SAME_ACCOUNT = "same_account — no independent auditor yet"
 
 
 def vietnamese(texts):
-    """True when the request is written in Vietnamese (E2E minor 9): at least two of its words carry a Vietnamese
+    """True when the request is written in Vietnamese: at least two of its words carry a Vietnamese
     letter with a mark, and one of those letters lies outside Latin-1 (so `café résumé` is not Vietnamese)."""
     text = unicodedata.normalize("NFC", " ".join(str(t or "") for t in texts)).lower()
     words = [w for w in re.findall(r"[^\W\d_]+", text) if any(ch in VI_ACCENTED for ch in w)]
@@ -2860,17 +2537,17 @@ def outside_fences(lines):
 
 
 def report_problems(path, tier, first_line=None, one_seat=None, lang=None, blocked=False, standin=False,
-                    slug=None, repo=None, approvals=None):
-    """What $EV/report.md lacks of the handover report of its tier (B3; handover.md, "Report template"): line 1
+                    slug=None, repo=None, approvals=None, approvers=None):
+    """What $EV/report.md lacks of the handover report of its tier (handover.md, "Report template"): line 1
     `DONE`, `DONE WITH WATCH` or `NOT DONE` (`— <translation>` allowed; under `vi` the template's), equal to
     `first_line` when given; line 2 with the `same_account` badge when a stand-in sat (`standin`); line 3 with
     `gate:`, `CI:`, `independence:` and the next step (`next step:`, `bước tiếp:` under `vi`) in a form of the list
-    that fits line 1; the sections as `## <n>. <title>` headings outside code fences (SA m14), in order (tier XS: 5,
-    6, 7; every other tier: 1 to 7), with the template's titles under `lang` en or vi (E2E minor 9); a blocked
+    that fits line 1; the sections as `## <n>. <title>` headings outside code fences, in order (tier XS: 5,
+    6, 7; every other tier: 1 to 7), with the template's titles under `lang` en or vi; a blocked
     task's section 5 starting with `[blocked] …` and `Tried: …` (minor 10); the `Merged result:` line (not on XS)
     and the `Evidence:` line (`Kết quả gộp:`, `Bằng chứng:` under vi), which above tier XS names the bundle, and on
-    every tier the evidence branch (H3; B5 round 10: tier XS too; `aas-evidence/<slug> @ <sha>` must be a commit of
-    `repo` when it is given); with `approvals` (done-check.json's list), section 7's Approvals lines (R3, round 10)."""
+    every tier the evidence branch (tier XS too; `aas-evidence/<slug> @ <sha>` must be a commit of
+    `repo` when it is given); with `approvals` (done-check.json's list), section 7's Approvals lines."""
     if not os.path.isfile(path):
         return [f"{os.path.basename(path)} is not in the evidence directory (closing step 3 writes it)"]
     try:
@@ -2936,8 +2613,8 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
     if not evidence:
         problems.append(f"no `{evidence_label[0]}:` line")
     else:
-        # H3: above tier XS the bundle and the evidence branch are pieces of the tier (SKILL.md, Runbook per tier);
-        # B5 (round 10, Grok C10): tier XS has the evidence branch too (receipt, oracle, mutants, review checks)
+        # above tier XS the bundle and the evidence branch are pieces of the tier (SKILL.md, Runbook per tier);
+        # tier XS has the evidence branch too (receipt, oracle, mutants, review checks)
         said = evidence.group(1)
         bundle = re.search(r"(?:bundle|gói bằng chứng):\s*([^·]*)", said)
         branch = re.search(r"evidence branch:\s*([^·]*)", said)
@@ -2962,13 +2639,70 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
                             "committed with its temporary index (handover.md, \"The evidence branch\")")
     if one_seat and not re.search(r"plan checked by one challenger", text, re.I):
         problems.append(f"the plan converged with one challenger ({one_seat[:60]}), and no line `plan: plan checked "
-                        "by one challenger — <reason>` says so (D4)")
+                        "by one challenger — <reason>` says so")
     if approvals is not None and 7 in at:
-        problems += approvals_shown(free, at[7], approvals, lang)
+        problems += approvals_shown(free, at[7], approvals, lang, approvers)
     return problems
 
 
 APPROVALS_LABEL = {"en": ("Approvals",), "vi": ("Phê duyệt",)}
+UNVERIFIED = "unverified (no approvers: configured)"
+# needs_human lines whose approval, with `approvers:` in .aas/config, must also stand on the PR in an approver's words
+APPROVER_ASKED = re.compile(r"^(?:confirm SEC-00[12] false positive at|set aside DATA-002 at|run load test|provide a store demo account|"
+                            r"legal review for collecting|measure|UI measures for|run the install with package scripts|"
+                            r"run \S+ for (?:SECRETS|SAST))\b", re.I)
+
+
+def approvers_of(config, ev):
+    """The logins of `approvers:` in .aas/config and in $EV/preflight.json's `approvers`, lower case."""
+    names = re.split(r"[,\s]+", config.get("approvers", ""))
+    try:
+        recorded = json.loads(read(os.path.join(ev, "preflight.json"), "preflight.json")).get("approvers")
+    except (BadInput, ValueError, AttributeError):
+        recorded = None
+    names += [str(n) for n in recorded] if isinstance(recorded, list) else []
+    return sorted({n.strip().lower() for n in names if n.strip()})
+
+
+def approver_problems(nh, approvers, trust_why, pr, ev, head, checkout):
+    """Items for each needs_human line of APPROVER_ASKED closed in the approval form while `approvers:` is set: the
+    approval counts only when pr-view.json shows a review or comment by one of the approvers, who is not the session's
+    gh user ($EV/gh-user.run, `gh api user`; a comment's `viewerDidAuthor`), that names its N<k> and was made on the
+    head (a review's commit) or after the head's commit time."""
+    if not approvers:
+        return []
+    approval = s1_predicate("is_approval")
+    asked = [line for line in nh if APPROVER_ASKED.match(line["text"]) and line["closed_by"] is not None
+             and approval(line["closed_by"])]
+    if not asked:
+        return []
+    if trust_why:
+        return [f"approval of {line['id']} not verified: `approvers:` cannot be honoured ({trust_why})" for line in asked]
+    user, _ = gh_run(os.path.join(ev, "gh-user.run"), lambda a: a[1:] == ["api", "user"], "gh api user")
+    user = str(user.get("login") or "").lower() if isinstance(user, dict) else None
+    stamp, _ = git_out(checkout, "show", "-s", "--format=%ct", head)
+    since = int(stamp) if stamp and stamp.strip().isdigit() else None
+    said = []
+    for kind, key in (("review", "submittedAt"), ("comment", "createdAt")):
+        for entry in (pr or {}).get(kind + "s") or []:
+            if not isinstance(entry, dict):
+                continue
+            login = str((entry.get("author") or {}).get("login") or "").lower()
+            other = entry.get("viewerDidAuthor") is not True and (login != user if user else
+                                                                  entry.get("viewerDidAuthor") is False)
+            try:
+                at = datetime.datetime.strptime(str(entry.get(key)), "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=datetime.timezone.utc).timestamp()
+            except ValueError:
+                at = None
+            on_head = (kind == "review" and same_commit(str((entry.get("commit") or {}).get("oid") or ""), head)) \
+                or (since is not None and at is not None and at >= since)
+            if login in approvers and other and on_head:
+                said.append(str(entry.get("body") or ""))
+    return [f"approval of {line['id']} ({line['text'][:60]}) not verified: no review or comment on the PR by "
+            f"{', '.join(approvers)} (not the session's gh user) names {line['id']} on or after head {head[:12]}"
+            + ("" if pr else " (no PR read)") for line in asked
+            if not any(re.search(rf"(?<![\w]){line['id']}(?!\d)", body) for body in said)]
 
 
 def flat(text):
@@ -2976,8 +2710,8 @@ def flat(text):
     return " ".join(unicodedata.normalize("NFC", str(text)).split())
 
 
-def approvals_shown(free, start, approvals, lang):
-    """R3 (round 10): section 7 of the report holds an `Approvals:` line (`Phê duyệt:` under vi) and, for each
+def approvals_shown(free, start, approvals, lang, approvers=None):
+    """section 7 of the report holds an `Approvals:` line (`Phê duyệt:` under vi) and, for each
     approval of done-check.json's `approvals`, one line that carries the approval line verbatim and, for each
     needs_human line it closes, `N<k> needs_human: <its text>` (whitespace normalised). An approval is a journal line
     the agent can write as well as a human: the report puts each one in front of the user (handover.md, "Human
@@ -2989,6 +2723,10 @@ def approvals_shown(free, start, approvals, lang):
     if not any(re.match(rf"(?:{'|'.join(labels)}):", line) for line in section):
         problems.append(f"section 7 has no `{labels[0]}:` line (`{labels[0]}: none` when the journal has no approval; "
                         "handover.md, \"Report template\")")
+    elif approvals and not approvers and not any(re.match(rf"(?:{'|'.join(labels)}):.*{re.escape(UNVERIFIED)}", line)
+                                                 for line in section):
+        problems.append(f"section 7's `{labels[0]}:` line does not say `{UNVERIFIED}`: no approval was checked "
+                        "against the PR")
     for entry in approvals if isinstance(approvals, list) else []:
         if not isinstance(entry, dict):
             continue
@@ -3008,7 +2746,7 @@ BUNDLE_PIECES = ((1, "the gate receipt"), (2, "the merged review result"), (3, "
 
 
 def bundle_missing(ev, tier, votes, images):
-    """H3 (E2E): the pieces 1 to 8 of the evidence bundle a tier above XS has in $EV/bundle/ (`<nn>-<name>.md`,
+    """the pieces 1 to 8 of the evidence bundle a tier above XS has in $EV/bundle/ (`<nn>-<name>.md`,
     handover.md "Evidence bundle") by closing step 1: always 1, 2, 4, 5 and 8; 7 (the oracle) above tier S; 3 when a
     big decision was voted (`votes`); 6 when there are proof images (`images`)."""
     if tier == "XS":
@@ -3033,7 +2771,7 @@ def same_or_redacted(original, copy):
 
 
 def xs_evidence_missing(ev, receipt_path, check_files):
-    """B5 (round 10, Grok C10): a tier XS task stages in $EV/bundle/ what its evidence branch aas-evidence/<slug>
+    """a tier XS task stages in $EV/bundle/ what its evidence branch aas-evidence/<slug>
     holds: receipt.txt ($G/receipt.txt), oracle.txt ($G/oracle.txt), mutation-auto.json ($EV/mutation-auto.json)
     and the check file of each review seat ($EV/<name>.check.json), each a copy of its original or that copy with
     lines redacted. Proof images and the retro stay local. An item per file that is missing or differs."""
@@ -3058,7 +2796,7 @@ def xs_evidence_missing(ev, receipt_path, check_files):
 
 
 def approvals_of(journal, nh):
-    """R3 (round 10): every `unblocked:` entry of the journal that is exactly an approval form
+    """every `unblocked:` entry of the journal that is exactly an approval form
     (build_prompt.is_approval), in order: {"line": "unblocked: <text>", "closes": [{"id", "needs_human"}] of the
     needs_human lines written before it that it names, "unknown_ids": the ids it names that no earlier line has}. A
     direct approval (`run code of PR #<n> by <author> — …`, `takeover by <agent> — …`) closes none."""
@@ -3113,12 +2851,12 @@ def scanned_clean(record):
 
 
 def pii_problems(ev, journal_path, journal_text, nh, config, forge):
-    """R9 (round 10): personal data before anything is published. $EV/repo-visibility.json (`gh repo view --json
+    """personal data before anything is published. $EV/repo-visibility.json (`gh repo view --json
     visibility`, through run_logged.py) must exist when there is a forge; a repo that is not PRIVATE or INTERNAL, or
     whose visibility cannot be read, is public. On a public repo: (1) a pii-scan record (`--log`) that read a
     `pr-body.md` with no hit was written before the PR was opened (the first `pr:` line, at its time stamp's
     precision), unless the task adopted someone's PR; (2) $EV/pr-body.md as it is now was scanned clean (it is the
-    body on the forge, r9 B3); (3) unless `evidence: local`, every file of $EV/bundle/ as it is now was scanned clean.
+    body on the forge); (3) unless `evidence: local`, every file of $EV/bundle/ as it is now was scanned clean.
     A human's `needs_human: check the published PR body for personal data — …` ends (1) and (2), `needs_human: check
     the evidence bundle for personal data — …` ends (3), each closed in the approval form."""
     items = []
@@ -3185,7 +2923,7 @@ def pii_problems(ev, journal_path, journal_text, nh, config, forge):
 
 
 def report_check(argv):
-    """`done_check.py report-check REPORT --done-check FILE` (B3; closing step 3, before the handover: line): the
+    """`done_check.py report-check REPORT --done-check FILE` (closing step 3, before the handover: line): the
     report against the tier and line 1 of the done-check output; prints one JSON object; exit 0 when it has
     everything, 1 otherwise, 2 on a usage error."""
     parser = argparse.ArgumentParser(prog="done_check.py report-check")
@@ -3211,7 +2949,7 @@ def report_check(argv):
         print("done_check.py report-check: the done-check output has no report_first_line", file=sys.stderr)
         return 2
     approvals = dc.get("approvals")
-    if not isinstance(approvals, list):         # R3 (round 10): an older done-check.json; never read as "none"
+    if not isinstance(approvals, list):         # an older done-check.json; never read as "none"
         print("done_check.py report-check: the done-check output has no `approvals` list: run done_check.py again",
               file=sys.stderr)
         return 2
@@ -3222,20 +2960,20 @@ def report_check(argv):
     slug = re.sub(r"\.md$", "", os.path.basename(args.journal)) if args.journal else None
     problems = report_problems(args.report, tier.group(1) if tier else None, first, single, lang, blocked, standin,
                                slug, args.repo or (journal_checkout(args.journal) if args.journal else None),
-                               approvals)
+                               approvals, dc.get("approvers") or [])
     print(json.dumps({"report": args.report, "tier": tier.group(1) if tier else None, "first_line": first,
                       "problems": problems, "ok": not problems}, indent=2))
     return 0 if not problems else 1
 
 
 def same_body(a, b):
-    """The PR body on the forge and $EV/pr-body.md say the same, whitespace normalised (B3)."""
+    """The PR body on the forge and $EV/pr-body.md say the same, whitespace normalised."""
     return " ".join(str(a).replace("\r\n", "\n").split()) == " ".join(str(b).replace("\r\n", "\n").split())
 
 
 def adopted_head(journal_path, ev, root):
     """The head of an adopted PR (task `pr-<n>`) when it was taken over: `headRefOid` of the run directory
-    pr-<n>.run/ (handover.md, "PR → task"); its commits are the PR author's, not the task's (B4). None otherwise."""
+    pr-<n>.run/ (handover.md, "PR → task"); its commits are the PR author's, not the task's. None otherwise."""
     adopted = re.fullmatch(r"pr-(\d+)\.md", os.path.basename(journal_path))
     if not adopted:
         return None
@@ -3258,11 +2996,18 @@ def winner(votes):
     return None
 
 
+class Items(list):
+    """`missing` or `merge_blockers`: each entry ends with `[<id>]`, its row in handover.md's table of ids."""
+
+    def add(self, ident, *texts):
+        self.extend(f"{text} [{ident}]" for text in texts)
+
+
 def build(args):
-    missing = list(args.add)
-    blockers = []
+    missing, blockers = Items(), Items()
+    missing.add("D-ADD", *args.add)
     journal_text = read_journal(args.journal)
-    journal = journal_of(journal_text)                 # R8: _journal.journal_entries, continuation lines included
+    journal = journal_of(journal_text)                 # _journal.journal_entries, continuation lines included
     receipt = read(args.receipt, "receipt")
     reviewed = args.merged is not None
     if reviewed:
@@ -3271,11 +3016,11 @@ def build(args):
             raise BadInput(f"{args.merged} is not the output of `check_review.py merge`")
         check_shape(merged, args.merged)
     else:
-        # E2E minor 3: a task blocked or stopped before its review ended has no review-merged.json; the report is
+        # a task blocked or stopped before its review ended has no review-merged.json; the report is
         # NOT DONE by this one item, and nothing below claims a review result it does not have
         merged = {"result": "No result yet", "reviewers": [], "effort": {}, "bound": {}, "needs_human": [],
                   "scores": {}, "reversible_no": []}
-        missing.append("no review result: done_check.py ran without --merged (no review-merged.json: the task "
+        missing.add("D-NO-REVIEW", "no review result: done_check.py ran without --merged (no review-merged.json: the task "
                        "stopped before station 5 ended)")
     if not os.path.isdir(args.ev):
         raise BadInput(f"--ev {args.ev} is not a directory")
@@ -3301,16 +3046,16 @@ def build(args):
     elif not (args.ci_file and args.pr_file):
         raise BadInput("pass --ci-file and --pr-file (the saved forge output), or --no-forge REASON")
     production_always = always_areas()
-    resolved = args.repo or journal_checkout(args.journal)    # B3: --repo, else the checkout of the journal's .aas/
+    resolved = args.repo or journal_checkout(args.journal)    # --repo, else the checkout of the journal's .aas/
     config = config_of(args.journal, args.repo)
-    args.excluded = allowed_agents(config)            # who may receive the source (B7: antigravity is opt-in)
+    args.excluded = allowed_agents(config)            # who may receive the source (antigravity is opt-in)
     receipt_text = read(args.receipt, "receipt")
     head_of = re.search(r"\bhead:\s*([0-9a-f]{7,64})", receipt_text)
-    # R11: `continuous_deploy: no` and `trusted_authors:` count only in the .aas/config preflight.py read
+    # `continuous_deploy: no` and `trusted_authors:` count only in the .aas/config preflight.py read
     trust_why = config_trust(args.journal, args.repo, args.ev, resolved, receipt_base(receipt_text),
                              head_of.group(1) if head_of else args.head)
     specs = [text for prefix, text in journal if prefix == "spec"]
-    # the seats' check files, and the seats that are the author's provider: stand-ins whatever they say (agy C5)
+    # the seats' check files, and the seats that are the author's provider: stand-ins whatever they say
     seats = merged.get("reviewers") or []
     seat_checks = []
     for seat in seats:
@@ -3329,20 +3074,20 @@ def build(args):
     states = [re.search(r"(?:→|->)\s*([a-z_]+)", text) for prefix, text in journal if prefix == "state"]
     state = states[-1].group(1) if states and states[-1] else None
     if state not in ("review", "done"):
-        missing.append(f"state is {state or 'unknown'}, not review or done")
+        missing.add("D-STATE", f"state is {state or 'unknown'}, not review or done")
 
     # needs_human, and the human approvals among them
     nh, unknown_ids, without_id = needs_human_lines(journal)
     for line in nh:
         if WATCH.match(line["text"]):
-            blockers.append(f"post-merge watch handed to a human {line['id']}: {line['text']}")
+            blockers.add("M-WATCH", f"post-merge watch handed to a human {line['id']}: {line['text']}")
         elif line["closed_by"] is None:
-            missing.append(f"needs_human open: {line['id']}: {line['text']}")
+            missing.add("D-OPEN", f"needs_human open: {line['id']}: {line['text']}")
             if CONSUMER.match(line["text"]):
-                blockers.append(f"external consumer not confirmed {line['id']}: {line['text']}")
+                blockers.add("M-CONSUMER", f"external consumer not confirmed {line['id']}: {line['text']}")
     reviews_at = [i for i, (prefix, _) in enumerate(journal) if prefix == "review"]
     last_review = reviews_at[-1] if reviews_at else len(journal)
-    approvals = approvals_of(journal, nh)          # R3 (round 10): each approval line, shown in the report's section 7
+    approvals = approvals_of(journal, nh)          # each approval line, shown in the report's section 7
 
     def of_kind(kind, more=""):
         return [line for line in nh if re.match(APPROVAL[kind] + more, line["text"], re.I)]
@@ -3352,15 +3097,15 @@ def build(args):
 
     for kind in APPROVAL:
         for line in of_kind(kind):
-            blockers.append(f"human approval {line['id']}: {line['text']}")
+            blockers.add("M-APPROVAL", f"human approval {line['id']}: {line['text']}")
     for pattern in NEVER_AUTO.values():
         for line in nh:
             if re.match(pattern, line["text"], re.I):
-                blockers.append(("install ran package scripts: " if pattern == NEVER_AUTO["install"] else
+                blockers.add("M-HUMAN-STEP", ("install ran package scripts: " if pattern == NEVER_AUTO["install"] else
                                  "a human step on this change ") + f"{line['id']}: {line['text']}")
 
     if any(prefix == "narrowed" for prefix, _ in journal):
-        missing.append("an AC was dropped or narrowed (a narrowed: line)")
+        missing.add("D-NARROWED", "an AC was dropped or narrowed (a narrowed: line)")
 
     # receipt.json, written by gate_receipt.py with the receipt
     receipt_json_path = os.path.join(os.path.dirname(os.path.abspath(args.receipt)), "receipt.json")
@@ -3370,13 +3115,13 @@ def build(args):
     except (BadInput, ValueError):
         receipt_json = None
     if not isinstance(receipt_json, dict):
-        missing.append(f"{receipt_json_path} is missing or not JSON: the receipt was not built by gate_receipt.py")
+        missing.add("D-RECEIPT", f"{receipt_json_path} is missing or not JSON: the receipt was not built by gate_receipt.py")
     elif receipt_json.get("receipt_sha256") != sha256(args.receipt):
-        missing.append("receipt.json does not hold the sha256 of this receipt: it was edited, or is of another receipt")
+        missing.add("D-RECEIPT", "receipt.json does not hold the sha256 of this receipt: it was edited, or is of another receipt")
     else:
         declared = receipt_json.get("declared")
     if isinstance(receipt_json, dict):
-        missing += sources_changed(receipt_json.get("sources"), args.ev, args.journal)
+        missing.add("D-RECEIPT", *sources_changed(receipt_json.get("sources"), args.ev, args.journal))
 
     # gate
     gate = re.search(r"^GATE (\w+) — mode (scoped|full)", receipt, re.M)
@@ -3398,10 +3143,10 @@ def build(args):
     if result == "CLEAR":
         counts_as_clear = True
     elif not waiting:
-        missing.append(f"gate is {result}, not CLEAR")
+        missing.add("D-GATE", f"gate is {result}, not CLEAR")
     else:
         # WAIT_AREA: the item stays until every source of the receipt's `waiting:` line has its own closed approval
-        # (part d, audit M2); even then the receipt never counts as CLEAR, so the change is never auto-merged
+        # even then the receipt never counts as CLEAR, so the change is never auto-merged
         if "area evidence" in waiting.group(1):
             sources, unreadable = waiting_sources(receipt, args.ev)
             after_gate = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
@@ -3425,15 +3170,15 @@ def build(args):
                 elif not ran_elsewhere(closing[kind](name)[0]):
                     still.append(f"{kind} {name} (`{closing[kind](name)[1]}`, closed after the newest `gate:` line)")
             if unreadable or still:
-                missing.append("gate is BLOCKED: evidence that cannot be produced here waits for a human: "
+                missing.add("D-GATE-WAIT", "gate is BLOCKED: evidence that cannot be produced here waits for a human: "
                                + ("; ".join(still) if still else unreadable)
                                + (f" ({unreadable})" if unreadable and still else "")
                                + " — each closed by its id in the approval form")
         if "lock" in waiting.group(1).split():
             if not tiers:
-                missing.append("gate is BLOCKED on a lock, but the receipt's `locked files:` line names no tier")
+                missing.add("D-GATE-LOCK", "gate is BLOCKED on a lock, but the receipt's `locked files:` line names no tier")
             elif not passed:
-                missing.append("gate is BLOCKED: the locked files wait for a review PASS")
+                missing.add("D-GATE-LOCK", "gate is BLOCKED: the locked files wait for a review PASS")
             elif ("human-only" in tiers and not human_ok) or (hard_below and not hard_ok):
                 pass        # the lock items below say it
             elif waiting.group(1) == "lock":
@@ -3442,7 +3187,7 @@ def build(args):
         line = next((line for line in nh if line["id"] == nid), None)
         if not line or line["closed_by"] is None or not re.fullmatch(
                 f"confirm {rule} false positive at\\s" + re.escape(where) + r"\b.*", line["text"], re.I):
-            missing.append(f"the receipt's {rule} confirmation of {where} names {nid}, which is not a closed "
+            missing.add("D-SEC-CONFIRM", f"the receipt's {rule} confirmation of {where} names {nid}, which is not a closed "
                            f"`needs_human: confirm {rule} false positive at {where}` line")
     receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,64})", receipt)
     trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,64})", receipt, re.M)
@@ -3452,27 +3197,27 @@ def build(args):
     elif trial and same_commit(trial.group(1), args.head) and mode == "full":
         pass
     else:
-        missing.append("the gate receipt is not for the head being reported "
+        missing.add("D-HEAD", "the gate receipt is not for the head being reported "
                        "(nor a full-mode trial-merge receipt that names it)")
     receipt_diff = re.search(r"^diff:\s*([0-9a-f]{64})", receipt, re.M)
     if not receipt_diff or receipt_diff.group(1) != args.fingerprint:
-        missing.append("the diff fingerprint on the gate receipt differs from the current one")
+        missing.add("D-HEAD", "the diff fingerprint on the gate receipt differs from the current one")
     if not (counts_as_clear and mode == "full"):
-        blockers.append("the receipt is not a full-mode CLEAR receipt (of the merged tree when the base has moved)")
+        blockers.add("M-FULL-CLEAR", "the receipt is not a full-mode CLEAR receipt (of the merged tree when the base has moved)")
 
     # forge: CI and the PR
     ci_lines = [text for prefix, text in journal if prefix == "CI"]
     changes, checks, pr = [], [], None
-    checkout = args.repo
+    checkout = resolved
     if args.no_forge is not None:
         ci, why_not_shown = "none", f"no forge ({args.no_forge.strip()})"
-        blockers.append(f"no pull request to merge: {args.no_forge.strip()}")
+        blockers.add("M-NO-PR", f"no pull request to merge: {args.no_forge.strip()}")
         repo = checkout = resolved
         remotes = subprocess.run(["git", "-C", repo, "remote"], capture_output=True, text=True) if repo else None
         if remotes is None or remotes.returncode != 0:
             raise BadInput("--no-forge: pass --repo, the checkout, so the script can see whether it has a remote")
         if remotes.stdout.split() and not any(re.match(r"open the pull request\b", line["text"], re.I) for line in nh):
-            missing.append(f"--no-forge, but the repo has a remote ({', '.join(remotes.stdout.split())}): no "
+            missing.add("D-NO-PR", f"--no-forge, but the repo has a remote ({', '.join(remotes.stdout.split())}): no "
                            "`needs_human: open the pull request from branch task/<slug>` line")
     else:
         ci, checks = ci_from_file(args.ci_file)
@@ -3483,70 +3228,72 @@ def build(args):
                                         capture_output=True).returncode != 0:
             raise BadInput(f"--repo {args.repo} is not a git checkout")
         why_not_shown = ("no CI check" if ci == "none" else
-                         ci_line_shown(ci_lines[-1] if ci_lines else None, receipt, args.repo, checks))
+                         ci_line_shown(ci_lines[-1] if ci_lines else None, receipt, resolved, checks))
         if not same_commit(str(pr["headRefOid"]), args.head):
-            missing.append(f"the PR head on the forge is {pr['headRefOid']}, not the head being reported")
+            missing.add("D-PR", f"the PR head on the forge is {pr['headRefOid']}, not the head being reported")
         if str(pr["state"]).upper() == "CLOSED":
-            missing.append("the PR is closed without a merge")
+            missing.add("D-PR", "the PR is closed without a merge")
         if str(pr["state"]).upper() == "OPEN" and str(pr["mergeable"]).upper() != "MERGEABLE":
-            blockers.append(f"the PR is not mergeable as the forge shows it ({pr['mergeable']})")
+            blockers.add("M-MERGEABLE", f"the PR is not mergeable as the forge shows it ({pr['mergeable']})")
         changes = open_change_requests(pr, ignore)
         for login in changes:
-            missing.append(f"an open `changes requested` review by {login} on the PR")
-        # B3 (agy C10): the body published on the forge is the body kept as evidence
+            missing.add("D-CHANGES", f"an open `changes requested` review by {login} on the PR")
+        # the body published on the forge is the body kept as evidence
         body_path = os.path.join(args.ev, "pr-body.md")
         if not isinstance(pr.get("body"), str):
-            missing.append("PR body on the forge not read: save pr-view.json with `gh pr view <n> --json "
+            missing.add("D-PR-BODY", "PR body on the forge not read: save pr-view.json with `gh pr view <n> --json "
                            "state,headRefOid,reviews,mergeable,body` (handover.md, \"When DONE may be written\")")
         elif not os.path.isfile(body_path):
-            missing.append("$EV/pr-body.md is missing: the PR body is kept there (handover.md, \"PR body\")")
+            missing.add("D-PR-BODY", "$EV/pr-body.md is missing: the PR body is kept there (handover.md, \"PR body\")")
         elif not same_body(pr["body"], read(body_path, "PR body")):
-            missing.append("the PR body on the forge (pr-view.json `body`) differs from $EV/pr-body.md: run `gh pr edit "
+            missing.add("D-PR-BODY", "the PR body on the forge (pr-view.json `body`) differs from $EV/pr-body.md: run `gh pr edit "
                            "<n> --body-file \"$EV/pr-body.md\"`, save pr-view.json again, run done_check.py again")
-    # R9 (round 10): on a public repo the visibility read and a clean PII scan come before anything is published
-    missing += pii_problems(args.ev, args.journal, journal_text, nh, config, args.no_forge is None)
+    approvers = approvers_of(config, args.ev)
+    missing.add("D-APPROVER", *approver_problems(nh, approvers, trust_why, pr, args.ev, args.head, resolved))
+    # on a public repo the visibility read and a clean PII scan come before anything is published
+    missing.add("D-PII", *pii_problems(args.ev, args.journal, journal_text, nh, config, args.no_forge is None))
     if why_not_shown:
-        blockers.append(f"no CI check is shown to run the test suite: {why_not_shown}")
+        blockers.add("M-CI", f"no CI check is shown to run the test suite: {why_not_shown}")
         if mode != "full":
-            missing.append(f"{why_not_shown}: nothing shows that a CI check runs the test suite, and the receipt is "
+            missing.add("D-CI-SHOWN", f"{why_not_shown}: nothing shows that a CI check runs the test suite, and the receipt is "
                            "scoped: a full-mode CLEAR receipt is needed")
     if ci in ("red", "running"):
-        missing.append(f"CI: {ci}")
+        missing.add("D-CI", f"CI: {ci}")
 
     # review
     plan_facts = approved_plan(args.journal, journal)
     if reviewed:
-        missing += merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins)
-        missing += seat_inputs(seat_checks, receipt_tier, plan_facts)
-        missing += seat_runs(seat_checks, journal, args.excluded)
-        missing += bound_runs(merged, journal, args.excluded)
-        # S-M5: every seat's check, and the merged result, re-run in process from the pinned inputs
+        missing.add("D-MERGED", *merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins))
+        missing.add("D-SEAT-INPUTS", *seat_inputs(seat_checks, receipt_tier, plan_facts))
+        missing.add("D-SEAT-RUN", *seat_runs(seat_checks, journal, args.excluded))
+        missing.add("D-SEAT-RUN", *bound_runs(merged, journal, args.excluded))
+        # every seat's check, and the merged result, re-run in process from the pinned inputs
         recheck = Recheck(args, journal, plan_facts, receipt_tier, resolved)
         try:
-            missing += recheck.items
+            missing.add("D-RECHECK", *recheck.items)
             if len(seat_checks) != len(merged.get("reviewers") or []):
-                missing.append(f"{RECHECK}a seat of review-merged.json has no readable check file in $EV")
+                missing.add("D-RECHECK", f"{RECHECK}a seat of review-merged.json has no readable check file in $EV")
             for check in seat_checks:
-                missing += recheck.seat(check)
-            missing += recheck.merge(merged, journal)
-            missing += list(dict.fromkeys(recheck.changed_after(seat_checks)))   # S1: the request changed after review
+                missing.add("D-RECHECK", *recheck.seat(check))
+            missing.add("D-RECHECK", *recheck.merge(merged, journal))
+            missing.add("D-REQUEST-CHANGED", *list(dict.fromkeys(recheck.changed_after(seat_checks))))  # the request changed after review
         finally:
             recheck.done()
     if merged["result"] == "PASS after adjudication" and len(seat_checks) == 2:
-        missing += adjudication_holds(seat_checks, merged, args.ev, receipt)
-    # every seat against the author (agy C5): a seat of the author's provider is a stand-in
+        missing.add("D-ADJUDICATION", *adjudication_holds(seat_checks, merged, args.ev, receipt))
+    # every seat against the author: a seat of the author's provider is a stand-in
     priority = re.search(r"\bpriority=(P\d)\b", specs[-1]) if specs else None
     strict = [why for why, holds in ((f"tier {receipt_tier}", receipt_tier in ("XS", "L")),
                                      ("priority P0", bool(priority and priority.group(1) == "P0")),
                                      ("standin: deny", config.get("standin", "").strip().lower() == "deny")) if holds]
     if author_unknown:
-        missing.append(f"the review seats cannot be checked against the author: {author_unknown}")
+        missing.add("D-AUTHOR", f"the review seats cannot be checked against the author: {author_unknown}")
     for agent in standins:
-        blockers.append(f"a stand-in was seated: {agent} is the author's provider ({PROVIDER_OF[agent]})")
+        blockers.add("M-STANDIN", f"a stand-in was seated: {agent} is the author's provider ({PROVIDER_OF[agent]})")
         if strict:
-            missing.append(f"a stand-in sat ({agent} is the author's provider, {PROVIDER_OF[agent]}), and "
+            missing.add("D-STANDIN", f"a stand-in sat ({agent} is the author's provider, {PROVIDER_OF[agent]}), and "
                            f"{' and '.join(strict)} allows none (reviewers.md, \"The stand-in\")")
-    # T-M3: a merge needs two independent reviewers whose provider differs from the author's; with the default
+    # a merge needs two independent reviewers whose provider differs from the author's; with the default
     # providers that takes `web_search_ok: antigravity` (handover.md, line 3)
     independent = sorted({PROVIDER_OF[a] for a in PROVIDER_OF if a not in args.excluded}
                          - set(author_providers or ()))
@@ -3555,20 +3302,20 @@ def build(args):
                and "web_search_ok" in args.excluded["antigravity"] else
                "providers in .aas/config" if any("providers" in w for w in args.excluded.values())
                else "the author's provider")
-        blockers.append(f"one independent provider ({why}): a human clicks merge")
-    # B7 (Claude C6): an adopted PR's code ran here only with its author trusted, or a human's approval first
-    missing += adopted_pr(args.journal, journal, args.ev, config if trust_why is None else
+        blockers.add("M-ONE-PROVIDER", f"one independent provider ({why}): a human clicks merge")
+    # an adopted PR's code ran here only with its author trusted, or a human's approval first
+    missing.add("D-ADOPTED", *adopted_pr(args.journal, journal, args.ev, config if trust_why is None else
                           {k: v for k, v in config.items() if k != "trusted_authors"}, resolved,
-                          os.path.dirname(os.path.abspath(args.receipt)))
-    # B4 (agy C3): the task's own commits carry `Task: <slug>` and none is unfinished work
+                          os.path.dirname(os.path.abspath(args.receipt))))
+    # the task's own commits carry `Task: <slug>` and none is unfinished work
     slug = re.sub(r"\.md$", "", os.path.basename(args.journal))
     spec_branch = re.search(r"\bbase=(\S+)", specs[-1]) if specs else None
-    missing += commit_hygiene(resolved, receipt_base(receipt), args.head, slug,
+    missing.add("D-COMMITS", *commit_hygiene(resolved, receipt_base(receipt), args.head, slug,
                               adopted_head(args.journal, args.ev, journal_checkout(args.journal) or resolved),
-                              spec_branch.group(1) if spec_branch else None)
-    # H3 (E2E): above tier XS the evidence bundle's pieces 1 to 8 are in $EV/bundle/ by closing step 1
-    missing += bundle_missing(args.ev, receipt_tier, glob.glob(os.path.join(glob.escape(args.ev), "vote-Q*")),
-                              glob.glob(os.path.join(glob.escape(args.ev), "proof", "*.png")))
+                              spec_branch.group(1) if spec_branch else None))
+    # above tier XS the evidence bundle's pieces 1 to 8 are in $EV/bundle/ by closing step 1
+    missing.add("D-BUNDLE", *bundle_missing(args.ev, receipt_tier, glob.glob(os.path.join(glob.escape(args.ev), "vote-Q*")),
+                              glob.glob(os.path.join(glob.escape(args.ev), "proof", "*.png"))))
     # plan.md external_consumers: each consumer of a published contract needs its own confirmation line
     consumers = plan_facts[0].get("external_consumers") if isinstance(plan_facts[0], dict) else None
     for entry in consumers if isinstance(consumers, list) else []:
@@ -3576,17 +3323,17 @@ def build(args):
             continue
         want = f"confirm consumer {entry.get('consumer')} of {entry.get('contract')}"
         if not any(line["text"].lower().startswith(want.lower()) for line in nh):
-            blockers.append(f"external consumer not confirmed: no `needs_human: {want}` line (plan.md external_consumers)")
+            blockers.add("M-CONSUMER", f"external consumer not confirmed: no `needs_human: {want}` line (plan.md external_consumers)")
     for tier, label in (("S", TIER_S), ("XS", TIER_XS)):
         if merged["result"] == label and receipt_tier != tier:
-            missing.append(f"a tier {tier} review (one reviewer, no scores), but the receipt's `diff:` line "
+            missing.add("D-TIER", f"a tier {tier} review (one reviewer, no scores), but the receipt's `diff:` line "
                            + (f"says `tier: {receipt_tier}`" if receipt_tier else "carries no `tier:`")
                            + ": the full review is needed")
     if receipt_tier == "XS":
-        blockers.append("tier XS")
-        # B11 (Claude C2): a tier XS reviewer that found the plan's test does not tell right from wrong sends the task
+        blockers.add("M-TIER", "tier XS")
+        # a tier XS reviewer that found the plan's test does not tell right from wrong sends the task
         # back to station 1 as tier M: no XS review after it counts
-        # every `call: review` answer of the journal has its check file in $EV (audit r8: a PLAN-TEST answer whose
+        # every `call: review` answer of the journal has its check file in $EV (a PLAN-TEST answer whose
         # check file was never written, or deleted, hid it); an answer with no text says nothing
         for prefix, text in journal:
             words = text.split() if prefix == "call" else []
@@ -3599,119 +3346,119 @@ def build(args):
                        [os.path.join(args.ev, os.path.basename(answer)), answer]
                        + ([os.path.join(run.group(1), "out.log")] if run else []))
             if said and not os.path.isfile(os.path.join(args.ev, stem + ".check.json")):
-                missing.append(f"tier XS: the review answer {os.path.basename(answer)} has no check file "
+                missing.add("D-XS-PLAN-TEST", f"tier XS: the review answer {os.path.basename(answer)} has no check file "
                                f"$EV/{stem}.check.json (check_review.py check): its PLAN-TEST cannot be read")
         for path in sorted(glob.glob(os.path.join(args.ev, "*.check.json"))):
             try:
                 seen = json.loads(read(path, "check file"))
             except (BadInput, ValueError):
-                missing.append(f"tier XS: {os.path.basename(path)} is not readable JSON: its PLAN-TEST cannot be read")
+                missing.add("D-XS-PLAN-TEST", f"tier XS: {os.path.basename(path)} is not readable JSON: its PLAN-TEST cannot be read")
                 continue
             if isinstance(seen, dict) and str(seen.get("tier") or "") == "XS" and (
                     "PLAN-TEST" in (seen.get("blocking_yes") or [])
                     or any(isinstance(f, dict) and "PLAN-TEST" in (f.get("id"), f.get("category"))
                            for f in seen.get("findings_verified") or [])):
-                missing.append(f"a tier XS reviewer found PLAN-TEST ({os.path.basename(path)}): the task goes back to "
+                missing.add("D-XS-PLAN-TEST", f"a tier XS reviewer found PLAN-TEST ({os.path.basename(path)}): the task goes back to "
                                "station 1 as tier M (SKILL.md, tier table)")
-        # B5 (round 10, Grok C10): tier XS stages receipt, oracle, mutants and the review checks for its evidence branch
-        missing += xs_evidence_missing(args.ev, args.receipt, [str(seat.get("check_file") or "") for seat in seats])
-        # B9: the PR body carries the receipt's sha256 and the decision lines (the record beside the evidence branch)
+        # tier XS stages receipt, oracle, mutants and the review checks for its evidence branch
+        missing.add("D-XS-EVIDENCE", *xs_evidence_missing(args.ev, args.receipt, [str(seat.get("check_file") or "") for seat in seats]))
+        # the PR body carries the receipt's sha256 and the decision lines (the record beside the evidence branch)
         if args.no_forge is None:
             body_path = os.path.join(args.ev, "pr-body.md")
             body = read(body_path, "PR body") if os.path.isfile(body_path) else ""
             if sha256(args.receipt) not in body:
-                missing.append("tier XS: $EV/pr-body.md does not carry `receipt_sha256: <sha256 of the receipt>` "
-                               "(no evidence branch on tier XS: the PR body is the record)")
+                missing.add("D-XS-BODY", "tier XS: $EV/pr-body.md does not carry `receipt_sha256: <sha256 of the receipt>` "
+                               "(the PR body carries it beside the evidence branch aas-evidence/<slug>)")
             for prefix, text in journal:
                 if prefix == "decision" and " ".join(text.split()) not in " ".join(body.split()):
-                    missing.append(f"tier XS: $EV/pr-body.md does not carry the decision line `decision: {text[:80]}`")
+                    missing.add("D-XS-BODY", f"tier XS: $EV/pr-body.md does not carry the decision line `decision: {text[:80]}`")
     if receipt_tier == "S":
-        blockers.append("tier S")                     # E2E minor 18: `Ready to merge — tier S: a human clicks merge`
+        blockers.add("M-TIER", "tier S")                     # `Ready to merge — tier S: a human clicks merge`
     if one_seat:
-        # E2E minor 3: the entry names the seat's result only when the merged result is that PASS
-        blockers.append(f"one reviewer: {one_seat}" if merged["result"] == one_seat else
+        # the entry names the seat's result only when the merged result is that PASS
+        blockers.add("M-ONE-REVIEWER", f"one reviewer: {one_seat}" if merged["result"] == one_seat else
                         f"one reviewer (tier {receipt_tier}): no PASS yet ({merged['result']})")
         if reviewed and merged["result"] != one_seat and merged["result"] not in PASSING:
-            missing.append(f"merged review result is {merged['result']}")
+            missing.add("D-RESULT", f"merged review result is {merged['result']}")
         if receipt_tier == "XS" and merged.get("stand_in"):
-            missing.append("tier XS needs one independent reviewer, and a stand-in sat")
+            missing.add("D-STANDIN", "tier XS needs one independent reviewer, and a stand-in sat")
     else:
         if merged["result"] == ONE_INDEPENDENT:
-            blockers.append("one reviewer: " + ONE_INDEPENDENT)
-            if not (approved("one_reviewer") or approved("callers") and not any_standin):     # F3: a stand-in -> the diff
+            blockers.add("M-ONE-REVIEWER", "one reviewer: " + ONE_INDEPENDENT)
+            if not (approved("one_reviewer") or approved("callers") and not any_standin):     # a stand-in -> the diff
                 who = (seats[0].get("agent") if seats else None) or "one reviewer"
-                missing.append(f"only one independent reviewer ({who}) reviewed the diff: a human reviews it on the PR "
+                missing.add("D-ONE-REVIEWER", f"only one independent reviewer ({who}) reviewed the diff: a human reviews it on the PR "
                                "and closes `needs_human: review the diff — only …` by its id")
         elif merged["result"] not in PASSING:
             if reviewed:
-                missing.append(f"merged review result is {merged['result']}")
-        elif any_standin:                      # F3: a stand-in sat beside one independent reviewer
-            blockers.append("one reviewer: " + ONE_INDEPENDENT + " (a stand-in sat)")
+                missing.add("D-RESULT", f"merged review result is {merged['result']}")
+        elif any_standin:                      # a stand-in sat beside one independent reviewer
+            blockers.add("M-ONE-REVIEWER", "one reviewer: " + ONE_INDEPENDENT + " (a stand-in sat)")
             if not approved("one_reviewer"):
-                missing.append("a stand-in sat, so only one independent reviewer reviewed the diff: a human reviews it "
-                               "on the PR and closes `needs_human: review the diff — only …` by its id (F3)")
+                missing.add("D-ONE-REVIEWER", "a stand-in sat, so only one independent reviewer reviewed the diff: a human reviews it "
+                               "on the PR and closes `needs_human: review the diff — only …` by its id")
         providers = {str(seat.get("provider") or "").lower() for seat in seats}
         if reviewed and merged["result"] != ONE_INDEPENDENT and (len(seats) < 2 or len(providers) < 2
                                                                  or "" in providers):
-            missing.append("fewer than 2 review seats, or both seats from the same provider")
+            missing.add("D-SEATS", "fewer than 2 review seats, or both seats from the same provider")
         scores = merged.get("scores") or {}
         effective = merged.get("effective")
         if not reviewed:
             pass
         elif not isinstance(effective, int) or len(scores) != 7:
-            missing.append("the score of the merged result is missing")
+            missing.add("D-SCORE", "the score of the merged result is missing")
         elif effective < 95 or min(scores.values()) < 90:
-            missing.append(f"score: effective {effective}, lowest standard {min(scores.values())} (needs 95 and 90)")
+            missing.add("D-SCORE", f"score: effective {effective}, lowest standard {min(scores.values())} (needs 95 and 90)")
     asked = merged.get("needs_human") or []
     if not isinstance(asked, list):
         raise BadInput(f"{args.merged}: `needs_human` is not a list")
     for what in map(str, asked):
-        blockers.append(f"the review asks a human: {what}")
+        blockers.add("M-REVIEW-ASKS", f"the review asks a human: {what}")
         head = what.split(" — ")[0].strip()
         if not any(line["text"].startswith(head) and line["closed_at"] is not None and line["closed_at"] > last_review
                    for line in nh):
-            missing.append(f"the merged review asks a human: a `needs_human: {head} …` line, closed by its id")
+            missing.add("D-REVIEW-ASKS", f"the merged review asks a human: a `needs_human: {head} …` line, closed by its id")
     if merged.get("stand_in"):
-        blockers.append("a stand-in was seated (same_account)")
+        blockers.add("M-STANDIN", "a stand-in was seated (same_account)")
     effort = merged.get("effort")
     if not isinstance(effort, dict):
-        blockers.append("the merged result records no reviewer `effort`")
+        blockers.add("M-EFFORT", "the merged result records no reviewer `effort`")
     else:
         for seat, value in sorted(effort.items()):
             if str(value).lower() == "low":
-                blockers.append(f"reviewer effort low (retry): {seat}")
-                # A3 (round 9, Grok C5): an answer at effort low is a transport failure, never a review seat; only
+                blockers.add("M-EFFORT", f"reviewer effort low (retry): {seat}")
+                # an answer at effort low is a transport failure, never a review seat; only
                 # a human's review of the diff (`needs_human: review the diff — …`, approved after the review) ends it
                 if not any(re.match(r"review the diff\b", line["text"], re.I) and line["closed_at"] is not None
                            and line["closed_at"] > last_review and s1_predicate("is_approval")(line["closed_by"])
                            for line in nh):
-                    missing.append(f"the review seat {seat} answered at effort low: a transport failure, not a seat; "
+                    missing.add("D-EFFORT-LOW", f"the review seat {seat} answered at effort low: a transport failure, not a seat; "
                                    "retry the other provider, else `needs_human: review the diff — grok answered only "
                                    "at low effort` (reviewers.md)")
     reversible_no = merged.get("reversible_no") or []
     for question in (reversible_no if isinstance(reversible_no, list) else [reversible_no]):
-        blockers.append(f"big decision {question} is not reversible (a reviewer's REVERSIBLE yes)")
+        blockers.add("M-IRREVERSIBLE", f"big decision {question} is not reversible (a reviewer's REVERSIBLE yes)")
     if reviewed and (merged.get("diff") != args.fingerprint or not same_commit(merged.get("head"), args.head)):
-        missing.append("the merged review result is not bound to the current head and diff fingerprint")
+        missing.add("D-BINDING", "the merged review result is not bound to the current head and diff fingerprint")
     newest = {}
     for prefix, text in journal:
         if prefix == "review":
             parts = text.split()
             found = re.search(r"\bdiff=([0-9a-f]{64})", text)
-            if parts:                          # `<agent>` or a stand-in's `<agent>(stand-in)` (E2E-7)
+            if parts:                          # `<agent>` or a stand-in's `<agent>(stand-in)`
                 newest[re.sub(r"\(stand-in\)$", "", parts[0].lower())] = found.group(1) if found else None
     for seat in seats:
         name = str(seat.get("agent") or "").lower()
         if newest.get(name) != args.fingerprint:
-            missing.append(f"the newest review: line of {seat.get('agent') or 'a reviewer'} does not carry the current diff fingerprint")
+            missing.add("D-BINDING", f"the newest review: line of {seat.get('agent') or 'a reviewer'} does not carry the current diff fingerprint")
 
     # the files behind the lines
     def need(name, what, digest=None):
         path = os.path.join(args.ev, name) if name else None
         if not name or not os.path.isfile(path):
-            missing.append(f"{what} is not in the evidence directory ({name or 'no name'})")
+            missing.add("D-FILES", f"{what} is not in the evidence directory ({name or 'no name'})")
         elif digest and sha256(path) != digest:
-            missing.append(f"{what} {name} does not match its recorded sha256")
+            missing.add("D-FILES", f"{what} {name} does not match its recorded sha256")
 
     for seat in seats:
         need(seat.get("answer_file"), f"the answer file of {seat.get('agent')}", seat.get("answer_sha256"))
@@ -3727,120 +3474,120 @@ def build(args):
              str(digest or "missing"))
     for name in merged.get("adjudication_files") or []:
         if name not in bound:
-            missing.append(f"the adjudication or rebuttal answer {name} is not bound to its run (`bound` of the merged result)")
+            missing.add("D-FILES", f"the adjudication or rebuttal answer {name} is not bound to its run (`bound` of the merged result)")
     mech_path = os.path.join(args.ev, "mech-score.json")
     if not reviewed:
         pass
     elif not os.path.isfile(mech_path):
-        missing.append("mech-score.json (the mech_score.py output) is not in the evidence directory")
+        missing.add("D-MECH", "mech-score.json (the mech_score.py output) is not in the evidence directory")
     else:
         try:
             mech = json.loads(read(mech_path, "mechanical score"))
         except ValueError:
             mech = {}
         if not isinstance(mech, dict) or not mech.get("computed") or mech.get("mechanical") != merged.get("mechanical"):
-            missing.append("mech-score.json does not match the mechanical score of the merged result")
+            missing.add("D-MECH", "mech-score.json does not match the mechanical score of the merged result")
 
     # UI images, locks
     true_viewers = [c for c in seat_checks if c.get("ui_visual") == "viewed" and not c.get("stand_in")
                     and agent_of(c.get("agent")) not in standins]       # a stand-in is no independent viewer
     if (merged.get("ui_images_viewed_by") == "none" or (merged.get("ui_images_viewed_by") not in (None, "not applicable")
                                                          and not true_viewers)) and not approved("ui_images"):
-        missing.append("UI proof images were viewed by no independent reviewer: a human views them and closes "
+        missing.add("D-UI-IMAGES", "UI proof images were viewed by no independent reviewer: a human views them and closes "
                        "`needs_human: view the proof images …` by its id")
     if ("human-only" in tiers or "awaiting human approval" in receipt) and not human_ok:
-        missing.append("a human-only locked file awaits human approval on the PR "
+        missing.add("D-LOCK", "a human-only locked file awaits human approval on the PR "
                        "(`needs_human: approve the diff of …`, closed by its id)")
     if hard_below and not hard_ok:
-        missing.append("a hard-tier locked file needs a consensus PASS of two independent reviewers; a human approves "
+        missing.add("D-LOCK", "a hard-tier locked file needs a consensus PASS of two independent reviewers; a human approves "
                        "the locked-file diff on the PR (`needs_human: approve the locked-file diff …`, closed by its id)")
 
     # risk areas on the receipt
     areas_line = re.search(r"^risk areas:\s*(.*)$", receipt, re.M)
     areas = sorted(set(re.findall(r"\b[A-Z]+\b", areas_line.group(1))) & AREAS) if areas_line else []
     if not areas_line:
-        missing.append("the receipt has no `risk areas:` line")
+        missing.add("D-AREA-RUN", "the receipt has no `risk areas:` line")
     for area in areas:
         numbered = glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log"))
         unavailable = os.path.isfile(os.path.join(args.ev, f"prod-{area}-unavailable.log"))
         # Every area on the receipt needs its run (production.md §2); UI's evidence is the receipt's measures line.
         if area != "UI" and not numbered and not unavailable:
-            missing.append(f"area {area} is on the receipt and " + ("always requires a run" if area in production_always
+            missing.add("D-AREA-RUN", f"area {area} is on the receipt and " + ("always requires a run" if area in production_always
                                                                      else "needs its run") +
                            f" (production.md §2): no prod-{area}-<n>.log or prod-{area}-unavailable.log in the "
                            "evidence directory")
         if area in NO_AUTO_MERGE_AREAS:
-            blockers.append(f"area {area} (production.md §4)")
+            blockers.add("M-AREA", f"area {area} (production.md §4)")
     reasons = re.search(r"^tier reasons:(.*)$", receipt, re.M)
     promoted = sorted(set(PROMOTED.findall(reasons.group(1) if reasons else "")))
     for area in promoted:
-        blockers.append(f"area {area}, promoted by the plan (production.md §4)")
-    blockers += merge_risk(receipt)
-    # R7 (round 10): a migration rehearsed on fewer rows than data_rehearsal_rows says nothing of the production lock
+        blockers.add("M-AREA", f"area {area}, promoted by the plan (production.md §4)")
+    blockers.add("M-RISK", *merge_risk(receipt))
+    # a migration rehearsed on fewer rows than data_rehearsal_rows says nothing of the production lock
     if NOT_AT_VOLUME.search(receipt) and not any(b.startswith("merge risk DATA: cannot tell") for b in blockers):
-        blockers.append("merge risk DATA: cannot tell (lock: not measured at production volume): a human merges")
-    # R5 (round 10): a store critical the scoped diff does not touch is no gate BLOCK, but never auto-merged, and a
+        blockers.add("M-RISK", "merge risk DATA: cannot tell (lock: not measured at production volume): a human merges")
+    # a store critical the scoped diff does not touch is no gate BLOCK, but never auto-merged, and a
     # human takes it on as its own task (`needs_human: fix pre-existing store issue <id> in its own task`)
     for found in STORE_PRE.finditer(receipt):
-        # each id as gate_receipt.py prints it, `<CODE> <path>:<line>`, joined by `, ` (E3, C4)
+        # each id as gate_receipt.py prints it, `<CODE> <path>:<line>`, joined by `, `
         ids = list(dict.fromkeys(i.strip() for i in re.split(r",\s+", found.group(1).strip()) if i.strip()))
-        blockers.append(f"store: pre-existing critical (not this diff): {', '.join(ids)[:200]}: a human merges")
+        blockers.add("M-STORE-PRE", f"store: pre-existing critical (not this diff): {', '.join(ids)[:200]}: a human merges")
         unread = [i for i in ids if not STORE_ID.match(i)]
         if not ids or unread:
-            missing.append(f"store: the receipt's pre-existing critical line names no store_check id "
+            missing.add("D-STORE-PRE", f"store: the receipt's pre-existing critical line names no store_check id "
                            f"(`{(', '.join(unread) or found.group(1).strip())[:80]}`): gate again")
         for sid in ids:
             if sid not in unread and not any(
                     re.match(rf"fix pre-existing store issue {re.escape(sid)} in its own task(?:\s|$)", line["text"])
                     for line in nh):
-                missing.append(f"store: pre-existing critical {sid} (not this diff): no `needs_human: fix pre-existing "
+                missing.add("D-STORE-PRE", f"store: pre-existing critical {sid} (not this diff): no `needs_human: fix pre-existing "
                                f"store issue {sid} in its own task` line hands it to a human (store.md, gate.md)")
-    # R6 (round 10): the areas whose change a human watches after the merge, DATA only when promoted
+    # the areas whose change a human watches after the merge, DATA only when promoted
     watched = sorted((set(areas) & set(WATCH_AREAS)) | ({"DATA"} & set(promoted) & set(areas)))
-    for_human, _foreign, unreadable = selfcheck_for_human(args.ev)        # D (r8): a request sentence for the human
+    for_human, _foreign, unreadable = selfcheck_for_human(args.ev)        # a request sentence for the human
     if unreadable:
-        blockers.append(f"for the human: {unreadable}: a human merges")
+        blockers.add("M-FOR-HUMAN", f"for the human: {unreadable}: a human merges")
     for entry in for_human:
         sentence = str(entry.get("sentence") if isinstance(entry, dict) else entry)
-        blockers.append(f'for the human: "{sentence[:80]}": a human merges')
+        blockers.add("M-FOR-HUMAN", f'for the human: "{sentence[:80]}": a human merges')
     if re.search(r"^\W*PERF: indicative\b", receipt, re.M):
-        blockers.append("PERF: indicative (production.md §5)")
+        blockers.add("M-PERF", "PERF: indicative (production.md §5)")
     watches = [line for line in nh if WATCH.match(line["text"]) and line["closed_by"] is None]   # the open hand-over
     if watched and watches and not any(WATCH_ABORT.search(line["text"]) for line in watches):
-        # r9 (F5): the watch is handed over with the threshold that stops it (production.md §5)
-        missing.append(f"the post-merge watch line ({', '.join(line['id'] for line in watches)}) names no threshold: "
+        # the watch is handed over with the threshold that stops it (production.md §5)
+        missing.add("D-WATCH", f"the post-merge watch line ({', '.join(line['id'] for line in watches)}) names no threshold: "
                        "write it as `needs_human: post-merge watch of <signals> for <duration> — abort when <metric> "
                        "<threshold>`, the threshold of `abort when:` in the PR body's `## Operations` section")
     if watched and not any(WATCH.match(line["text"]) for line in nh):
-        missing.append(f"area {' and '.join(watched)}: no `needs_human: post-merge watch "
+        missing.add("D-WATCH", f"area {' and '.join(watched)}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
     for area, done_elsewhere in sorted(elsewhere.items()):
         if glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
             continue
-        blockers.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)"
+        blockers.add("M-ELSEWHERE", f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)"
                         + (f"; a human ran it elsewhere ({done_elsewhere['id']})" if done_elsewhere else ""))
         if not done_elsewhere:
-            missing.append(f"area {area}: the required run could not be done here (prod-{area}-unavailable.log), and "
+            missing.add("D-ELSEWHERE", f"area {area}: the required run could not be done here (prod-{area}-unavailable.log), and "
                            f"no closed `needs_human: run <what> for {area}` line written after the newest `gate:` line")
     if "PERF" in areas:
         body = os.path.join(args.ev, "pr-body.md")
         if not os.path.isfile(body) or not re.search(r"^\W*load test:\s*\S", read(body, "PR body"), re.M | re.I):
-            missing.append("area PERF: section 5 of $EV/pr-body.md has no `load test: <what> — <where>` line naming "
+            missing.add("D-LOAD-TEST", "area PERF: section 5 of $EV/pr-body.md has no `load test: <what> — <where>` line naming "
                            "the production-like load test still to run")
-        # B5 (Grok C7): the load test is a human's to run before the merge; the PR's sentence never clears it
+        # the load test is a human's to run before the merge; the PR's sentence never clears it
         asked = [line for line in nh if LOAD_TEST_ASKED.match(line["text"])]
         after_gate = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
         approval = s1_predicate("is_approval")
         ran = [line for line in asked if line["closed_at"] is not None and line["closed_at"] > after_gate
                and approval(line["closed_by"])]
         if not asked:
-            missing.append("area PERF: no `needs_human: run load test <what> — <where>` line: the production-like "
+            missing.add("D-LOAD-TEST", "area PERF: no `needs_human: run load test <what> — <where>` line: the production-like "
                            "load test is a human's to run (production.md §5)")
         if not ran:
-            blockers.append("load test not run" + (f" ({', '.join(line['id'] for line in asked)}: closed in the "
+            blockers.add("M-LOAD-TEST", "load test not run" + (f" ({', '.join(line['id'] for line in asked)}: closed in the "
                                                    "approval form after the newest `gate:` line ends it)"
                                                    if asked else ""))
-    # B8 (Claude C7): the labelled lines of the PR body's `## Operations` section; an `unknown` DATA value is a
+    # the labelled lines of the PR body's `## Operations` section; an `unknown` DATA value is a
     # merge risk nobody can tell, so a human merges
     labels = {}
     for area, wanted in (("ROLLOUT", OPS_ROLLOUT), ("OBS", OPS_ROLLOUT), ("DATA", OPS_DATA), ("PERF", OPS_SLO),
@@ -3857,11 +3604,11 @@ def build(args):
             empty = not said or OPS_PLACEHOLDER.match(said)
             unsure = bool(said) and OPS_UNSURE.match(said)
             if empty or unsure and label not in OPS_DATA:
-                missing.append(f"area {' and '.join(need)}: the `## Operations` section of $EV/pr-body.md has no "
+                missing.add("D-OPS", f"area {' and '.join(need)}: the `## Operations` section of $EV/pr-body.md has no "
                                f"`{label}:` line with a real value" + (f" (`{said[:40]}`)" if said else "")
                                + " (handover.md, \"PR body\")")
             if label in OPS_DATA and said and (empty or unsure):
-                blockers.append(f"merge risk DATA: cannot tell ({label}: {said[:80]}): a human merges")
+                blockers.add("M-RISK", f"merge risk DATA: cannot tell ({label}: {said[:80]}): a human merges")
     if "UI" in areas:
         measured = re.search(r"^ui measures:(.*)$", receipt, re.M)
         named = re.findall(r"([a-z-]+)=(\S*)", measured.group(1)) if measured else []
@@ -3871,38 +3618,38 @@ def build(args):
                 values[item] = "(given twice)"
         for item in UI_MEASURES + tuple(i for i in UI_MEASURES_OPTIONAL if i in values):
             if values.get(item) != "ok" and not (approved("ui_measure", re.escape(item)) or approved("ui_measures")):
-                missing.append(f"area UI: the receipt's `ui measures:` line gives {item}="
+                missing.add("D-UI-MEASURE", f"area UI: the receipt's `ui measures:` line gives {item}="
                                f"{values.get(item, '(absent)')}, not ok (ui.md §3), and no closed "
                                f"`needs_human: measure {item} …` or `needs_human: UI measures for …`")
-    # B7 (Grok C8): a store build whose diff touches sign-in needs the store reviewer's demo account (a human's)
-    store = re.search(r"^store:(?![ \t]*pre-existing critical\b)[ \t]*(.*)$", receipt, re.M)   # R5: its own line
+    # a store build whose diff touches sign-in needs the store reviewer's demo account (a human's)
+    store = re.search(r"^store:(?![ \t]*pre-existing critical\b)[ \t]*(.*)$", receipt, re.M)   # its own line
     if (store and not store.group(1).strip().lower().startswith("not applicable")) or STORE_PRE.search(receipt):
         base_sha, head_sha = receipt_base(receipt), (receipt_head.group(1) if receipt_head else args.head)
         sign_in, unreadable = touches_sign_in(resolved, base_sha, head_sha)
         demo = [line for line in nh if DEMO_ASKED.match(line["text"])]
         if unreadable:
-            missing.append(f"store: whether the diff touches sign-in cannot be read ({unreadable})")
+            missing.add("D-STORE-DEMO", f"store: whether the diff touches sign-in cannot be read ({unreadable})")
         elif sign_in and not demo:
-            missing.append(f"store: the diff touches sign-in ({sign_in}) and no `needs_human: provide a store demo "
+            missing.add("D-STORE-DEMO", f"store: the diff touches sign-in ({sign_in}) and no `needs_human: provide a store demo "
                            "account — <where the store reviewer finds it>` line (store.md; the account lives in the "
                            "store console, never in the diff)")
-        # R2 + SA m12: only a human's approval clears it, as B5's load test: a demo line closed in the approval
+        # only a human's approval clears it, as the load test: a demo line closed in the approval
         # form (build_prompt.is_approval) after the newest `gate:` line; the agent's own words never do
         gate_at = max([i for i, (prefix, _) in enumerate(journal) if prefix == "gate"], default=-1)
         given = s1_predicate("is_approval")
         if (sign_in or unreadable) and not any(at > gate_at and given(closing)
                                                for line in demo for at, closing in line["closings"]):
-            blockers.append("store demo account not provided" + (f" ({', '.join(l['id'] for l in demo)}: closed in "
+            blockers.add("M-STORE-DEMO", "store demo account not provided" + (f" ({', '.join(l['id'] for l in demo)}: closed in "
                                                                   "the approval form after the newest `gate:` line "
                                                                   "ends it)" if demo else ""))
     deploy = re.search(r"\bcontinuous_deploy=(yes|no)\b", specs[-1]) if specs else None
     if not deploy or deploy.group(1) == "yes":
-        blockers.append("the base deploys continuously" if deploy else
+        blockers.add("M-DEPLOY", "the base deploys continuously" if deploy else
                         "continuous_deploy is not recorded on the newest spec: line (undecided counts as yes)")
     else:
         why = deploy_unconfirmed(specs[-1], receipt, checkout, config, trust_why)
         if why:
-            blockers.append(f"continuous_deploy unconfirmed: {why}")
+            blockers.add("M-DEPLOY", f"continuous_deploy unconfirmed: {why}")
 
     # decisions and votes
     vote_selfs = {}
@@ -3918,7 +3665,7 @@ def build(args):
             files[key] = path
     in_round = {}
     for path in sorted(glob.glob(os.path.join(args.ev, "plan-check-w*-r*-*.json"))):
-        # S-m1: every plan-check seat, counted or not, sent the plan and the source to its agent: the config must allow it
+        # every plan-check seat, counted or not, sent the plan and the source to its agent: the config must allow it
         named = re.match(r"^plan-check-w\d+-r\d+-(.+?)(?:-retry\d*)?\.json$", os.path.basename(path))
         try:
             seat = json.loads(read(path, "plan check"))
@@ -3928,7 +3675,7 @@ def build(args):
                                                  named.group(1) if named else None) if w}:
             refused = not_allowed(who, args.excluded)
             if refused:
-                missing.append(f"plan-check seat {os.path.basename(path)}: {refused}")
+                missing.add("D-PLAN-SEAT", f"plan-check seat {os.path.basename(path)}: {refused}")
         try:
             check = json.loads(read(path, "plan check"))
             answer = os.path.join(args.ev, os.path.basename(str(check.get("answer_file") or "")))
@@ -3942,7 +3689,7 @@ def build(args):
                 if isinstance(vote, dict) and vote.get("counts") is True and isinstance(check.get("agent"), str):
                     in_round.setdefault(str(vote.get("question")), []).append(
                         (check["agent"].lower(), answer, vote.get("vote"), vote.get("most_conservative"),
-                         str(vote.get("question")) in raised))
+                         str(vote.get("question")) in raised, check.get("prompt_sha256")))
         except (BadInput, ValueError, AttributeError):
             continue
     decided = set()
@@ -3951,13 +3698,13 @@ def build(args):
             continue
         fields = text.split("|")
         if re.search(r"reversible:\s*no\b", text, re.I):
-            blockers.append(f"an irreversible decision: {fields[0].strip()}")
-        # B2 (agy C11): a decision that changes what the user sees or an AC is the human's to merge, voted or not;
+            blockers.add("M-IRREVERSIBLE", f"an irreversible decision: {fields[0].strip()}")
+        # a decision that changes what the user sees or an AC is the human's to merge, voted or not;
         # a field that is missing, given twice or not exactly y|n cannot be told from y (fail closed)
         for field in ("user_visible", "changes_ac"):
             values = [v.rstrip(",;").lower() for v in re.findall(rf"(?<![\w-]){field}=([^\s|]*)", text)]
             if values != ["n"]:
-                blockers.append(f"a decision with {field}=" + (values[0] if len(values) == 1 else
+                blockers.add("M-DECISION", f"a decision with {field}=" + (values[0] if len(values) == 1 else
                                                                "missing" if not values else "given twice")
                                 + f": {fields[0].strip()[:80]}: a human merges")
         reasons = big_reasons(text)
@@ -3966,7 +3713,7 @@ def build(args):
             continue
         question = re.search(r"\bQ\d+\b", fields[0])
         if not question:
-            missing.append("a big decision: line has no question id (Q<n>)")
+            missing.add("D-DECISION", "a big decision: line has no question id (Q<n>)")
             continue
         name = question.group(0)
         who = f"big decision {name}" + ("" if "class big" in reasons else
@@ -3974,60 +3721,62 @@ def build(args):
         decided.add(name)
         own = vote_selfs.get(name, [])
         if not own:
-            missing.append(f"{who} has no vote_self: line written before the votes")
+            missing.add("D-DECISION", f"{who} has no vote_self: line written before the votes")
             continue
         if len(own) > 2:
-            missing.append(f"{who} has {len(own)} vote_self: lines; one re-vote is allowed")
+            missing.add("D-DECISION", f"{who} has {len(own)} vote_self: lines; one re-vote is allowed")
         for k, (i, _, _) in enumerate(own, 1):
             calls = [j for j, (p, t) in enumerate(journal) if p == "call" and f"vote-{name}-" in t and f"-r{k}-" in t]
             if calls and calls[0] < i:
-                missing.append(f"{who}: a call of vote round {k} comes before its vote_self: line")
+                missing.add("D-DECISION", f"{who}: a call of vote round {k} comes before its vote_self: line")
         if own[-1][0] > at:
-            missing.append(f"{who}: the decision: line comes before the vote_self: line")
+            missing.add("D-DECISION", f"{who}: the decision: line comes before the vote_self: line")
         author, option, rnd = own[-1][1], own[-1][2], len(own)
         options = {int(n) for f in fields if re.match(r"\s*options\s*:", f, re.I) for n in re.findall(r"\((\d+)\)", f)}
         votes_field = " ".join(f for f in fields if re.match(r"\s*votes\s*:", f, re.I))
         counted, failed = {}, set()
         mine = files.get((name, rnd, author))
         if not mine:
-            missing.append(f"{who} has no vote file of {author} for vote round {rnd}")
+            missing.add("D-VOTE", f"{who} has no vote file of {author} for vote round {rnd}")
         else:
             vote, conservative = vote_in(mine, name, options)
             if vote is None or str(vote) != option:
-                missing.append(f"{who}: your vote file {os.path.basename(mine)} does not hold the vote "
+                missing.add("D-VOTE", f"{who}: your vote file {os.path.basename(mine)} does not hold the vote "
                                f"({option}) of your vote_self: line" + (f": {conservative}" if vote is None else ""))
             else:
                 counted[author] = (vote, conservative)
         for (q, r, agent), path in sorted(files.items()):
             if q != name or r != rnd or agent == author:
                 continue
-            why = bound_to_run(path, agent, journal) or not_allowed(agent, args.excluded)
+            why = "; ".join(vote_checked(path, agent, journal, args.excluded, journal_text, name))
             vote, conservative = (None, None) if why else vote_in(path, name, options)
             if why:
-                missing.append(f"{who}: the vote of {agent} does not count: {why}")
+                missing.add("D-VOTE", f"{who}: the vote of {agent} does not count: {why}")
             elif vote is None:
                 failed.add(agent)       # a vote that is not a vote is missing, with its reason on file
             else:
                 counted[agent] = (vote, conservative)
-        for agent, answer, vote, conservative, raised in in_round.get(name, []):
+        for agent, answer, vote, conservative, raised, digest in in_round.get(name, []):
             calls = [j for j, (p, t) in enumerate(journal) if p == "call" and names(os.path.basename(answer), t)]
             early = bool(calls) and calls[0] < own[0][0]
             # The challenger that raised Q<n> in its answer was called before any vote_self: Q<n> could exist: its
             # own in-round vote is exempt from the order, for the first vote round only; no other call is.
             if early and not raised:
-                missing.append(f"{who}: the in-round vote of {agent} was called before its vote_self: line")
+                missing.add("D-VOTE", f"{who}: the in-round vote of {agent} was called before its vote_self: line")
             elif (calls and calls[0] < at and agent != author and agent not in counted
                   and ((early and len(own) == 1) or own[-1][0] < calls[0])):
-                why = bound_to_run(answer, agent, journal) or not_allowed(agent, args.excluded)
+                why, run = vote_run(answer, agent, journal, args.excluded)
+                why += [w for w in [run and prompt_bound(run, digest, "check_plan.py check")] if w]
+                why = "; ".join(why)
                 if why:
-                    missing.append(f"{who}: the in-round vote of {agent} does not count: {why}")
+                    missing.add("D-VOTE", f"{who}: the in-round vote of {agent} does not count: {why}")
                 elif vote in options and conservative in options:
                     counted[agent] = (vote, conservative)
                 else:
                     failed.add(agent)
         others = set(counted) - {author}
         if len(others) == 1:
-            # B2 (agy C11): a reviewer_down: line excuses the missing third vote only when no reviewer_up: of that agent
+            # a reviewer_down: line excuses the missing third vote only when no reviewer_up: of that agent
             # follows it before the vote (the newest call of the deciding round, else the decision line)
             round_calls = [j for j, (p, t) in enumerate(journal)
                            if p == "call" and j < at and f"vote-{name}-" in t and f"-r{rnd}-" in t]
@@ -4038,7 +3787,7 @@ def build(args):
                 return agent is not None and not any(
                     p == "reviewer_up" and j < k < vote_at and u.split() and agent_of(u.split()[0]) == agent
                     for k, (p, u) in enumerate(journal))
-            # SA m11: the agent is read through agent_of (aliases) before it is compared: `reviewer_down: agy` names
+            # the agent is read through agent_of (aliases) before it is compared: `reviewer_down: agy` names
             # antigravity, and a down line of an agent that voted, or of the author, excuses nothing
             voted = {agent_of(a) or a for a in others | {author}}
             down = any(p == "reviewer_down" and j < at and t.split() and agent_of(t.split()[0]) is not None
@@ -4046,34 +3795,34 @@ def build(args):
             call_failed = any(p == "call" and j < at and f"vote-{name}-" in t and "transport_failure" in t
                               for j, (p, t) in enumerate(journal))
             if not (down or call_failed or failed - others - {author}):
-                missing.append(f"{who} has one other agent's vote ({', '.join(sorted(others))}) and no "
+                missing.add("D-VOTE", f"{who} has one other agent's vote ({', '.join(sorted(others))}) and no "
                                "recorded reason the third is missing (reviewer_down: line or a failed vote call)")
         elif not others:
-            missing.append(f"{who} has no counted vote of another agent")
+            missing.add("D-VOTE", f"{who} has no counted vote of another agent")
         if author not in counted or not others:
             continue
         for agent, (vote, _) in sorted(counted.items()):
             shown = re.search(r"\b" + re.escape(agent) + r"\s*\((\d+)\)", votes_field, re.I)
             if not shown or int(shown.group(1)) != vote:
-                missing.append(f"{who}: `votes:` on the decision: line does not show {agent} ({vote})")
+                missing.add("D-VOTE", f"{who}: `votes:` on the decision: line does not show {agent} ({vote})")
         best, chosen = winner(list(counted.values())), re.search(r"chosen:\s*\(?(\d+)\)?", text)
         if best is None:
             if not any(re.match(rf"decide {name}\b", line["text"], re.I) for line in nh):
-                missing.append(f"{who} is undecided by the votes: it needs a `needs_human: decide {name} — …` line")
+                missing.add("D-VOTE", f"{who} is undecided by the votes: it needs a `needs_human: decide {name} — …` line")
         elif not chosen or int(chosen.group(1)) != best:
-            missing.append(f"{who}: the votes give ({best}); the decision: line chose "
+            missing.add("D-VOTE", f"{who}: the votes give ({best}); the decision: line chose "
                            + (f"({chosen.group(1)})" if chosen else "nothing"))
     for name in vote_selfs:
         if name not in decided:
-            missing.append(f"{name} has a vote_self: line but no big decision: line")
+            missing.add("D-DECISION", f"{name} has a vote_self: line but no big decision: line")
 
-    # R1 (round 9, TA M2): the spec says whether the task fixes a bug, `bugfix=y|n`, exactly once; `n` beside a bug
+    # the spec says whether the task fixes a bug, `bugfix=y|n`, exactly once; `n` beside a bug
     # word of the request or its REQUEST_REF needs a `decision:` line that names bugfix (the reading is recorded)
     fields = [v.rstrip(",;|").lower() for v in re.findall(r"(?<![\w-])bugfix=([^\s|]*)", specs[-1])] if specs else []
     if not fields:
-        missing.append("spec: add bugfix=y|n to the spec: line (does the task fix a bug? SKILL.md, the spec: line)")
+        missing.add("D-BUGFIX", "spec: add bugfix=y|n to the spec: line (does the task fix a bug? SKILL.md, the spec: line)")
     elif fields not in (["y"], ["n"]):
-        missing.append(f"spec: bugfix= must be given once, exactly y or n (it is {', '.join(fields)[:40]})")
+        missing.add("D-BUGFIX", f"spec: bugfix= must be given once, exactly y or n (it is {', '.join(fields)[:40]})")
     elif fields == ["n"]:
         refs = [ref_path(name, args.ev, journal_checkout(args.journal) or resolved)
                 for name, _ in request_refs(specs[-1])]
@@ -4081,47 +3830,48 @@ def build(args):
                         + [raw(path).decode("utf-8", "replace") for path in refs if path])
         if word and not any(prefix == "decision" and re.search(r"(?<![\w-])bugfix\b", text, re.I)
                             for prefix, text in journal):
-            missing.append(f"the spec says bugfix=n, but the request or its REQUEST_REF says `{word}`: a bug fix is "
+            missing.add("D-BUGFIX", f"the spec says bugfix=n, but the request or its REQUEST_REF says `{word}`: a bug fix is "
                            "bugfix=y (repro.txt, the root cause), or a `decision:` line that names bugfix records why "
                            "it is not one")
     # bug needs an observed failure; a red signal is amended at most once per test, counted in the newest plan wave
     if args.bug or fields == ["y"] or any(prefix == "root_cause" for prefix, _ in journal):
         has_file = os.path.isfile(os.path.join(args.ev, "repro.txt")) and os.path.getsize(os.path.join(args.ev, "repro.txt")) > 0
         if not has_file and not any(prefix == "repro" and text.lower().startswith("not run") for prefix, text in journal):
-            missing.append("a bug fix without an observed failure: no repro.txt and no `repro: not run — <reason>` line")
+            missing.add("D-REPRO", "a bug fix without an observed failure: no repro.txt and no `repro: not run — <reason>` line")
     wave = max([i for i, (prefix, _) in enumerate(journal) if prefix == "plan_approved"], default=-1)
     amended = [text.split("|")[0].strip() for i, (prefix, text) in enumerate(journal)
                if prefix == "red_signal_amended" and i > wave]
     for test in sorted({t for t in amended if amended.count(t) > 1}):
-        missing.append(f"red_signal amended more than once for {test} in this plan wave: the task goes back to the plan")
+        missing.add("D-RED-SIGNAL", f"red_signal amended more than once for {test} in this plan wave: the task goes back to the plan")
 
     # the independent merge verdict, the last gate before the merge command
     verdict, verdict_blockers, verdict_facts = merge_verdict(args, journal, specs)
-    blockers += verdict_blockers
+    for entry in verdict_blockers:
+        blockers.add("M-BLOCK" if entry.startswith("BLOCK:") else "M-VERDICT", entry)
 
-    # B6 (Grok C10): the state `done` waits for the closing of every needs_human line, the post-merge watch too
+    # the state `done` waits for the closing of every needs_human line, the post-merge watch too
     if state == "done" and any(line["closed_by"] is None and WATCH.match(line["text"]) for line in nh):
-        missing.append("state is done while the post-merge watch is open ("
+        missing.add("D-DONE-WATCH", "state is done while the post-merge watch is open ("
                        + ", ".join(line["id"] for line in nh if line["closed_by"] is None and WATCH.match(line["text"]))
                        + "): a human closes it first (handover.md, station 8)")
     if missing:
-        blockers.insert(0, "the report is NOT DONE")
-    # The report's first line (Grok C10): an open post-merge watch, the only open line a DONE report can have, is
+        blockers.insert(0, "the report is NOT DONE [M-NOT-DONE]")
+    # The report's first line: an open post-merge watch, the only open line a DONE report can have, is
     # handed to a human but not done, so it reads DONE WITH WATCH.
-    # S-m11: DONE WITH WATCH only when every open needs_human line is a watch line; any other open line is NOT DONE.
+    # DONE WITH WATCH only when every open needs_human line is a watch line; any other open line is NOT DONE.
     still_open = [line for line in nh if line["closed_by"] is None]
     watching = bool(still_open) and all(WATCH.match(line["text"]) for line in still_open)
     first_line = ("NOT DONE" if missing or (still_open and not watching) else "DONE WITH WATCH" if watching
                   else "DONE")
-    # B3 (agy C10): closing step 5.3 (`--verdict`) runs after the report is written: a merge needs $EV/report.md
+    # closing step 5.3 (`--verdict`) runs after the report is written: a merge needs $EV/report.md
     # with every part of its tier and line 1 as done_check gives it
     if args.verdict:
         for problem in report_problems(os.path.join(args.ev, "report.md"), receipt_tier, first_line,
                                        one_challenger(journal_text), report_language(config, journal),
-                                       state == "blocked", any_standin, slug, resolved, approvals):
-            blockers.append(f"report: {problem}")
+                                       state == "blocked", any_standin, slug, resolved, approvals, approvers):
+            blockers.add("M-REPORT", f"report: {problem}")
     return {"report": "NOT DONE" if missing else "DONE", "report_first_line": first_line,
-            # B6: the `handover:` line's token: DONE_WITH_WATCH keeps a later session from reading a held watch as done
+            # the `handover:` line's token: DONE_WITH_WATCH keeps a later session from reading a held watch as done
             "handover_token": "DONE_WITH_WATCH" if first_line == "DONE WITH WATCH" else
             ("NOT DONE" if missing else "DONE"),
             "missing": missing, "merge_blockers": blockers,
@@ -4137,17 +3887,18 @@ def build(args):
             "needs_human": [{"id": line["id"], "text": line["text"], "closed_by": line["closed_by"]} for line in nh],
             "needs_human_open": [f"{line['id']}: {line['text']}" for line in nh if line["closed_by"] is None],
             "unblocked_unknown_ids": unknown_ids, "unblocked_without_id": without_id, "approvals": approvals,
+            "approvers": approvers,
             "red_signal_amended": amended}
 
 
 def pii_scan(paths):
-    """`done_check.py pii-scan [--log FILE] PATH…` (B9; handover.md, "Evidence bundle"): every text file of the paths
+    """`done_check.py pii-scan [--log FILE] PATH…` (handover.md, "Evidence bundle"): every text file of the paths
     (a directory is walked) is read with _secrets.pii_hits; prints `<file>:<line> <kind>` per hit, never the value.
     Images are not read (an image with personal data is never pushed: handover.md); UTF-16/32 with a BOM and gzip are
     decoded. Exit 0 no hit, 1 a hit, 2 a path that is missing, a file that cannot be read as text (no hit found), a
     log that cannot be written, or a _secrets.py without pii_hits.
 
-    --log FILE (R9, round 10; `$EV/pii-scan.jsonl`): one JSON line is appended per scan, {"tool": "done_check.py
+    --log FILE (`$EV/pii-scan.jsonl`): one JSON line is appended per scan, {"tool": "done_check.py
     pii-scan", "time": <epoch seconds>, "exit": <code>, "files": [{"path", "name", "sha256", "readable", "hits"}]}:
     the build of done_check reads it to tell what was scanned clean, in which form (sha256), and when."""
     log = None
@@ -4218,7 +3969,7 @@ IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jp
 def pii_text(data, path, depth=0):
     """The text pii-scan reads from a file: "" for a real image (its extension and its magic bytes agree), the
     decoded text of UTF-8 or a UTF-16/32 file with its BOM, the text inside a gzip file; None when it cannot be read
-    (any other binary: the caller exits 2, audit r8)."""
+    (any other binary: the caller exits 2)."""
     ext = os.path.splitext(path.lower())[1]
     if ext in IMAGE_MAGIC and data.startswith(IMAGE_MAGIC[ext]) and (ext != ".webp" or data[8:12] == b"WEBP"):
         return ""
@@ -4251,7 +4002,7 @@ def main(argv):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     for flag in ("--journal", "--receipt"):
         parser.add_argument(flag, required=True, metavar="FILE")
-    parser.add_argument("--merged", metavar="FILE")     # E2E minor 3: absent only before a review result exists
+    parser.add_argument("--merged", metavar="FILE")     # absent only before a review result exists
     parser.add_argument("--ev", required=True, metavar="DIR")
     parser.add_argument("--head", required=True, metavar="SHA")
     parser.add_argument("--fingerprint", required=True, metavar="SHA256")

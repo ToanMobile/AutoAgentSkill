@@ -27,7 +27,7 @@ Names:
                      [(prefix, text)] in journal order (text stripped, continuation lines joined with "\\n");
                      with_index=True: [(line index of the entry's first line, prefix, text)], the index as
                      lines_of(journal_text) counts. A stamped line with no prefix is an entry of prefix None.
-  lines_of(text)     the journal's lines, split on "\\n" only (R8, round 9): a "\\r" right before a "\\n" is dropped
+  lines_of(text)     the journal's lines, split on "\\n" only: a "\\r" right before a "\\n" is dropped
                      (a CRLF file), every other character stays in its line. For a text whose only line breaks are
                      "\\n" and "\\r\\n" this is exactly `text.splitlines()`.
   read_journal(path) the journal file's text, read with newline="" (no universal-newline translation: a lone "\\r"
@@ -43,7 +43,7 @@ Names:
                      line, after the line start or a character that is no word character or hyphen; None otherwise.
                      `do journal` refuses a continuation line (any line of a text after its first) that holds one.
 
-R8 (round 9): an entry opens only at column 0, with nothing but an optional time stamp before the prefix; a reader
+An entry opens only at column 0, with nothing but an optional time stamp before the prefix; a reader
 that let any first word (`log: unblocked: N1 — …`) or indentation in front of the prefix would read a forged entry
 out of a continuation line. Every reader splits on "\\n" only (lines_of, read_journal).
 """
@@ -55,11 +55,9 @@ JOURNAL_PREFIXES = (
     "rebased", "guard_pinned", "red_signal_amended", "tmp", "reviewer_down", "reviewer_up", "root_cause",
     "narrowed", "split", "audit_rework", "gate_diagnostic", "ladder reset", "no_change", "budget_exceeded",
     "decision", "friction", "needs_human", "unblocked", "merge_verdict", "pr", "handover", "land_queue",
-    "land_item", "expand_task")
-# Exactly the prefixes of SKILL.md's journal table (`unblock[T#]` apart, below). build_prompt's old list also had
-# `lock`, which no rule or script writes as a journal line: an unstamped `lock: …` line continues the entry above it
-# (inside a request it stays the user's words). R8 (round 10): `expand_task: <slug|PR #n> — <what it expanded>`, the
-# merged expand step of an expand/contract migration that drops or renames a column (static_check DATA-002).
+    "land_item", "expand_task", "stashed")
+# Exactly the prefixes of SKILL.md's journal table (`unblock[T#]` apart, below). `lock:` is none: an unstamped
+# `lock: …` line continues the entry above it (inside a request it stays the user's words).
 UNBLOCK_STEP_START = "unblock[T"
 UNBLOCK_STEP = re.compile(r"unblock\[T(\d+)\]")
 LINE_STARTS = tuple(p + ":" for p in JOURNAL_PREFIXES) + (UNBLOCK_STEP_START,)
@@ -100,14 +98,14 @@ def entry_of(line):
     return None, str(line)
 
 
-# R8 (round 9): every character str.splitlines() breaks a line on, "\n" aside.
+# Every character str.splitlines() breaks a line on, "\n" aside.
 LINE_BREAKS = re.compile("[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 SMUGGLED_PREFIX = re.compile(r"(?<![\w-])(?:unblock\[T\d+\]|(?:" + _WORDS + r")[ \t]*:)")
 
 
 def lines_of(text):
     """The journal's lines, split on LF only; a CR right before an LF (a CRLF file) is dropped. A lone CR, U+2028
-    and the other characters str.splitlines() breaks on stay inside their line (R8)."""
+    and the other characters str.splitlines() breaks on stay inside their line."""
     text = str(text or "")
     if not text:
         return []
@@ -127,7 +125,7 @@ def read_journal(path):
 
 
 def breaks_only_on_newline(text):
-    """True when LF is the text's only line break (R8): str.splitlines() finds no more lines than LF makes and the
+    """True when LF is the text's only line break: str.splitlines() finds no more lines than LF makes and the
     text holds no other line-break character (a CR, even one before an LF, included)."""
     text = str(text)
     return len(text.splitlines()) == text.count("\n") + 1 and not LINE_BREAKS.search(text)
@@ -135,7 +133,7 @@ def breaks_only_on_newline(text):
 
 def smuggled_prefix(line):
     """The match of a known prefix and its `:` (or an `unblock[T<n>]`) anywhere in `line` after its start or a
-    character that is neither a word character nor a hyphen; None when there is none (R8: a continuation line)."""
+    character that is neither a word character nor a hyphen; None when there is none (a continuation line)."""
     return SMUGGLED_PREFIX.search(str(line))
 
 

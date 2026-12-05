@@ -25,8 +25,10 @@ way to run such a command without losing its exit code.
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
       The command line is saved as <dir>/cmdline, one argument per line (a
       backslash is written `\\`, a line break inside an argument `\n`);
-      <dir>/cmd the same command on one line, shell-quoted; <dir>/env holds
-      the environment line below; <dir>/home holds `private allowed=<paths|none>
+      <dir>/cmd the same command on one line, shell-quoted; <dir>/pid and
+      <dir>/pid_start the supervisor's pid and start time (`ps -o lstart=`:
+      a pid another process holds later is never waited on or killed);
+      <dir>/env holds the environment line below; <dir>/home holds `private allowed=<paths|none>
       credential=<paths|none> missing=<paths|none>` (paths joined by `,`) and
       then `path: <the private HOME>`, or `real (<why>)`, and without
       --clean-env `real (inherited environment)`; <dir>/head the git HEAD of the
@@ -430,7 +432,30 @@ def heartbeat(path, state):
         pass
 
 
-def kill_group(pid):
+def start_time(pid):
+    """The start time `ps -o lstart=` gives for pid (spaces collapsed), "" when no process has it, None when ps
+    cannot tell."""
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=20)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return " ".join(done.stdout.split()) if done.returncode in (0, 1) else None
+
+
+def reused(pid, work):
+    """True when <work>/pid_start names the supervisor's start time and the process now holding pid started at
+    another time: the pid was reused, so neither it nor its group is this run's."""
+    try:
+        recorded = " ".join(open(os.path.join(work, "pid_start")).read().split())
+    except (OSError, TypeError):
+        return False
+    now = start_time(pid)
+    return bool(recorded and now and now != recorded)
+
+
+def kill_group(pid, work=None):
+    if work and reused(pid, work):
+        return  # another process holds the pid now; our group is gone (a pid is not reused while its group lives)
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(pid, sig)
@@ -439,14 +464,15 @@ def kill_group(pid):
         time.sleep(2)
 
 
-def alive(pid):
+def alive(pid, work=None):
+    """pid runs; with work, it is still the supervisor <work>/pid_start recorded (not a reused pid)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    return True
+        pass
+    return not (work and reused(pid, work))
 
 
 def exit_code(code):
@@ -581,7 +607,7 @@ def cmd_start(argv):
     if any(os.path.exists(os.path.join(work, name)) for name in RUN_FILES):
         code, pid = read_code(os.path.join(work, "exit")), read_code(os.path.join(work, "pid"))
         state = (f"finished, exit {code}" if code is not None else
-                 f"still running, pid {pid}" if pid is not None and alive(pid) else "left without an exit code")
+                 f"still running, pid {pid}" if pid is not None and alive(pid, work) else "left without an exit code")
         raise Usage(f"{work} already holds a run ({state}): `start` never reuses a run directory. Nothing was started "
                     "and nothing was overwritten; use a new directory (the same name with -r2, then -r3, added)")
     try:
@@ -627,6 +653,9 @@ def cmd_start(argv):
     now = int(time.time())
     write_atomic(os.path.join(work, "started"), str(now))
     write_atomic(os.path.join(work, "pid"), str(proc.pid))
+    stamp = start_time(proc.pid)
+    if stamp:
+        write_atomic(os.path.join(work, "pid_start"), stamp + "\n")
     if "--err" in found:
         write_atomic(os.path.join(work, "errpath"), os.path.abspath(found["--err"]))
     if register:
@@ -636,7 +665,7 @@ def cmd_start(argv):
     return 0
 
 
-RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "started", "out.log", "cmdline", "cmd", "env", "home",
+RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "pid_start", "started", "out.log", "cmdline", "cmd", "env", "home",
              "head", "cwd", "role", "source", "stdin", "prompt", "load", "total", "total.tmp")
 
 
@@ -719,11 +748,11 @@ def cmd_wait(argv):
         code = read_code(exit_file)
         if code is not None:
             return finished(code)
-        if not alive(pid):
+        if not alive(pid, work):
             time.sleep(0.5)                      # the exit file is renamed into place just before the supervisor ends
             if read_code(exit_file) is not None:
                 continue
-            kill_group(pid)                      # whatever the lost supervisor left running must not live on
+            kill_group(pid, work)                # whatever the lost supervisor left running must not live on
             write_atomic(exit_file, str(NOT_RUN))
             print("the started command is gone and left no exit code", file=sys.stderr)
             return finished(NOT_RUN)
@@ -741,7 +770,7 @@ def cmd_wait(argv):
             if now - last > idle:
                 reason = 125
         if reason:
-            kill_group(pid)
+            kill_group(pid, work)
             write_atomic(killed, str(reason))
             write_atomic(exit_file, str(reason))
             print("killed: over the total limit" if reason == 124 else "killed: no output", file=sys.stderr)
@@ -760,7 +789,7 @@ def removed_call_dir(work, pid):
     call directory `$W` (`<tmp>/aas-<slug>.<x>/`) it lay under (station 8 removed the tmp: path). A run whose
     process lives, or whose directory is merely missing elsewhere ($G), is still listed."""
     found = CALL_DIR.match(os.path.abspath(work))
-    return bool(found) and not alive(pid) and not os.path.exists(work) and not os.path.exists(found.group(1))
+    return bool(found) and not alive(pid, work) and not os.path.exists(work) and not os.path.exists(found.group(1))
 
 
 def cmd_pending(argv):
@@ -787,7 +816,7 @@ def cmd_pending(argv):
         if removed_call_dir(work, pid):
             continue                              # its $W was removed at station 8: nothing is left to wait on
         pending += 1
-        print(f"{work} pid {pid} {'alive' if alive(pid) else 'dead'} started {stamp}")
+        print(f"{work} pid {pid} {'alive' if alive(pid, work) else 'dead'} started {stamp}")
     return 75 if pending else 0
 
 

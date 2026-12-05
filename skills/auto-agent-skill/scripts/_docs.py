@@ -1,7 +1,7 @@
 """Which docs are not safe docs (plan.md section 3; gate.md, the docs fast path): one definition, shared by
 check_plan.py (safe_doc) and gate_receipt.py (embedded). A safe doc is a doc (DOC_EXT) that no code or build step
 embeds or runs and that no agent reads as instructions. A doc that is not safe counts as code for the tier (never
-tier S) and for the D2 docs-only rule (round 9, SA m18).
+tier S) and for the docs-only rule.
 
 Not a safe doc, besides what each caller checks itself (a locked path, a test or asset directory, its file name in a
 file that is not a doc):

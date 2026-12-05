@@ -72,7 +72,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _secrets  # noqa: E402
 from _secrets import has_credential  # noqa: E402
 
-try:        # the one copy of the free-text SEC-002 rule (G2, _secrets.py): quoted and unquoted values anywhere
+try:        # the one copy of the free-text SEC-002 rule (_secrets.py): quoted and unquoted values anywhere
     from _secrets import has_secret_value, secret_spans  # noqa: E402,F401  (retro.py imports them from here too)
 except ImportError:     # an older _secrets.py: the same rule, kept here only until it has them
     BARE_SECRET = re.compile(r"(?i)(?<![\w.-])(?P<key>[\w.-]*?" + _secrets.SECRET_WORD + r"[\w.-]*)[\"']?[ \t]*"
