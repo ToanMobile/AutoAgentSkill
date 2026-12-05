@@ -1,4 +1,4 @@
-"""Warm in-place Red->Green oracle and anti-cheat test runner for AAS-Lite."""
+"""Warm in-place Red->Green oracle and anti-cheat test runner for AAS."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

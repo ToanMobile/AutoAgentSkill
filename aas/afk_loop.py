@@ -38,7 +38,7 @@ __all__ = [
     "strip_unity_locks", "record_metric", "summarize_metrics", "format_metrics_report",
 ]
 
-DEFAULT_CORE_DIR = Path.home() / ".aas-lite"
+DEFAULT_CORE_DIR = Path.home() / ".aas"
 DEFAULT_COW_DIRS: tuple[str, ...] = ("Library", ".gradle", "node_modules", "Pods", "local.properties")
 DEFAULT_MIN_FREE_DISK_GB = 10.0
 
@@ -422,8 +422,8 @@ def land_task(
     push = runner(["git", "-C", str(wt), "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], wt, timeout_sec=120)
     if push.returncode != 0:
         return {"ok": False, "action": "pr" if pr_only else "merge", "branch": branch, "error": f"git push failed: {push.stderr.strip()}"}
-    title = pr_title or f"aas-lite: {branch}"
-    body = pr_body or f"Verified by AAS-Lite Hardened (fingerprint `{expected_fp[:12]}`)."
+    title = pr_title or f"aas: {branch}"
+    body = pr_body or f"Verified by AAS (fingerprint `{expected_fp[:12]}`)."
     pr = runner(["gh", "pr", "create", "--head", branch, "--title", title, "--body", body], wt, timeout_sec=60)
     if pr.returncode != 0:
         return {"ok": False, "action": "pr" if pr_only else "merge", "branch": branch, "error": f"gh pr create failed: {pr.stderr.strip()}"}
@@ -560,7 +560,7 @@ def run_queue(
         results.append({"spec": spec_file.name, **res})
         if breaker.record_outcome(bool(res.get("ok")), spec_file.name):
             remaining = [p.name for p in specs[idx + 1 :]]
-            notifier(f"[AAS-Lite] QUEUE HALTED: {breaker.halt_reason}. Remaining: {len(remaining)}")
+            notifier(f"[AAS] QUEUE HALTED: {breaker.halt_reason}. Remaining: {len(remaining)}")
             break
 
     return {
@@ -622,7 +622,7 @@ def summarize_metrics(metrics_path: str | Path) -> dict[str, Any]:
 def format_metrics_report(summary: dict[str, Any]) -> str:
     """Render a concise human-readable AFK telemetry report."""
     lines = [
-        f"AAS-Lite AFK Report — tasks: {summary['total']} | done: {summary['done']} ({summary['done_pct']}%) | blocked: {summary['blocked']}",
+        f"AAS AFK Report — tasks: {summary['total']} | done: {summary['done']} ({summary['done_pct']}%) | blocked: {summary['blocked']}",
         f"Cost: total=${summary['total_usd']:.2f} | avg/task=${summary['avg_usd_per_task']:.2f} | avg/done=${summary['avg_usd_per_done']:.2f}",
         f"Speed: avg_elapsed={summary['avg_elapsed_s']}s | avg_rounds={summary['avg_rounds']}",
     ]
@@ -633,7 +633,7 @@ def format_metrics_report(summary: dict[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python3 -m aas_lite.afk_loop", description="AAS-Lite Hardened AFK runner & telemetry")
+    parser = argparse.ArgumentParser(prog="python3 -m aas.afk_loop", description="AAS AFK runner & telemetry")
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     rep = sub.add_parser("report", help="Summarize metrics.jsonl telemetry")

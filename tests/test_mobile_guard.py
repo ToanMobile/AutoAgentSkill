@@ -1,4 +1,4 @@
-"""Unit tests for aas_lite.mobile_guard (Android & iOS checks)."""
+"""Unit tests for aas.mobile_guard (Android & iOS checks)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aas_lite.mobile_guard import MobileGuardResult, run_mobile_guard
+from aas.mobile_guard import MobileGuardResult, run_mobile_guard
 
 
 def _git(repo: Path, *args: str) -> str:

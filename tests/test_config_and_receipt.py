@@ -1,4 +1,4 @@
-"""Unit tests for aas_lite.config and aas_lite.receipt."""
+"""Unit tests for aas.config and aas.receipt."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aas_lite.config import (
+from aas.config import (
     RepoConfig,
     SpecDoc,
     load_config,
@@ -18,7 +18,7 @@ from aas_lite.config import (
     parse_toml,
     verify_spec_hash,
 )
-from aas_lite.receipt import (
+from aas.receipt import (
     HMAC_FIELD,
     KEY_BYTES,
     ensure_hmac_key,

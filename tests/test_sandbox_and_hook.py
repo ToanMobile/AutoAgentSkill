@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from aas_lite.guard_hook import check_tool_call
-from aas_lite.proxy import Proxy, proxy_target, refused_address
-from aas_lite.sandbox import (
+from aas.guard_hook import check_tool_call
+from aas.proxy import Proxy, proxy_target, refused_address
+from aas.sandbox import (
     _darwin_temp_root,
     build_author_sandbox_cmd,
     clean_author_env,
@@ -52,7 +52,7 @@ def _send_raw_request(port: int, request: bytes) -> bytes:
 
 
 class TestProxyFiltering(unittest.TestCase):
-    """Tests for SSRF/address filtering in aas_lite.proxy."""
+    """Tests for SSRF/address filtering in aas.proxy."""
 
     def test_refused_address_blocks_private_loopback_link_local_and_mapped(self) -> None:
         refused_ips = [
@@ -332,7 +332,7 @@ class TestGuardHook(unittest.TestCase):
             "cat app.keystore",
             "cat ~/.ssh/id_rsa",
             f"echo hacked > {self.core_dir}/.hmac_key",
-            "touch ~/.aas-lite/pwn",
+            "touch ~/.aas/pwn",
             "export CLAUDE_CONFIG_DIR=~/.claude-other",
             "CLAUDE_CONFIG_DIR=/tmp/alt claude -p hi",
             "unset CLAUDE_CONFIG_DIR",

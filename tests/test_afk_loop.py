@@ -1,4 +1,4 @@
-"""Unit and integration tests for aas_lite.afk_loop."""
+"""Unit and integration tests for aas.afk_loop."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from aas_lite.afk_loop import (
+from aas.afk_loop import (
     OscillationTracker,
     QueueCircuitBreaker,
     ResourceLock,
@@ -20,9 +20,9 @@ from aas_lite.afk_loop import (
     run_task_afk,
     strip_unity_locks,
 )
-from aas_lite.config import RepoConfig
-from aas_lite.oracle import CmdResult
-from aas_lite.receipt import sign_receipt
+from aas.config import RepoConfig
+from aas.oracle import CmdResult
+from aas.receipt import sign_receipt
 
 
 def _git(repo: Path, *args: str) -> str:

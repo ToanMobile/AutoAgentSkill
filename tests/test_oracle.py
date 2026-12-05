@@ -1,4 +1,4 @@
-"""Comprehensive QA & security tests for aas_lite.oracle (pure stdlib)."""
+"""Comprehensive QA & security tests for aas.oracle (pure stdlib)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 import textwrap
 import unittest
 
-from aas_lite.oracle import (
+from aas.oracle import (
     JUnitSummary,
     OracleResult,
     apply_cache_bust,

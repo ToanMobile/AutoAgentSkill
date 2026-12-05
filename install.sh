@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# AAS-Lite Hardened global installer (~/.aas-lite)
+# AAS global installer (~/.aas)
 # Never copies 129k lines into target repos; optionally symlinks ONLY the tiny
-# ~150-line skills/aas-lite directory into ~/.claude/skills and ~/.agents/skills.
+# ~150-line skills/aas directory into ~/.claude/skills and ~/.agents/skills.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="${AAS_LITE_HOME:-$HOME/.aas-lite}"
-SKILL_LINKS=("$HOME/.claude/skills/aas-lite" "$HOME/.agents/skills/aas-lite" "$HOME/.agent/skills/aas-lite")
+INSTALL_DIR="${AAS_HOME:-$HOME/.aas}"
+SKILL_LINKS=("$HOME/.claude/skills/aas" "$HOME/.agents/skills/aas" "$HOME/.agent/skills/aas")
 WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0
 REPOS=()
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [--link-skill] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
-  --link-skill    Symlink ONLY skills/aas-lite into ~/.claude/skills, ~/.agents/skills & ~/.agent/skills
-  --repo <path>   Register a repository in ~/.aas-lite/repos/<name>/ (verify.toml + queue/, outside author scope)
+  --link-skill    Symlink ONLY skills/aas into ~/.claude/skills, ~/.agents/skills & ~/.agent/skills
+  --repo <path>   Register a repository in ~/.aas/repos/<name>/ (verify.toml + queue/, outside author scope)
   --clean-legacy  With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
-  --writable      Keep ~/.aas-lite/aas_lite writable (default: chmod -R a-w read-only)
+  --writable      Keep ~/.aas/aas writable (default: chmod -R a-w read-only)
   --selftest      Run verify.py selftest after installing
-  --uninstall     Remove ~/.aas-lite and aas-lite skill symlinks
+  --uninstall     Remove ~/.aas and aas skill symlinks
 EOF
 }
 
@@ -40,7 +40,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   for link in "${SKILL_LINKS[@]}"; do
     if [[ -L "$link" ]]; then
       target="$(readlink "$link" || true)"
-      if [[ "$target" == "$INSTALL_DIR"* || "$target" == *"/skills/aas-lite" ]]; then
+      if [[ "$target" == "$INSTALL_DIR"* || "$target" == *"/skills/aas" ]]; then
         rm -f "$link" && echo "Removed symlink: $link"
       fi
     fi
@@ -58,22 +58,22 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
-if [[ ! -d "$SCRIPT_DIR/aas_lite" || ! -f "$SCRIPT_DIR/skills/aas-lite/SKILL.md" ]]; then
-  echo "error: run install.sh from the AutoAgentSkill-lite repository root" >&2; exit 1
+if [[ ! -d "$SCRIPT_DIR/aas" || ! -f "$SCRIPT_DIR/skills/aas/SKILL.md" ]]; then
+  echo "error: run install.sh from the AutoAgentSkill repository root" >&2; exit 1
 fi
 
 mkdir -p "$INSTALL_DIR/skills"
-for sub in aas_lite skills/aas-lite; do
+for sub in aas skills/aas; do
   if [[ -d "$INSTALL_DIR/$sub" ]]; then
     chmod -R u+w "$INSTALL_DIR/$sub" 2>/dev/null || true
     rm -rf "$INSTALL_DIR/$sub"
   fi
 done
 
-cp -R "$SCRIPT_DIR/aas_lite" "$INSTALL_DIR/aas_lite"
-find "$INSTALL_DIR/aas_lite" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-find "$INSTALL_DIR/aas_lite" -type f -name "*.pyc" -delete 2>/dev/null || true
-cp -R "$SCRIPT_DIR/skills/aas-lite" "$INSTALL_DIR/skills/aas-lite"
+cp -R "$SCRIPT_DIR/aas" "$INSTALL_DIR/aas"
+find "$INSTALL_DIR/aas" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "$INSTALL_DIR/aas" -type f -name "*.pyc" -delete 2>/dev/null || true
+cp -R "$SCRIPT_DIR/skills/aas" "$INSTALL_DIR/skills/aas"
 for f in VERSION verify.toml.example verify.py afk_loop.py; do
   [[ -f "$SCRIPT_DIR/$f" ]] && cp "$SCRIPT_DIR/$f" "$INSTALL_DIR/$f"
 done
@@ -99,7 +99,7 @@ else
 fi
 
 if [[ "$WRITABLE" -eq 0 ]]; then
-  chmod -R a-w "$INSTALL_DIR/aas_lite"
+  chmod -R a-w "$INSTALL_DIR/aas"
   LOCK_STATUS="read-only (a-w)"
 else
   LOCK_STATUS="writable (--writable)"
@@ -111,13 +111,13 @@ if [[ "$LINK_SKILL" -eq 1 ]]; then
     if [[ -e "$link" && ! -L "$link" ]]; then
       echo "error: $link exists and is not a symlink; remove it manually first" >&2; exit 1
     fi
-    ln -sfn "$INSTALL_DIR/skills/aas-lite" "$link"
-    echo "Linked skill: $link -> $INSTALL_DIR/skills/aas-lite"
+    ln -sfn "$INSTALL_DIR/skills/aas" "$link"
+    echo "Linked skill: $link -> $INSTALL_DIR/skills/aas"
   done
 fi
 
 VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
-echo "Installed AAS-Lite Hardened v$VER into $INSTALL_DIR [$LOCK_STATUS]"
+echo "Installed AAS v$VER into $INSTALL_DIR [$LOCK_STATUS]"
 
 if [[ "${#REPOS[@]}" -gt 0 ]]; then
   for rpath in "${REPOS[@]}"; do
@@ -175,7 +175,7 @@ else:
 
 if not cfg_out.exists():
     toml_lines = [
-        f'# AAS-Lite Hardened v1.0.0 immutable repo config for {repo.name}',
+        f'# AAS v1.0.0 immutable repo config for {repo.name}',
         f'# Stored outside author write scope: {cfg_out}',
         f'stack = "{stack}"',
         f'land_mode = "pr"',
@@ -235,11 +235,11 @@ fi
 
 if [[ "$SELFTEST" -eq 1 ]]; then
   echo "Running verifier selftest..."
-  if [[ -f "$INSTALL_DIR/aas_lite/verify.py" ]]; then
-    PYTHONPATH="$INSTALL_DIR" python3 -B -m aas_lite.verify selftest
+  if [[ -f "$INSTALL_DIR/aas/verify.py" ]]; then
+    PYTHONPATH="$INSTALL_DIR" python3 -B -m aas.verify selftest
   elif [[ -f "$INSTALL_DIR/verify.py" ]]; then
     PYTHONPATH="$INSTALL_DIR" python3 -B "$INSTALL_DIR/verify.py" selftest
   else
-    PYTHONPATH="$INSTALL_DIR" python3 -B -c "from aas_lite.sandbox import run_sandbox_selftests; ok, msgs = run_sandbox_selftests(); print('\n'.join(msgs)); raise SystemExit(0 if ok else 1)"
+    PYTHONPATH="$INSTALL_DIR" python3 -B -c "from aas.sandbox import run_sandbox_selftests; ok, msgs = run_sandbox_selftests(); print('\n'.join(msgs)); raise SystemExit(0 if ok else 1)"
   fi
 fi

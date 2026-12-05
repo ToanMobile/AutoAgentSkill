@@ -147,7 +147,7 @@ class Proxy:
                     upstream, why = None, f"connect failed ({exc})"
 
             if upstream is None:
-                self.log(f"aas-lite proxy: refused {target} -- {why or 'no address'}")
+                self.log(f"aas proxy: refused {target} -- {why or 'no address'}")
                 status = b"502 Bad Gateway" if addrs else b"403 Forbidden"
                 client.sendall(b"HTTP/1.1 " + status + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return

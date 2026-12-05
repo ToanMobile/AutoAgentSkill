@@ -13,18 +13,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aas_lite.afk_loop import (
+from aas.afk_loop import (
     format_metrics_report,
     land_task,
     record_metric,
     summarize_metrics,
 )
-from aas_lite.blind_review import run_blind_review
-from aas_lite.config import RepoConfig, load_spec
-from aas_lite.guard import run_guard
-from aas_lite.oracle import CmdResult, run_warm_oracle
-from aas_lite.receipt import sign_receipt
-from aas_lite.sandbox import build_author_sandbox_cmd, is_macos
+from aas.blind_review import run_blind_review
+from aas.config import RepoConfig, load_spec
+from aas.guard import run_guard
+from aas.oracle import CmdResult, run_warm_oracle
+from aas.receipt import sign_receipt
+from aas.sandbox import build_author_sandbox_cmd, is_macos
 
 
 def _git(repo: Path, *args: str) -> str:

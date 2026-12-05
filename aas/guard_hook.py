@@ -1,4 +1,4 @@
-"""Fast PreToolUse JSON guard hook for Claude Code (AAS-Lite Hardened)."""
+"""Fast PreToolUse JSON guard hook for Claude Code (AAS)."""
 from __future__ import annotations
 
 import json
@@ -108,7 +108,7 @@ def check_tool_call(
         if _SHELL_WRITE_RE.search(command):
             if core_dir:
                 core_real = os.path.realpath(os.path.expanduser(core_dir))
-                if core_dir in command or core_real in command or "~/.aas-lite" in command:
+                if core_dir in command or core_real in command or "~/.aas" in command:
                     return False, f"blocked modifying core_dir ({core_dir})"
             for name in PROTECTED_FILENAMES:
                 if re.search(rf"(?:^|[\s/'\"]){re.escape(name)}(?:$|[\s'\"])", command):

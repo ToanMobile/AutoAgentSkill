@@ -1,4 +1,4 @@
-"""Unified external CLI verifier ('Independent Court') for AAS-Lite Hardened."""
+"""Unified external CLI verifier ('Independent Court') for AAS."""
 from __future__ import annotations
 
 import argparse
@@ -232,11 +232,11 @@ def _load_prior_findings(raw: str | None) -> list[dict[str, Any]]:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python3 -m aas_lite.verify", description="AAS-Lite Hardened external verifier")
+    parser = argparse.ArgumentParser(prog="python3 -m aas.verify", description="AAS external verifier")
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     st = sub.add_parser("selftest", help="Run live macOS Seatbelt + Proxy 443 sandbox self-tests")
-    st.add_argument("--core-dir", default=None, help="Path to ~/.aas-lite core directory")
+    st.add_argument("--core-dir", default=None, help="Path to ~/.aas core directory")
     st.add_argument("--json", dest="as_json", action="store_true", help="Output JSON report")
 
     run = sub.add_parser("run", help="Run full verification pipeline and emit HMAC-signed receipt")
@@ -285,7 +285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(signed, indent=2, sort_keys=True))
     else:
         status = "PASS" if signed["ok"] else "FAIL"
-        print(f"AAS-Lite Verify: {status} (fp={signed['diff_fingerprint'][:12] or 'none'})")
+        print(f"AAS Verify: {status} (fp={signed['diff_fingerprint'][:12] or 'none'})")
         if signed["retry_feedback"]:
             print(signed["retry_feedback"])
     return 0 if signed["ok"] else 1

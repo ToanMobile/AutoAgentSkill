@@ -1,4 +1,4 @@
-# AAS-Lite Hardened repository configuration (copy to `verify.toml` at repo root).
+# AAS repository configuration (copy to `verify.toml` at repo root).
 # Supports flat or [sectioned] TOML using only Python 3.9+ standard library.
 
 [stack]

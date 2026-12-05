@@ -18,10 +18,10 @@ jobs:
           python-version: "3.11"
       - name: Compile Python modules and check install.sh syntax
         run: |
-          python3 -m py_compile aas_lite/*.py tests/*.py
+          python3 -m py_compile aas/*.py tests/*.py
           bash -n install.sh
       - name: Run unit and Red-Team test suite
         run: python3 -B -m unittest discover -s tests -v
       - name: Run live macOS Seatbelt & Proxy 443 self-test
         if: runner.os == 'macOS'
-        run: python3 -B -m aas_lite.verify selftest --json
+        run: python3 -B -m aas.verify selftest --json

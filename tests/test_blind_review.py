@@ -1,4 +1,4 @@
-"""Comprehensive QA & security tests for aas_lite.blind_review (pure stdlib)."""
+"""Comprehensive QA & security tests for aas.blind_review (pure stdlib)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from aas_lite.blind_review import (
+from aas.blind_review import (
     ReviewResult,
     SeatResult,
     build_review_prompt,
@@ -19,7 +19,7 @@ from aas_lite.blind_review import (
     select_reviewers,
     validate_seat_response,
 )
-from aas_lite.config import RepoConfig, SpecDoc
+from aas.config import RepoConfig, SpecDoc
 
 
 def _make_spec(

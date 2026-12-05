@@ -1,4 +1,4 @@
-"""HMAC-SHA256 signed verification receipts for AAS-Lite Hardened."""
+"""HMAC-SHA256 signed verification receipts for AAS."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-DEFAULT_HMAC_KEY_PATH = Path.home() / ".aas-lite" / ".hmac_key"
+DEFAULT_HMAC_KEY_PATH = Path.home() / ".aas" / ".hmac_key"
 HMAC_FIELD = "hmac_sha256"
 KEY_BYTES = 32
 

@@ -1,4 +1,4 @@
-"""Configuration and specification loading for AAS-Lite Hardened (pure stdlib)."""
+"""Configuration and specification loading for AAS (pure stdlib)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 (version 1)
-; Confines an AFK Author CLI call for AAS-Lite Hardened.
+; Confines an AFK Author CLI call for AAS.
 ; Strategy: Write Default-Deny + Read Vault-Deny + Destructive Exec-Deny + Anti-Ban Isolation.
 ; Benign system reads remain allowed so Gradle, Unity, Android SDK, npm, and pytest never stall.
 ;
@@ -7,7 +7,7 @@
 ;   WORKTREE           - isolated git worktree the Author may read and modify
 ;   TMP_DIR            - per-run temporary directory
 ;   HOME               - user's real home directory
-;   CORE_DIR           - AAS-Lite harness directory (~/.aas-lite), write-denied + .hmac_key read-denied
+;   CORE_DIR           - AAS harness directory (~/.aas), write-denied + .hmac_key read-denied
 ;   ALLOWED_CLAUDE_DIR - exact CLAUDE_CONFIG_DIR bound to this repo, or /nonexistent
 ;   SSH_AUTH_SOCK      - caller's SSH agent socket path, or /nonexistent
 ;   EXTRA_CACHE_1      - optional extra writable build cache path, or /nonexistent

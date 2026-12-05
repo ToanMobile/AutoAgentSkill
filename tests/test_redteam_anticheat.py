@@ -1,6 +1,6 @@
-"""End-to-end 12-Attack Adversarial Red-Team Anti-Cheat Suite for AAS-Lite.
+"""End-to-end 12-Attack Adversarial Red-Team Anti-Cheat Suite for AAS.
 
-Exercises ``aas_lite.verify.verify_task`` directly on real temporary git
+Exercises ``aas.verify.verify_task`` directly on real temporary git
 repositories with real commits, real Python ``unittest`` execution + JUnit XML,
 real ``diff_fingerprint`` computation, real HMAC-SHA256 signing, live macOS
 ``sandbox-exec`` escape probes, and realistic blind-reviewer stubs.
@@ -19,15 +19,15 @@ import tempfile
 import unittest
 from typing import Any
 
-from aas_lite import receipt
-from aas_lite.sandbox import (
+from aas import receipt
+from aas.sandbox import (
     SANDBOX_EXEC,
     _darwin_temp_root,
     build_author_sandbox_cmd,
     clean_author_env,
     is_macos,
 )
-from aas_lite.verify import verify_task
+from aas.verify import verify_task
 
 _FP_IN_PROMPT_RE = re.compile(r"DIFF FINGERPRINT \(echo verbatim\):\s*([0-9a-f]{64})")
 

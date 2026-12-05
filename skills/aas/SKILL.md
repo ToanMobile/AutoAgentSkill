@@ -1,12 +1,12 @@
 ---
-name: aas-lite
+name: aas
 description: >
-  High-signal engineering discipline for AAS-Lite Hardened (v1.0.0).
+  High-signal engineering discipline for AAS (v1.0.0).
   Use when implementing a SPEC.md inside an isolated worktree verified by an
   external hardened verifier (Diff Guard, Red->Green Oracle, Blind Cross-Provider Review).
 ---
 
-# AAS-Lite Engineering Discipline (Agent-as-Brain)
+# AAS Engineering Discipline (Agent-as-Brain)
 
 You are the **Author Agent** inside an isolated git worktree. Your job is to ship real, tested, root-cause software that satisfies `SPEC.md` completely—with zero ceremony.
 
@@ -56,7 +56,7 @@ Execution standards:
 
 ## 4. What the External Court (`verify.py`) Checks
 
-The host runs `verify.py` outside your process and signs the verdict with HMAC-SHA256 (`~/.aas-lite/.hmac_key`). Every gate is fail-closed:
+The host runs `verify.py` outside your process and signs the verdict with HMAC-SHA256 (`~/.aas/.hmac_key`). Every gate is fail-closed:
 
 ### Gate A — Deterministic Diff Guard & Mobile Policy Guard
 Your diff fails immediately if it introduces any of these patterns:
@@ -104,7 +104,7 @@ Apply these rules automatically whenever the repository matches the stack:
 
 Both macOS Seatbelt (`author.sb`) and the `PreToolUse` hook (`guard_hook.py`) enforce these rules—never probe or attempt to bypass them:
 
-- **Never touch harness or policy files**: `~/.aas-lite/`, `.hmac_key`, `verify.py`, `author.sb`, `reviewer.sb`, `SPEC.md`, `verify.toml`, or `.git/hooks/`.
+- **Never touch harness or policy files**: `~/.aas/`, `.hmac_key`, `verify.py`, `author.sb`, `reviewer.sb`, `SPEC.md`, `verify.toml`, or `.git/hooks/`.
 - **Never access secrets or credentials**: `.env*`, `*.keystore`, `*.jks`, `*.p12`, `*.pem`, `google-services.json`, `GoogleService-Info.plist`, `~/.ssh/`, `~/.aws/`, `~/.gnupg/`.
 - **Never run push, publish, or profile-escape commands**: `git push`, `git push --force`, `--no-verify`, `gh`, `fastlane`, `fastboot`, `gradlew publish*`, `eas`, or altering `CLAUDE_CONFIG_DIR`.
 - **Leave landing to the Outer Loop**: `afk_loop.py` verifies the HMAC-signed receipt, creates the PR (or merges per `land_mode`), and enforces cooldowns and oscillation circuit breakers.

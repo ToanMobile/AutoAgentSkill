@@ -1,4 +1,4 @@
-"""Unit tests for aas_lite.guard using real temporary git repositories."""
+"""Unit tests for aas.guard using real temporary git repositories."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aas_lite.guard import GuardResult, run_guard
+from aas.guard import GuardResult, run_guard
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -1,4 +1,4 @@
-"""AAS-Lite Hardened: lightweight, verifiable multi-round agent harness."""
+"""AAS: lightweight, verifiable multi-round agent harness."""
 
 from __future__ import annotations
 

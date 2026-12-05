@@ -1,4 +1,4 @@
-"""Blind Cross-Provider Reviewer for AAS-Lite Hardened (pure Python 3.9+ stdlib)."""
+"""Blind Cross-Provider Reviewer for AAS (pure Python 3.9+ stdlib)."""
 from __future__ import annotations
 
 import hashlib
