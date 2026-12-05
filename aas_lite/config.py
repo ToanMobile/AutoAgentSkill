@@ -1,0 +1,225 @@
+"""Configuration and specification loading for AAS-Lite Hardened (pure stdlib)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+VALID_STACKS = frozenset({"auto", "android", "unity", "web", "python", "rust"})
+VALID_LAND_MODES = frozenset({"pr", "merge"})
+
+_HIGH_RISK_RE = re.compile(
+    r"\b(?:auth\w*|security|payments?|money|migrations?|schemas?|finos|live)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_AC_RE = re.compile(
+    r"^\s*(?:[-*+]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*|#{1,6}\s*)?"
+    r"(?:\*{1,2})?AC[-\s]?(\d+)(?:\*{1,2})?\s*[:\-–—]\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+_AC_HEADING_RE = re.compile(r"^\s*#{1,6}\s*(?:acceptance\s+criteria|acs?)\b", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+?)\s*$")
+_BULLET_RE = re.compile(r"^\s*(?:[-*+]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s+)(.+?)\s*$")
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+
+
+@dataclass
+class RepoConfig:
+    """Repository verification, sandbox, and landing configuration."""
+
+    stack: str = "auto"
+    build_cmd: list[str] = field(default_factory=list)
+    test_cmd: list[str] = field(default_factory=list)
+    targeted_test_cmd: str = ""
+    junit_xml_globs: list[str] = field(default_factory=list)
+    prod_roots: list[str] = field(default_factory=lambda: ["src/", "app/src/main/", "Assets/"])
+    test_roots: list[str] = field(default_factory=lambda: ["tests/", "test/", "app/src/test/", "Assets/Tests/"])
+    protected_paths: list[str] = field(
+        default_factory=lambda: [".github/", "verify.toml", "keystore.properties", "local.properties", "google-services.json"]
+    )
+    extra_protected_paths: list[str] = field(default_factory=list)
+    cow_dirs: list[str] = field(default_factory=lambda: ["Library", ".gradle", "node_modules", "Pods"])
+    land_mode: str = "pr"
+    finos_mode: bool = False
+    no_auto_merge: bool = False
+    web_search_ok: bool = False
+    providers: list[str] = field(default_factory=lambda: ["claude", "grok"])
+    author_provider: str = "claude"
+    max_rounds: int = 3
+    max_turns_per_round: int = 40
+    max_budget_usd: float = 4.0
+    round_timeout_sec: int = 720
+    reviewer_timeout_sec: int = 480
+    heavy_build: bool = False
+    android_target_sdk_floor: int = 35
+    cooldown_sec: int = 0
+    author_offline: bool = False
+    reviewer_fallback: bool = False
+    reviewer_retry_malformed: bool = False
+    max_skipped_tests: int | None = 0
+
+    def __post_init__(self) -> None:
+        self.stack = self.stack.strip().lower() or "auto"
+        if self.stack not in VALID_STACKS:
+            raise ValueError(f"Unsupported stack: {self.stack!r}")
+        self.land_mode = self.land_mode.strip().lower() or "pr"
+        if self.land_mode not in VALID_LAND_MODES:
+            raise ValueError(f"Unsupported land_mode: {self.land_mode!r}")
+        if self.finos_mode or self.no_auto_merge:
+            self.land_mode = "pr"
+
+
+@dataclass
+class SpecDoc:
+    """Parsed specification document with SHA-256 integrity hash and ACs."""
+
+    path: Path
+    raw_text: str
+    sha256: str
+    title: str
+    acs: list[tuple[str, str]]
+    high_risk: bool
+
+
+def _iter_outside_quotes(text: str):
+    """Yield (index, char) for characters outside single- or double-quoted strings."""
+    quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif quote == '"' and ch == "\\":
+            escaped = True
+        elif quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        else:
+            yield idx, ch
+
+
+def _strip_comment(line: str) -> str:
+    for idx, ch in _iter_outside_quotes(line):
+        if ch == "#":
+            return line[:idx]
+    return line
+
+
+def _parse_value(raw: str) -> Any:
+    val = raw.strip()
+    if not val:
+        raise ValueError("Empty TOML value")
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        return re.sub(r"\\(.)", lambda m: _ESCAPES.get(m.group(1), "\\" + m.group(1)), val[1:-1])
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1]
+    if val[0] == "[" and val[-1] == "]":
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        cuts = [-1]
+        depth = 0
+        for idx, ch in _iter_outside_quotes(inner):
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                cuts.append(idx)
+        cuts.append(len(inner))
+        return [_parse_value(inner[a + 1 : b]) for a, b in zip(cuts, cuts[1:]) if inner[a + 1 : b].strip()]
+    if val in ("true", "false"):
+        return val == "true"
+    num = val.replace("_", "")
+    if re.fullmatch(r"[+-]?\d+", num):
+        return int(num)
+    if re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]?\d+", num):
+        return float(num)
+    raise ValueError(f"Unsupported TOML value: {val!r}")
+
+
+def parse_toml(text: str) -> dict[str, Any]:
+    """Parse flat or sectioned TOML into a flattened dict (Python 3.9+ stdlib)."""
+    result: dict[str, Any] = {}
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        cleaned = _strip_comment(lines[idx]).strip()
+        idx += 1
+        if not cleaned or (cleaned.startswith("[") and cleaned.endswith("]")):
+            continue
+        if "=" not in cleaned:
+            raise ValueError(f"Invalid TOML line {idx}: {cleaned!r}")
+        key_part, val_buf = (p.strip() for p in cleaned.split("=", 1))
+        key = key_part.strip('"').strip("'")
+        depth = sum(1 if c == "[" else -1 if c == "]" else 0 for _, c in _iter_outside_quotes(val_buf))
+        while depth > 0 and idx < len(lines):
+            nxt = _strip_comment(lines[idx]).strip()
+            idx += 1
+            if nxt:
+                val_buf = f"{val_buf} {nxt}"
+                depth += sum(1 if c == "[" else -1 if c == "]" else 0 for _, c in _iter_outside_quotes(nxt))
+        if depth != 0:
+            raise ValueError(f"Unclosed array for key {key!r}")
+        result[key] = _parse_value(val_buf)
+    return result
+
+
+def load_config(path: str | Path | None = None) -> RepoConfig:
+    """Load RepoConfig from a TOML file; return defaults if path is None or missing."""
+    if path is None or not Path(path).exists():
+        return RepoConfig()
+    raw = parse_toml(Path(path).read_text(encoding="utf-8"))
+    valid = {f.name for f in fields(RepoConfig)}
+    kwargs = {k: v for k, v in raw.items() if k in valid}
+    if "max_budget_usd" in kwargs and isinstance(kwargs["max_budget_usd"], int) and not isinstance(kwargs["max_budget_usd"], bool):
+        kwargs["max_budget_usd"] = float(kwargs["max_budget_usd"])
+    return RepoConfig(**kwargs)
+
+
+def load_spec(path: str | Path) -> SpecDoc:
+    """Load a spec file, extract acceptance criteria, SHA-256 hash, and risk flag."""
+    spec_path = Path(path)
+    raw_bytes = spec_path.read_bytes()
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    raw_text = raw_bytes.decode("utf-8")
+    lines = raw_text.splitlines()
+    title = next((m.group(1).strip() for ln in lines if (m := _HEADING_RE.match(ln))), "")
+    title = title or next((ln.strip() for ln in lines if ln.strip()), spec_path.stem)
+
+    acs = [(f"AC-{int(m.group(1))}", m.group(2).strip()) for ln in lines if (m := _EXPLICIT_AC_RE.match(ln))]
+    if not acs:
+        in_section = False
+        for ln in lines:
+            if _AC_HEADING_RE.match(ln):
+                in_section = True
+            elif in_section and _HEADING_RE.match(ln):
+                break
+            elif in_section and (bm := _BULLET_RE.match(ln)):
+                acs.append((f"AC-{len(acs) + 1}", bm.group(1).strip()))
+    if not acs:
+        body = next((ln.strip() for ln in lines if ln.strip() and not _HEADING_RE.match(ln)), title)
+        acs = [("AC-1", body)]
+
+    return SpecDoc(
+        path=spec_path,
+        raw_text=raw_text,
+        sha256=sha256,
+        title=title,
+        acs=acs,
+        high_risk=bool(_HIGH_RISK_RE.search(raw_text)),
+    )
+
+
+def verify_spec_hash(path: str | Path, expected_sha256: str) -> bool:
+    """Verify a spec file's exact UTF-8 bytes match expected_sha256."""
+    try:
+        actual = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return hmac.compare_digest(actual, expected_sha256.strip().lower())
