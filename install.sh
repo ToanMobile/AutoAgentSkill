@@ -13,35 +13,43 @@ SKILL_LINKS=(
   "$HOME/.agents/skills/aas"
   "$HOME/.agent/skills/aas"
   "$HOME/.grok/skills/aas"
-  "$HOME/.gemini/skills/aas"
   "$HOME/.codex/skills/aas"
   "$HOME/.config/opencode/skills/aas"
 )
-WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0
+GLOBAL_RULE_FILES=(
+  "$HOME/.claude/CLAUDE.md"
+  "$HOME/.gemini/GEMINI.md"
+  "$HOME/.grok/AGENTS.md"
+  "$HOME/.codex/AGENTS.md"
+  "$HOME/.config/opencode/AGENTS.md"
+)
+WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0 NO_AUTO_ACTIVATE=0
 REPOS=()
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--link-skill] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
-  --link-skill    Symlink ONLY skills/aas globally into Claude, Antigravity, Grok, Gemini, Codex & OpenCode
-  --repo <path>   Optional: register custom overrides in ~/.aas/repos/<name>/ (auto-detect works without this)
-  --clean-legacy  With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
-  --writable      Keep ~/.aas/aas writable (default: chmod -R a-w read-only)
-  --selftest      Run verify.py selftest after installing
-  --uninstall     Remove ~/.aas, ~/.local/bin/aas, and global aas skill symlinks
+Usage: ./install.sh [--link-skill] [--no-auto-activate] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
+  --link-skill        Symlink ONLY skills/aas globally into Claude, Antigravity, Grok, Codex & OpenCode + enable global auto-activate rule
+  --no-auto-activate  With --link-skill: skip adding the global auto-activate block to CLAUDE.md / GEMINI.md / AGENTS.md
+  --repo <path>       Optional: register custom overrides in ~/.aas/repos/<name>/ (auto-detect works without this)
+  --clean-legacy      With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
+  --writable          Keep ~/.aas/aas writable (default: chmod -R a-w read-only)
+  --selftest          Run verify.py selftest after installing
+  --uninstall         Remove ~/.aas, ~/.local/bin/aas, global skill symlinks, and auto-activate rule blocks
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --writable)     WRITABLE=1 ;;
-    --uninstall)    UNINSTALL=1 ;;
-    --selftest)     SELFTEST=1 ;;
-    --link-skill)   LINK_SKILL=1 ;;
-    --clean-legacy) CLEAN_LEGACY=1 ;;
-    --repo)         shift; [[ $# -gt 0 ]] || { echo "error: --repo requires a path" >&2; exit 2; }; REPOS+=("$1") ;;
-    -h|--help)      usage; exit 0 ;;
-    *)              echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    --writable)         WRITABLE=1 ;;
+    --uninstall)        UNINSTALL=1 ;;
+    --selftest)         SELFTEST=1 ;;
+    --link-skill)       LINK_SKILL=1 ;;
+    --no-auto-activate) NO_AUTO_ACTIVATE=1 ;;
+    --clean-legacy)     CLEAN_LEGACY=1 ;;
+    --repo)             shift; [[ $# -gt 0 ]] || { echo "error: --repo requires a path" >&2; exit 2; }; REPOS+=("$1") ;;
+    -h|--help)          usage; exit 0 ;;
+    *)                  echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
@@ -55,6 +63,24 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
       fi
     fi
   done
+  python3 -B - "${GLOBAL_RULE_FILES[@]}" <<'PY'
+import re, sys
+from pathlib import Path
+marker_re = re.compile(r"\n*<!-- aas-auto:start -->.*?<!-- aas-auto:end -->\n*", re.DOTALL)
+for raw in sys.argv[1:]:
+    p = Path(raw)
+    if not p.is_file():
+        continue
+    text = p.read_text(encoding="utf-8")
+    if "<!-- aas-auto:start -->" not in text:
+        continue
+    cleaned = marker_re.sub("\n", text).strip()
+    if cleaned:
+        p.write_text(cleaned + "\n", encoding="utf-8")
+    else:
+        p.unlink()
+    print(f"Removed auto-activate rule from: {p}")
+PY
   if [[ -f "$BIN_PATH" ]] && grep -q "AAS global CLI wrapper" "$BIN_PATH" 2>/dev/null; then
     rm -f "$BIN_PATH" && echo "Removed CLI: $BIN_PATH"
   fi
@@ -127,6 +153,34 @@ if [[ "$LINK_SKILL" -eq 1 ]]; then
     ln -sfn "$INSTALL_DIR/skills/aas" "$link"
     echo "Linked skill: $link -> $INSTALL_DIR/skills/aas"
   done
+  if [[ "$NO_AUTO_ACTIVATE" -eq 0 ]]; then
+    python3 -B - "$INSTALL_DIR/skills/aas/SKILL.md" "${GLOBAL_RULE_FILES[@]}" <<'PY'
+import re, sys
+from pathlib import Path
+skill_path = sys.argv[1]
+home_str = str(Path.home())
+display_path = skill_path.replace(home_str, "~", 1) if skill_path.startswith(home_str) else skill_path
+block = (
+    "<!-- aas-auto:start -->\n"
+    "## Auto-Activate Skill `aas` (Global)\n"
+    f"- Whenever the user requests a **code change** (implementing a `SPEC.md`, new feature, bugfix, or refactor) in any repository, read and follow the global `aas` skill (`{display_path}`) before editing the first file.\n"
+    "- For pure questions, explanations, or read-only code reviews, ignore this rule.\n"
+    "- Before reporting completion in interactive sessions (outside AFK Seatbelt), run `aas verify --spec <SPEC.md> --base <base-ref>` when a `SPEC.md` is present.\n"
+    "<!-- aas-auto:end -->"
+)
+marker_re = re.compile(r"<!-- aas-auto:start -->.*?<!-- aas-auto:end -->", re.DOTALL)
+for raw in sys.argv[2:]:
+    p = Path(raw)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.exists():
+        text = p.read_text(encoding="utf-8")
+        new_text = marker_re.sub(block, text) if marker_re.search(text) else (text.rstrip() + ("\n\n" if text.strip() else "") + block + "\n")
+    else:
+        new_text = block + "\n"
+    p.write_text(new_text, encoding="utf-8")
+    print(f"Auto-activate rule synced: {p}")
+PY
+  fi
 fi
 
 mkdir -p "$BIN_DIR"

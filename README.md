@@ -74,7 +74,7 @@ Zero third-party `pip` packages. Zero harness files copied into target repos.
 - Installs read-only core into `~/.aas/aas` (`chmod -R a-w`; pass `--writable` for local dev).
 - Installs global CLI `~/.local/bin/aas` (`aas verify`, `aas run`, `aas report`, `aas selftest`, `aas version`) usable from any repository without per-repo installation.
 - Creates `~/.aas/.hmac_key` (`chmod 600`) atomically without overwriting existing keys.
-- `--link-skill` symlinks **only** the ~140-line `skills/aas` globally into Claude Code (`~/.claude/skills/aas`), Antigravity (`~/.agents/skills/aas`, `~/.agent/skills/aas`), Grok (`~/.grok/skills/aas`), Gemini CLI (`~/.gemini/skills/aas`), Codex (`~/.codex/skills/aas`), and OpenCode (`~/.config/opencode/skills/aas`).
+- `--link-skill` symlinks **only** the ~140-line `skills/aas` globally into Claude Code (`~/.claude/skills/aas`), Antigravity (`~/.agents/skills/aas`, `~/.agent/skills/aas`), Grok (`~/.grok/skills/aas`), Codex (`~/.codex/skills/aas`), and OpenCode (`~/.config/opencode/skills/aas`), and adds an idempotent `<!-- aas-auto:start -->` auto-activate rule to global instruction files (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.grok/AGENTS.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`; pass `--no-auto-activate` to skip).
 - Remove cleanly anytime with `./install.sh --uninstall`.
 
 ### 2. Run Verifier Self-Test
