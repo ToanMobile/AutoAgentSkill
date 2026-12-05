@@ -16,12 +16,13 @@ way to run such a command without losing its exit code.
             125 killed: printed nothing for --idle seconds (only with --idle).
       Before the command starts, `run` prints on stderr the ENV lines below,
       `run_logged: head=<git HEAD of the working directory|none> cwd=<dir>`,
+      `run_logged: tree=<tree sha|none>` (TREE below),
       `run_logged: cmd=<the command, shell-quoted>` (a backslash written `\\`,
       a line break `\n`), and `run_logged: role=<ROLE>` and
       `run_logged: source=<FILE:LINE>` when given.
 
-  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [--role ROLE] [--source FILE:LINE|standard|.aas/config:N]
-                      [ENV] -- <cmd...>
+  run_logged.py start <dir> [--stdin FILE] [--err FILE] [--register FILE] [--reuse] [--role ROLE]
+                      [--source FILE:LINE|standard|.aas/config:N] [ENV] -- <cmd...>
       Start detached. Output goes to <dir>/out.log, the exit code to <dir>/exit.
       The command line is saved as <dir>/cmdline, one argument per line (a
       backslash is written `\\`, a line break inside an argument `\n`);
@@ -33,7 +34,9 @@ way to run such a command without losing its exit code.
       then `path: <the private HOME>`, or `real (<why>)`, and without
       --clean-env `real (inherited environment)`; <dir>/head the git HEAD of the
       working directory when the command started (`none` outside a
-      repository), <dir>/cwd that directory; with --stdin, <dir>/stdin holds
+      repository), <dir>/cwd that directory, <dir>/tree the TREE sha (or
+      `none`), <dir>/envfp the sha256 of the command's environment (the env
+      line, the <dir>/home text, every NAME=value sorted); with --stdin, <dir>/stdin holds
       `<sha256> <absolute path>` of that file as it was at the start;
       <dir>/prompt holds one line `<sha256> <absolute path>` per prompt file
       the command is given, in this order: --stdin, `--prompt-file <file>`, a
@@ -50,6 +53,15 @@ way to run such a command without losing its exit code.
       nothing is started and nothing in it is overwritten. A retry or a redo
       takes a new directory. For a gate command it must be `<dir>-r2`, then
       `<dir>-r3`: the only rerun names gate_receipt.py reads.
+      With --reuse (needs --register, refuses --err), a run of the register
+      file, newest first, is taken instead of a new one when it has an exit,
+      no `killed` file, an exit that is not 127 or 128 and above, is not
+      itself a reused copy, and its cmdline, cwd, head, tree (not `none`),
+      envfp, role, source, stdin and prompt files are byte for byte what this
+      start writes. Nothing runs: every file of that run is copied into <dir>
+      with its modification time, <dir>/reused holds the earlier run's
+      absolute path, `reused: <earlier dir>` is printed, and `wait <dir>`
+      returns its exit. The copy is not registered.
       Exit: 0 started; 127 the command does not exist (nothing was started);
             64 <dir> already holds a run (nothing was started).
 
@@ -69,6 +81,10 @@ way to run such a command without losing its exit code.
       Exit: 0 nothing is pending (or the file does not exist);
             75 at least one run is pending: `wait` on each (a dead one ends
                with 127 at once).
+
+TREE: `git write-tree` of a temporary copy of the working tree's index after
+`git add -A` at the top level: index and working tree, tracked and untracked
+files, never the ignored ones. Equal trees are equal file contents.
 
 --role ROLE: what the command is to the gate (lint, test, build, oracle …):
 letters, digits and `_.:-`, at most 64 characters. --source FILE:LINE: where
@@ -309,6 +325,76 @@ def git_head():
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else "none"
 
 
+def tree_hash():
+    """TREE of the working directory: `git write-tree` of a temporary copy of its index after `git add -A` at the top
+    level (tracked and untracked files, never ignored ones), or `none` outside a repository or when git fails."""
+    import tempfile
+    def git(*args, env=None):
+        done = subprocess.run(["git", *args], capture_output=True, text=True, timeout=120, env=env)
+        return done.stdout.strip() if done.returncode == 0 else None
+    tmp = None
+    try:
+        top, index = git("rev-parse", "--show-toplevel"), git("rev-parse", "--path-format=absolute", "--git-path", "index")
+        if not top or not index:
+            return "none"
+        handle, tmp = tempfile.mkstemp(prefix="run_logged-index.")
+        os.close(handle)
+        if os.path.isfile(index):
+            shutil.copyfile(index, tmp)
+        else:
+            os.remove(tmp)                     # no index yet: git starts an empty one
+        env = dict(os.environ, GIT_INDEX_FILE=tmp)
+        if git("-C", top, "add", "-A", env=env) is None:
+            return "none"
+        return git("-C", top, "write-tree", env=env) or "none"
+    except (OSError, subprocess.TimeoutExpired):
+        return "none"
+    finally:
+        for path in (tmp, f"{tmp}.lock") if tmp else ():
+            if os.path.isfile(path):
+                os.remove(path)
+
+
+def env_fingerprint(env, env_lines, home):
+    """<dir>/envfp: sha256 of the env line, the <dir>/home text and every NAME=value the command gets, sorted."""
+    names = env if env is not None else os.environ
+    text = env_lines[0] + "\n" + home + "".join(f"{k}={names[k]}\n" for k in sorted(names))
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+# The files a reused run must hold byte for byte as this start would write them.
+REUSE_KEYS = ("cmdline", "cwd", "head", "tree", "envfp", "role", "source", "stdin", "prompt")
+
+
+def reusable(register, want):
+    """The newest run of the register file whose REUSE_KEYS files equal `want` ({name: text or None}), that ended
+    with an exit it gave itself (no `killed`, not 127, not a signal) and is not a reused copy; else None."""
+    try:
+        lines = open(register).read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        parts = line.split(" ")
+        if len(parts) < 3:
+            continue
+        work = " ".join(parts[1:-1])
+        code = read_code(os.path.join(work, "exit"))
+        if code is None or code == NOT_RUN or code >= 128 or code < 0:
+            continue
+        if any(os.path.exists(os.path.join(work, name)) for name in ("killed", "reused")):
+            continue
+        have = {}
+        for name in REUSE_KEYS:
+            try:
+                with open(os.path.join(work, name)) as handle:
+                    have[name] = handle.read()
+            except OSError:
+                have[name] = None
+        if have == want:
+            return os.path.abspath(work)
+    return None
+
+
 def role_source(found):
     """(role or None, source `FILE:LINE`, `standard`, `.aas/config:<n>` or None); a bad value is a usage error."""
     role, source = found.get("--role"), found.get("--source")
@@ -512,6 +598,7 @@ def cmd_run(argv):
     watch_out = idle is not None and out is None
     watch_err = idle is not None and err is None
     for line in env_lines + [f"run_logged: head={git_head()} cwd={one_line(os.getcwd())}",
+                             f"run_logged: tree={tree_hash()}",
                              f"run_logged: cmd={one_line(shlex.join(cmd))}"] + \
             ([f"run_logged: role={role}"] if role else []) + ([f"run_logged: source={source}"] if source else []):
         print(line, file=sys.stderr, flush=True)
@@ -596,9 +683,12 @@ def load_average():
 
 def cmd_start(argv):
     opts, cmd = split(argv)
-    values, found = parse(opts, {"--stdin", "--err", "--register", "--role", "--source"} | LIST_FLAGS, 1, ENV_FLAGS)
+    values, found = parse(opts, {"--stdin", "--err", "--register", "--role", "--source"} | LIST_FLAGS, 1,
+                          ENV_FLAGS | {"--reuse"})
     if not cmd:
         raise Usage("no command after `--`")
+    if "--reuse" in found and ("--register" not in found or "--err" in found):
+        raise Usage("--reuse needs --register FILE (the runs it may reuse) and takes no --err")
     role, source = role_source(found)
     env, env_lines, home = environment(found)
     given = prompts(cmd, found.get("--stdin"))
@@ -614,27 +704,35 @@ def cmd_start(argv):
         os.makedirs(work, exist_ok=True)
     except OSError as err:
         raise Usage(f"cannot create the run directory {work}: {err.strerror or err}")
+    stdin_line = None
+    if "--stdin" in found:
+        with open_file(found["--stdin"], "rb", "--stdin file") as handle:
+            stdin_line = f"{hashlib.sha256(handle.read()).hexdigest()} {os.path.abspath(found['--stdin'])}\n"
+    record = {"cmdline": "".join(escape(arg) + "\n" for arg in cmd), "cwd": os.getcwd() + "\n",
+              "head": git_head() + "\n", "tree": tree_hash() + "\n",
+              "envfp": env_fingerprint(env, env_lines, home) + "\n", "role": role + "\n" if role else None,
+              "source": source + "\n" if source else None, "stdin": stdin_line,
+              "prompt": "".join(line + "\n" for line in given) if given else None}
+    earlier = reusable(found["--register"], record) if "--reuse" in found and record["tree"] != "none\n" else None
+    if earlier:
+        for name in sorted(os.listdir(earlier)):
+            if os.path.isfile(os.path.join(earlier, name)) and not name.endswith(".tmp"):
+                shutil.copy2(os.path.join(earlier, name), os.path.join(work, name))
+        write_atomic(os.path.join(work, "reused"), earlier + "\n")
+        print(f"reused: {earlier}")
+        return 0
     stdin = open_file(found["--stdin"], "rb", "--stdin file") if "--stdin" in found else subprocess.DEVNULL
     if "--err" in found and same_file(found["--err"], os.path.join(work, "out.log")):
         raise Usage("--err names <dir>/out.log, where stderr goes anyway without --err")
     err = open_file(found["--err"], "wb", "--err file") if "--err" in found else subprocess.STDOUT
     register = open_file(found["--register"], "a", "--register file") if "--register" in found else None
-    write_atomic(os.path.join(work, "cmdline"), "".join(escape(arg) + "\n" for arg in cmd))
     write_atomic(os.path.join(work, "cmd"), shlex.join(cmd) + "\n")
     write_atomic(os.path.join(work, "env"), env_lines[0] + "\n")
     write_atomic(os.path.join(work, "home"), home)
-    write_atomic(os.path.join(work, "head"), git_head() + "\n")
-    write_atomic(os.path.join(work, "cwd"), os.getcwd() + "\n")
     write_atomic(os.path.join(work, "load"), load_average() + "\n")
-    if role:
-        write_atomic(os.path.join(work, "role"), role + "\n")
-    if source:
-        write_atomic(os.path.join(work, "source"), source + "\n")
-    if "--stdin" in found:
-        digest = hashlib.sha256(open(found["--stdin"], "rb").read()).hexdigest()
-        write_atomic(os.path.join(work, "stdin"), f"{digest} {os.path.abspath(found['--stdin'])}\n")
-    if given:
-        write_atomic(os.path.join(work, "prompt"), "".join(line + "\n" for line in given))
+    for name, text in record.items():
+        if text is not None:
+            write_atomic(os.path.join(work, name), text)
     for line in env_lines:
         print(line, file=sys.stderr)
     log = open(os.path.join(work, "out.log"), "wb")
@@ -666,7 +764,7 @@ def cmd_start(argv):
 
 
 RUN_FILES = ("exit", "exit.tmp", "killed", "errpath", "pid", "pid_start", "started", "out.log", "cmdline", "cmd", "env", "home",
-             "head", "cwd", "role", "source", "stdin", "prompt", "load", "total", "total.tmp")
+             "head", "cwd", "tree", "envfp", "reused", "role", "source", "stdin", "prompt", "load", "total", "total.tmp")
 
 
 def escape(arg):

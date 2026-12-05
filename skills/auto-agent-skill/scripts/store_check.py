@@ -40,12 +40,11 @@ a Package.swift .binaryTarget fetched from a URL or whose path holds no tracked
 file; a podspec's vendored_frameworks / vendored_libraries matching no tracked
 file), test and build directories skipped: cleared only by a human set-aside;
 IOS-002 a required-reason API in iOS code with no PrivacyInfo.xcprivacy of
-the app target: read in the code only (comments and string literals blanked
+the app target, IOS-101 one whose category that manifest lacks: read in the code only (comments and string literals blanked
 by static_check.code_only, a /* … */ comment over several lines included),
 never in a test file (_paths.is_test). Warn: AND-101 cleartext traffic with no
 networkSecurityConfig, AND-102 a sensitive permission, AND-103 allowBackup,
-IOS-101 a privacy manifest that lacks the category of an API in use, IOS-102 a
-purpose string under 10 characters. Unresolved: a value behind a variable;
+IOS-102 a purpose string under 10 characters. Unresolved: a value behind a variable;
 IOS-002 a string literal of iOS code that is exactly the name of an API of the
 table (a key, a selector, a class or symbol looked up at run time), when no
 manifest of the app target declares its category (the STORE-IOS-002 review
@@ -105,16 +104,16 @@ and text as a tracked line's pre-existing one is marked [pre-existing: same as
 a tracked line]. The diff is read with core.quotePath=false through
 static_check.py's header-aware parser, so a path with spaces or non-ASCII
 letters, or a `+++` line inside a hunk, is read right.
---set-aside: an IOS-002 candidate that is not the API of the table (your own
+--set-aside: an IOS-002 or IOS-101 candidate that is not the API of the table (your own
 `creationDate` property), or an IOS-003 binary SDK whose privacy manifest a human
 has checked, as a human confirmed it: N<k> is the k-th `needs_human:` entry of
---journal, `set aside IOS-002|IOS-003 at <path>:<line> — <why>`, closed by an
+--journal, `set aside IOS-002|IOS-101|IOS-003 at <path>:<line> — <why>`, closed by an
 `unblocked:` entry that build_prompt.is_approval() accepts whole,
 `unblocked: N<k>[, N<k>…] — approved by <human>` (the journal is read through
 _journal.read_journal and journal_entries, so a continuation line never opens an
 entry; any other `unblocked:` wording closes nothing). Printed as
-`<CODE> set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002 and
-IOS-003 findings can be set aside, each only by a line naming its own code.
+`<CODE> set-aside <path>:<line> (N<k>)` and not counted. Only IOS-002, IOS-101
+and IOS-003 findings can be set aside, each only by a line naming its own code.
 
 Exit: 0 no critical finding that blocks (pre-existing ones not this diff's may
 be listed); 2 a critical finding that blocks, or bad input (then no summary
@@ -760,10 +759,10 @@ def run(a):
             raise Bad("--set-aside wants <path>:<line>=N<k>: " + s)
         k = int(m.group(3))
         ask = asked[k - 1] if 1 <= k <= len(asked) else None
-        said = re.match(r"set aside (IOS-00[23]) at %s:%s\b" % (re.escape(m.group(1)), m.group(2)), ask[0], re.I) \
+        said = re.match(r"set aside (IOS-00[23]|IOS-101) at %s:%s\b" % (re.escape(m.group(1)), m.group(2)), ask[0], re.I) \
             if ask and ask[1] else None
         if not said:
-            raise Bad("--set-aside %s: N%d is not a closed `needs_human: set aside IOS-002|IOS-003 at %s:%s — …` line "
+            raise Bad("--set-aside %s: N%d is not a closed `needs_human: set aside IOS-002|IOS-101|IOS-003 at %s:%s — …` line "
                       "(closed by `unblocked: N%d — approved by <human>`)" % (s, k, m.group(1), m.group(2), k))
         aside[(m.group(1), int(m.group(2)))] = ("N%d" % k, said.group(1).upper())
     files = tracked(repo)
@@ -871,13 +870,13 @@ def run(a):
         def hit(p, ln, what, cats, string):
             mine = covering(p)
             declared = set().union(*(declared_in[m] for m in mine)) if mine else set()
-            if aside.get((p, ln), ("", ""))[1] == "IOS-002":
-                print("IOS-002 set-aside %s:%d (%s)" % (p, ln, aside.pop((p, ln))[0]))
-            elif not mine:
-                add("IOS-002", "unresolved" if string else "critical", p, ln, "%s (%s)" % (what, ", ".join(cats)))
-            elif not set(cats) & declared:
-                add("IOS-002" if string else "IOS-101", "unresolved" if string else "warn", p, ln,
-                    "%s (%s)" % (what, ", ".join(cats)))
+            # a code use whose category the app's manifest lacks is IOS-101, critical like IOS-002 (App Store
+            # Connect refuses the upload, ITMS-91053) and set aside the same way, by a line naming IOS-101
+            code = "IOS-101" if mine and not string and not set(cats) & declared else "IOS-002"
+            if aside.get((p, ln), ("", ""))[1] == code:
+                print("%s set-aside %s:%d (%s)" % (code, p, ln, aside.pop((p, ln))[0]))
+            elif not mine or not set(cats) & declared:
+                add(code, "unresolved" if string else "critical", p, ln, "%s (%s)" % (what, ", ".join(cats)))
 
         for p in files:
             if not IOS_CODE.search("/" + p) or is_test(p):
@@ -900,7 +899,7 @@ def run(a):
             else:
                 add("IOS-003", "critical", p, ln, what, root)
     if aside:
-        raise Bad("--set-aside names no candidate of its code (IOS-002 or IOS-003): " +
+        raise Bad("--set-aside names no candidate of its code (IOS-002, IOS-101 or IOS-003): " +
                   ", ".join("%s:%d (%s)" % (k[0], k[1], v[1]) for k, v in aside.items()))
     for f in found:
         judge.mark(f, " [pre-existing]", " [pre-existing, not this diff]")

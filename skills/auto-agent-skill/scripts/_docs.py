@@ -15,8 +15,11 @@ file that is not a doc):
   `*.prompt.md`, `*.instructions.md`, a doc under an agent directory (`.claude/`, `.cursor/`, `prompts/`, …), and
   every doc in or below a directory that holds a SKILL.md (a skill's references are its instructions).
 
+section(path, heading) is the text of one heading's section of a skill doc (a `read: <file>§<heading>` pointer).
+
 Python 3.9; no third-party module."""
 import fnmatch
+import os
 import posixpath
 import re
 
@@ -94,3 +97,39 @@ def not_safe(path, tree_paths, embed_hits, run_all_hit, planned=()):
     if agent_doc(path, skill_dirs(list(tree_paths) + list(planned))):
         return "an agent reads it as instructions"
     return None
+
+
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
+_FENCE = re.compile(r"^[ \t]*(```|~~~)")
+
+
+def section(path, heading):
+    """The text of the section `heading` names in the Markdown file `path` (relative to the skill directory unless
+    absolute): its heading line through the line before the next heading of the same or a higher level, outside
+    fenced code. `heading` is the title as written (leading `#`s and a `§` ignored), or a number `N` naming the
+    one heading titled `N. …`. LookupError when the file cannot be read, or no heading or more than one matches."""
+    full = path if os.path.isabs(path) else os.path.join(SKILL_DIR, path)
+    try:
+        with open(full, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except OSError as err:
+        raise LookupError(f"{path}: cannot read it ({err.strerror})")
+    want = heading.strip().lstrip("#§").strip()
+    number = re.fullmatch(r"(\d+)\.?", want)
+    heads, fenced = [], False
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        found = None if fenced else _HEADING.match(line)
+        if found:
+            heads.append((i, len(found.group(1)), found.group(2)))
+    hits = [(i, level) for i, level, title in heads
+            if title == want or (number and re.match(rf"{number.group(1)}\.\s", title))]
+    if len(hits) != 1:
+        raise LookupError(f"{path}: {'no' if not hits else len(hits)} heading{'' if len(hits) == 1 else 's'} "
+                          f"match {heading!r}")
+    start, level = hits[0]
+    end = next((i for i, other, _ in heads if i > start and other <= level), len(lines))
+    return "\n".join(lines[start:end]).rstrip("\n") + "\n"

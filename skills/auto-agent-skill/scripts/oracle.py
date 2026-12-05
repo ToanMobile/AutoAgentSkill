@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Gate step 8: the red -> green oracle, test by test.
 
-Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block]
+Usage: oracle.py <base-sha> --spec ORACLE.json [--head HEAD] [--compile-red warn|block] [--rerun always|flaky]
                  [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
        oracle.py mutate --base SHA --spec ORACLE.json --ac AC-<n> --patch FILE [--head HEAD]
                  [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
        oracle.py mutate --auto --base SHA --spec ORACLE.json --out FILE [--tests FILE] [--head HEAD]
-                 [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
+                 [--workers N] [--budget SECS] [--pass-env NAME]... [--allow-credential-env] [--deps-from DIR]
 
 ORACLE.json, written from the approved plan:
   {"timeout": 600,
@@ -156,8 +156,21 @@ For each test the script:
   3. runs the same `cmd` on the head tree twice: each run must PASS, by
      name, and must have executed at least one test. A test green on the
      first run and not on the second is flaky on HEAD: UNVERIFIED
-     (`… is flaky on HEAD — green once, then <why> on the rerun`). The
-     second run must execute the test, never replay a cached result: it
+     (`… is flaky on HEAD — green once, then <why> on the rerun`).
+  --rerun flaky (default always): the second HEAD run happens only on a
+  flaky signal (`<name>: flaky signal (<why>): run 2 on the HEAD tree`);
+  without one the test prints `oracle: single green run: <name> — second
+  green from the mutation baseline required`, and the gate then needs that
+  test's `mutation: baseline green: <AC> <name>` line in mutate --auto's
+  out.log on the same head. A flaky signal: timing_sensitive_tests of
+  .aas/config names the test (its name or last part, as the gate's retry
+  rule); its cmd, or its definition on HEAD (the whole test file when the
+  definition is not found), holds a clock, sleep, timer, random, uuid,
+  thread, network, /tmp, environment, timeout, retry or flaky marker
+  (FLAKY_CODE); that tree's first run printed a retry, timeout, leak, race
+  or open-handle message (FLAKY_OUTPUT) or took half the timeout or more.
+  The reverted tree's second run is never skipped.
+  The second run must execute the test, never replay a cached result: it
      runs with `-count=1` added to GOFLAGS (Go's test cache off); a command
      whose build tool keeps a test cache that only its command line turns
      off (gradle without `--rerun-tasks`/`--no-build-cache`, bazel without
@@ -314,13 +327,23 @@ comments is never mutated), one operator each:
 A deletion-only hunk of a production file (one whose removed lines are not all
 blank or comments) gets the mutant `reinsert`: its removed lines put back
 where they were; a deleted production file gets `reinsert` of the whole base
-file (line 0). At most 12 mutants, or one per production file that has a
-mutant when more files have one: the slots are dealt over the files in turn;
-inside a file re-inserts come first, then the operators, spread evenly over
-the lines, one per line before a second one on the same line; a file with a
-return mutant among its candidates always gets one: when the slots picked
-none, its first return mutant is added as one more (over the 12).
-Every mutant runs in one temporary worktree of HEAD, set up once
+file (line 0). Every such mutable site gets its mutant: no count cap. They
+are numbered, printed and written in file, line and operator order, and
+start in this order: the files in turn, one mutant each; inside a file the
+re-inserts, then its first return mutant, then one operator on every line
+before a second one on any. --budget SECS (default 1200) caps them by time:
+no mutant starts after SECS of mutant runs; one not started is written
+`inconclusive` after the line `  <label>: not run — time budget <SECS>s
+spent`. --workers N (default min(4, CPUs)) runs them in N temporary
+worktrees of HEAD at once, each set up and checked on the unmutated HEAD as
+below; a kill found while other workers run counts only when, after all of
+them, the killing test kills that mutant again alone in the first worktree
+(then the unmutated recheck below): its first killing AC, and another only
+while that AC has no confirmed kill (killed_by and per_ac count confirmed
+kills); a mutant left inconclusive by a
+timeout or kill runs again alone while the budget lasts. --workers 1: one
+worktree.
+Each worktree is set up once
 (worktree_copy_files, then `setup`), whose state is then taken with
 `git status --porcelain --ignored --untracked-files=all`. After every test
 run (the unmutated ones included) every new untracked or ignored file (a
@@ -359,15 +382,22 @@ gets one JSON object, written only when every mutant has a result:
                 the lines go back after, 0 = top>, "op": "<operator>",
                 "killed_by": ["AC-1", …], "result": "killed|survived|inconclusive"}],
    "per_ac": {"AC-1": <mutants it killed>, …},   (every AC with a test, 0 included; `guards` with --tests)
-   "per_file": {"<path>": {"killed": k, "survived": s, "inconclusive": i}, …}}
+   "per_file": {"<path>": {"killed": k, "survived": s, "inconclusive": i}, …},
                (every production file the task adds, modifies or deletes; 0/0/0 = it has no mutable line)
+   "unkilled": ["<file>:<line>", …],   (each place of a mutant not killed, sorted; [] when all are)
+   "budget": {"seconds": <SECS>, "not_run": <mutants not started>},
+   "baseline_green": [{"ac": "AC-1", "name": "<test>"}, …]}   (each test green on the unmutated HEAD in every
+               worktree, also printed `mutation: baseline green: <AC> <name>` after the baselines; [] with no mutant)
 Each mutant ends with exactly one line, at the start of the line:
   mutant <i>/<n> <file>:<line> <op>: killed by AC-x[,AC-y…][,guards] | survived | inconclusive
 (details, a reason among them, are indented lines before it). Then one line
 per production file of per_file, in path order:
   mutation file: <path> killed=<k> survived=<s> inconclusive=<i>
 then a line `mutation: auto <AC> killed none — it needs mutate --patch` for each AC at 0,
-then `mutation: auto <k>/<n> killed; AC-1 <k1>, AC-2 <k2>`, and last
+then `mutation: auto <k>/<n> killed; AC-1 <k1>, AC-2 <k2>`, then, when a
+mutant is not killed (survived, inconclusive or not run), `UNVERIFIED:
+unkilled sites <file>:<line> …` (the JSON's unkilled; an AC patch that kills
+on such a line is the gate's to subtract), and last
 `mutation: auto json sha256 <sha256 of the --out file's bytes>`. Exit 0 when --out is written (whatever the kills: the receipt
 reads per_ac); 2 refused (`refused: <why>`: usage, bad spec, no test with an
 ac_ref and no --tests, a bad --tests file, an --out whose folder does not
@@ -387,6 +417,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.dont_write_bytecode = True
@@ -729,13 +760,22 @@ def kill_group(proc):
         pass
 
 
+_SAY = threading.Lock()
+
+
 def say(text):
-    print(text, flush=True)
+    with _SAY:                    # parallel mutant workers print too: one whole line (or block) at a time
+        print(text, flush=True)
 
 
 # The runs killed at the spec's `timeout` (or that exited 124, a `timeout` wrapper's kill), outside a mutant: a
 # step that then ends inconclusive ends at its cap (cap_exit), a direct exit for a human, never a retry.
-CAPPED, IN_MUTANT = [], [False]
+class _InMutant(threading.local):
+    on = False                    # per thread: a parallel worker's mutant run is not another worker's setup
+
+
+CAPPED, IN_MUTANT = [], _InMutant()
+LIVE = set()                      # the process groups running now, killed on an interruption
 
 
 def run(cmd, cwd, timeout, label, env):
@@ -745,7 +785,7 @@ def run(cmd, cwd, timeout, label, env):
     if code == 124:
         say(f"  … {label}: exit 124, read as a timeout")
         code = None
-    if code is None and not IN_MUTANT[0]:
+    if code is None and not IN_MUTANT.on:
         CAPPED.append((label, int(timeout)))
     if DEPS["src"] and DEPS["sources"]:
         deps_unchanged()
@@ -772,6 +812,9 @@ def run_command(cmd, cwd, timeout, label, env):
     started = time.monotonic()
     proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True, env=env)
+    LIVE.add(proc)
+    if STOP.is_set():                                     # stopped while it started: never left running
+        kill_group(proc)
     try:
         while True:
             left = timeout - (time.monotonic() - started)
@@ -796,6 +839,8 @@ def run_command(cmd, cwd, timeout, label, env):
         except Exception:
             pass
         raise
+    finally:
+        LIVE.discard(proc)
 
 
 def killed(code):
@@ -1522,6 +1567,9 @@ def parse_args(argv):
     parser.add_argument("--deps-from", metavar="DIR",
                         help="the task's worktree ($WT) where a human ran the install: its node_modules, Pods, "
                              "vendor/bundle and .venv are linked, read-only, into the oracle's worktrees")
+    parser.add_argument("--rerun", choices=("always", "flaky"), default="always",
+                        help="the second green run on HEAD: always (default), or only on a flaky signal, the second "
+                             "green then due from mutate --auto's unmutated baseline")
     return parser.parse_args(argv)
 
 
@@ -1690,6 +1738,67 @@ def head_problem(name, code, out):
     return None
 
 
+# A flaky signal: what makes a test's second run on a tree worth its time. In the test's code or its cmd: a clock,
+# a sleep or timer, randomness, threads, the network, a shared temp path, a retry or flaky marker. In a run's output:
+# a retry, timeout, leak or race message.
+FLAKY_CODE = re.compile(
+    r"(?i:\b(?:u?sleep|nanosleep|setTimeout|setInterval|setImmediate|requestAnimationFrame|waitFor\w*|wait_for\w*|"
+    r"eventually|retry\w*|retries|flaky|rerun\w*|random\w*|randint|randrange|shuffle\w*|uuid\w*|faker|"
+    r"SecureRandom|arc4random\w*|thread\w*|multiprocessing|goroutine|tokio|spawn\w*|executor\w*|DispatchQueue|"
+    r"socket\w*|localhost|urlopen|urllib|requests|httpx|axios|fetch|URLSession|HttpClient|fixedClock|useFakeTimers|"
+    r"timeout|deadline|perf_counter|monotonic|currentTimeMillis|nanoTime|time\.time|time\.now|time\.since|"
+    r"datetime\.(?:now|utcnow|today)|date\.today|Date\.now|Instant\.now|LocalDate(?:Time)?\.now|Clock\.|"
+    r"DispatchTime\.now|ProcessInfo|getenv|environ|process\.env)\b)|new Date\(\s*\)|Date\(\s*\)|\bgo\s+func\b|"
+    r"127\.0\.0\.1|https?://|/tmp/")
+FLAKY_OUTPUT = re.compile(r"(?i)\b(?:flaky|rerun\w*|retr(?:y|ied|ying|ies)|timed? ?out|timeout|deadline exceeded|"
+                          r"open handles?|did not exit|leak\w*|ResourceWarning|unclosed|data race|race condition|"
+                          r"unhandled\s*promise\s*rejection|UnhandledPromiseRejection|not wrapped in act)\b")
+
+
+def sensitive_globs(main_checkout):
+    """The `timing_sensitive_tests:` globs of the main checkout's .aas/config ([] without it)."""
+    try:
+        text = open(os.path.join(main_checkout or "", ".aas", "config"), encoding="utf-8").read()
+    except OSError:
+        return []
+    found = [m.group(1) for m in (re.match(r"\s*timing_sensitive_tests\s*:(.*)$", l) for l in text.splitlines()) if m]
+    return [g.strip() for v in found for g in v.split(",") if g.strip()]
+
+
+def flaky_in_code(test, root, head, globs):
+    """Why `test` may be flaky before it runs: timing_sensitive_tests names it (its name or its last part, as the
+    gate's retry rule), or its cmd, or its definition on HEAD (the whole test file when the definition cannot be
+    found), holds a FLAKY_CODE marker. None otherwise."""
+    import fnmatch
+    name = test["name"]
+    last = re.split(r"::|[.#/]", name)[-1]
+    if any(fnmatch.fnmatchcase(name, g) or fnmatch.fnmatchcase(last, g) for g in globs):
+        return "timing_sensitive_tests names it"
+    m = FLAKY_CODE.search(test["cmd"])
+    if m:
+        return f"its cmd holds `{m.group(0)}`"
+    text = file_at(root, head, test["test_path"])
+    bodies = test_bodies(test["test_path"], text) or {}
+    code = "\n".join(b for n, found in bodies.items() if names_match(n, name) for b in found) or text
+    m = FLAKY_CODE.search(code)
+    return f"its test code holds `{m.group(0)}`" if m else None
+
+
+def flaky_in_run(out, secs, timeout):
+    """Why one run's output or time is a flaky signal (a FLAKY_OUTPUT message, or over half the timeout), or None."""
+    m = FLAKY_OUTPUT.search("\n".join(plain_lines(out)))
+    if m:
+        return f"its output says `{m.group(0)}`"
+    return f"it took {int(secs)}s, over half the {int(timeout)}s timeout" if secs * 2 >= timeout else None
+
+
+def timed_run(cmd, cwd, timeout, label, env):
+    """run(), and the seconds it took."""
+    started = time.monotonic()
+    code, out = run(cmd, cwd, timeout, label, env)
+    return code, out, time.monotonic() - started
+
+
 def oracle(args, timeout, setup, tests, guards, production_paths, root, work, env):
     reverted_tree, head_tree = os.path.join(work, "reverted"), os.path.join(work, "head")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=root).strip()
@@ -1767,6 +1876,10 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     # installed on an emulator, a local database or port) then always holds the build of the phase being tested.
     if set_up("reverted", reverted_tree):
         return 3
+    # --rerun flaky: the second green run on HEAD only on a flaky signal (flaky_in_code, flaky_in_run); otherwise
+    # mutate --auto's unmutated baseline of the same test on the same head is the second green (the gate checks it).
+    globs = sensitive_globs(main_checkout) if args.rerun == "flaky" else []
+    in_code = {t["name"]: flaky_in_code(t, root, head, globs) if args.rerun == "flaky" else None for t in tests}
     compile_red = False
     new_symbols, added = {}, None   # test name -> {symbol: file} of a compile_red caused only by new symbols
     for test in tests:
@@ -1838,10 +1951,15 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
     head_clean = tree_state(head_tree) if new_symbols and not compile_red else None
     for test in tests:
         name, cmd = test["name"], test["cmd"]
-        # Two runs on HEAD; a test that is not green either time is not proven green.
+        # One run on HEAD, a second one on a flaky signal; a test that is not green either time is not proven green.
+        signal_ = "--rerun always" if args.rerun == "always" else in_code[name]
         for attempt in (1, 2):
             which = "run on the HEAD tree" if attempt == 1 else "run 2 on the HEAD tree"
             if attempt == 2:
+                if not signal_:
+                    break
+                if args.rerun == "flaky":
+                    say(f"  {name}: flaky signal ({signal_}): run 2 on the HEAD tree")
                 # The rerun must execute the test. Go's test cache is turned off through GOFLAGS; a
                 # build tool whose cache only the command line can turn off must carry its flag.
                 flag = cache_flag(cmd)
@@ -1851,8 +1969,11 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
                     print(f"UNVERIFIED: oracle: inconclusive ({name}: the HEAD rerun may be a cache replay; give "
                           f"the test command {flag})")
                     return 3
-            code3, out3 = run(cmd, head_tree, timeout, f"{name}: {which}", env if attempt == 1 else rerun_env(env))
+            code3, out3, secs = timed_run(cmd, head_tree, timeout, f"{name}: {which}",
+                                          env if attempt == 1 else rerun_env(env))
             problem = head_problem(name, code3, out3)
+            if attempt == 1 and not problem and args.rerun == "flaky":
+                signal_ = signal_ or flaky_in_run(out3, secs, timeout)
             replay = cache_replay(out3) if attempt == 2 and not problem else None
             if replay:
                 print(f"  {name}: the second HEAD run replayed a cached result: {replay}\n{tail(out3)}")
@@ -1869,7 +1990,11 @@ def oracle(args, timeout, setup, tests, guards, production_paths, root, work, en
                 print(f"UNVERIFIED: oracle: inconclusive ({name} is flaky on HEAD — green once, then "
                       f"{problem[1]} on the rerun)")
                 return 3
-        print(f"  {name}: green on HEAD (twice)")
+        if signal_:
+            print(f"  {name}: green on HEAD (twice)")
+        else:
+            print(f"  {name}: green on HEAD (once; no rerun: no flaky signal)")
+            say(f"oracle: single green run: {name} — second green from the mutation baseline required")
 
     proven_new = []
     if new_symbols and not compile_red:
@@ -2191,7 +2316,12 @@ def parse_mutate_args(argv):
     parser.add_argument("--spec", required=True, help="path of ORACLE.json")
     parser.add_argument("--ac", help="the AC whose tests must kill the mutant, e.g. AC-2 (with --patch)")
     parser.add_argument("--patch", help="the mutation, a unified diff against HEAD (with --ac)")
-    parser.add_argument("--auto", action="store_true", help="make up to 12 mechanical mutants and run every AC")
+    parser.add_argument("--auto", action="store_true",
+                        help="a mechanical mutant on every mutable site of the changed lines; run every AC on each")
+    parser.add_argument("--workers", type=int, metavar="N",
+                        help="with --auto: mutants run in N isolated worktrees at once (default min(4, CPUs))")
+    parser.add_argument("--budget", type=float, default=AUTO_BUDGET, metavar="SECS",
+                        help=f"with --auto: no mutant starts after SECS of mutant runs (default {AUTO_BUDGET})")
     parser.add_argument("--out", help="with --auto: where the JSON result is written ($EV/mutation-auto.json)")
     parser.add_argument("--tests", metavar="FILE",
                         help="with --auto: the guard tests, a JSON list of {\"name\", \"cmd\"} ($G/guard-tests.json)")
@@ -2205,8 +2335,10 @@ def parse_mutate_args(argv):
     args = parser.parse_args(argv)
     if args.auto and (args.ac or args.patch or not args.out):
         parser.error("--auto takes --out and neither --ac nor --patch")
-    if args.tests and not args.auto:
-        parser.error("--tests goes with --auto")
+    if (args.tests or args.workers is not None or args.budget != AUTO_BUDGET) and not args.auto:
+        parser.error("--tests, --workers and --budget go with --auto")
+    if (args.workers is not None and args.workers < 1) or not args.budget > 0:
+        parser.error("--workers takes a whole number of at least 1, --budget a positive number of seconds")
     if not args.auto and (not args.ac or not args.patch or args.out):
         parser.error("give --ac and --patch, or --auto with --out")
     return args
@@ -2278,7 +2410,8 @@ def mutate(args, timeout, setup, tests, production_paths, root, work, env):
 
 # ---- mutate --auto: mechanical mutants over every AC -------------------------------------------
 
-AUTO_MAX = 12
+AUTO_MAX = 12                                            # mutants per file of a new-symbol compile-red proof
+AUTO_BUDGET = 1200                                       # seconds of mutant runs of mutate --auto
 WORD_LOGIC = (".py", ".pyi", ".rb", ".ex", ".exs")       # files where `and`, `or`, `not` are operators
 CMP = r"(?:(?<![<>=!])(?:===|!==|==|!=|<=|>=)(?![=>])|(?<=\s)[<>](?=\s))"
 # (op label, pattern on the masked line, replacement of the match, files it applies to or None for every file)
@@ -2760,14 +2893,16 @@ def restore_state(tree, head, clean, keep=None):
 
 
 _MTIME = [0]
+_MTIME_LOCK = threading.Lock()
 
 
 def bump_mtime(path):
     """Give `path` a modification time later than any this run set before, a whole second apart: a build or
     bytecode cache keyed on (mtime, size) can then never replay an earlier mutant (`==` -> `!=` keeps the size)."""
     if os.path.isfile(path) and not os.path.islink(path):
-        stamp = max(int(time.time()), _MTIME[0] + 1)
-        _MTIME[0] = stamp
+        with _MTIME_LOCK:
+            stamp = max(int(time.time()), _MTIME[0] + 1)
+            _MTIME[0] = stamp
         os.utime(path, (stamp, stamp))
 
 
@@ -2785,23 +2920,23 @@ def put_back(tree, head, mutant, clean):
     return restore_state(tree, head, clean)
 
 
-def auto_baseline(by_ac, acs, tree, head, main_checkout, setup, timeout, env):
+def auto_baseline(by_ac, acs, tree, head, main_checkout, setup, timeout, env, tag=""):
     """Set up the one shared worktree (worktree_copy_files, then `setup`, once), take its state (`clean`), run
     every test once on the unmutated HEAD there and put the tree back to `clean`. Return (why a test is not green
     or the tree cannot be put back, or None; clean)."""
     if copy_local_files(main_checkout, tree):
         raise Refused("worktree_copy_files refused")
     if setup:
-        code, out = run(setup, tree, timeout, "setup on the unmutated HEAD (once, for every mutant)", env)
+        code, out = run(setup, tree, timeout, f"setup on the unmutated HEAD (once, for every mutant){tag}", env)
         if code != 0:
-            print(tail(out))
+            say(tail(out))
             return f"setup failed on the unmutated HEAD: {'timeout' if code is None else f'exit {code}'}", None
     clean = tree_state(tree)
     for ac in acs:
         for test in by_ac[ac]:
-            code, out = run(test["cmd"], tree, timeout, f"unmutated HEAD {ac} {test['name']}", env)
+            code, out = run(test["cmd"], tree, timeout, f"unmutated HEAD {ac} {test['name']}{tag}", env)
             if code != 0 or ran_no_tests(out) or not named(test["name"], out):
-                print(tail(out))
+                say(tail(out))
                 return (f"{ac} {test['name']} is not green on the unmutated HEAD: "
                         + ("timeout" if code is None else f"exit {code}" if code else "0 tests ran or not named")), None
             problem = restore_state(tree, head, clean)
@@ -2816,11 +2951,11 @@ def recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label):
     is inconclusive. Return None, or why the tree could not be put back afterwards."""
     for ac, name in kills:
         test = next(t for t in by_ac[ac] if t["name"] == name)
-        IN_MUTANT[0] = True
+        IN_MUTANT.on = True
         try:
             code, out = run(test["cmd"], tree, timeout, f"{label}: recheck {ac} {name} on the unmutated tree", env)
         finally:
-            IN_MUTANT[0] = False
+            IN_MUTANT.on = False
         problem = restore_state(tree, head, clean)
         if code != 0 or ran_no_tests(out) or not named(name, out) or failure_line(name, out):
             say(f"  {label}: {ac} {name} is not green on the unmutated tree after the kill "
@@ -2844,6 +2979,58 @@ def production_files(root, base, head, production_paths):
     return sorted(files)
 
 
+def order_mutants(per_file):
+    """(every candidate of auto_candidates in file and line order, the indexes of that list in the order they start)
+    — the time budget may stop the run before the last: the files in turn, one mutant each; inside a file its
+    re-inserts, then its first return mutant, then by rank and line (one operator on every line before a second one
+    on any)."""
+    queues = {}
+    for path in sorted(per_file):
+        first_return = next((m for m in per_file[path] if m["op"].startswith("return ")), None)
+        queues[path] = sorted(per_file[path], key=lambda m: (0 if m["rank"] < 0 else 1 if m is first_return else 2,
+                                                             m["rank"], m["line"]))
+    starts = []
+    while any(queues.values()):
+        for path in sorted(queues):
+            if queues[path]:
+                starts.append(queues[path].pop(0))
+    shown = [m for path in sorted(per_file) for m in sorted(per_file[path], key=lambda m: (m["line"], m["rank"]))]
+    at = {id(m): i for i, m in enumerate(shown)}
+    return shown, [at[id(m)] for m in starts]
+
+
+def confirm_kills(entry, kills, mutant, by_ac, tree, base, head, clean, timeout, env, label, credited):
+    """After a parallel run: apply the mutant again in `tree`, alone (no other worker runs), and run its first
+    killing test once, then each other killing test whose AC has no confirmed kill yet (`credited`, updated); a kill
+    that does not repeat, or is not run again, is not counted. Then recheck_kills on the unmutated tree. Return
+    None, or why the tree could not be put back."""
+    confirmed = []
+    if write_mutant(tree, base, mutant):
+        bump_mtime(os.path.join(tree, mutant["file"]))
+        for k, (ac, name) in enumerate(kills):
+            if k and ac in credited:
+                continue
+            test = next(t for t in by_ac[ac] if t["name"] == name)
+            IN_MUTANT.on = True
+            try:
+                verdict, detail = run_ac(ac, [test], tree, timeout, env, f"{label}: alone",
+                                         lambda: restore_state(tree, head, clean, keep=mutant["file"]))
+            finally:
+                IN_MUTANT.on = False
+            if verdict == "killed":
+                confirmed.append((ac, name))
+                credited.add(ac)
+            else:
+                say(f"  {label}: {ac} {name} does not kill it when run alone ({verdict}"
+                    f"{': ' + detail if detail else ''}): the kill is not counted")
+    problem = put_back(tree, head, mutant, clean)
+    entry["killed_by"] = [ac for ac in entry["killed_by"] if any(ac == a for a, _ in confirmed)]
+    if not entry["killed_by"]:
+        entry["result"] = "inconclusive"
+        return problem
+    return problem or recheck_kills(entry, confirmed, by_ac, tree, head, clean, timeout, env, label)
+
+
 def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
     by_ac = {}
     for test in tests:
@@ -2859,24 +3046,40 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
         by_ac[GUARDS] = guard_tests
         acs.append(GUARDS)
         say(f"oracle: guard tests (--tests): {', '.join(t['name'] for t in guard_tests)}")
-    candidates = auto_candidates(root, base, head, production_paths)
-    # Every file with a mutable line gets at least one mutant, so each can show a kill (mutation file: lines).
-    chosen = pick_mutants(candidates, max(AUTO_MAX, sum(1 for v in candidates.values() if v)))
-    say(f"oracle: auto mutants: {len(chosen)} of {sum(len(v) for v in candidates.values())} candidate(s), "
-        f"ACs {', '.join(acs)}")
-    main_checkout, results = main_root(root), []
+    # Every mutable site of the changed production lines gets its mutant; the time budget, not a count, ends the run.
+    chosen, run_order = order_mutants(auto_candidates(root, base, head, production_paths))
+    budget = float(args.budget)
+    workers = max(1, min(args.workers or min(4, os.cpu_count() or 1), len(chosen) or 1))
+    say(f"oracle: auto mutants: {len(chosen)} (every mutable site of the changed production lines), ACs "
+        f"{', '.join(acs)}; workers {workers}, budget {int(budget)}s")
+    main_checkout = main_root(root)
+    results = [{"file": m["file"], "line": m["line"], "op": m["op"], "killed_by": [], "result": "inconclusive"}
+               for m in chosen]
+    labels = [f"mutant {i}/{len(chosen)} {m['file']}:{m['line']} {m['op']}" for i, m in enumerate(chosen, 1)]
+    trees, cleans = [], []
     if chosen:
-        tree = os.path.join(work, "auto")
-        git("worktree", "add", "--detach", tree, head, cwd=root)
-        why, clean = auto_baseline(by_ac, acs, tree, head, main_checkout, setup, timeout, env)
-        if why:
-            print(f"mutation: auto inconclusive ({why})")
-            return 3
-    for i, mutant in enumerate(chosen, 1):
-        label = f"mutant {i}/{len(chosen)} {mutant['file']}:{mutant['line']} {mutant['op']}"
-        entry = {"file": mutant["file"], "line": mutant["line"], "op": mutant["op"], "killed_by": [],
-                 "result": "inconclusive"}
-        results.append(entry)
+        for k in range(workers):
+            trees.append(os.path.join(work, "auto" if k == 0 else f"auto-{k + 1}"))
+            git("worktree", "add", "--detach", trees[k], head, cwd=root)
+        found = run_parallel(workers, lambda k: auto_baseline(by_ac, acs, trees[k], head, main_checkout, setup, timeout,
+                                                              env, "" if workers == 1 else f" (worker {k + 1})"))
+        for why, clean in found:
+            if why:
+                say(f"mutation: auto inconclusive ({why})")
+                return 3
+            cleans.append(clean)
+    # Each test green, named, on the unmutated HEAD in every worktree: the second green run of an oracle test that
+    # `oracle.py --rerun flaky` ran once on HEAD (the gate matches these lines).
+    baseline = [{"ac": ac, "name": t["name"]} for ac in acs for t in by_ac[ac]] if chosen else []
+    for item in baseline:
+        say(f"mutation: baseline green: {item['ac']} {item['name']}")
+    serial, ran, provisional, problems = workers == 1, [False] * len(chosen), {}, []
+    lock, cursor, started = threading.Lock(), [0], time.monotonic()
+
+    def one(k, i, alone=serial):
+        """Mutant i in worker k's tree. Alone (no other worker runs): the kill recheck at once. Parallel: the kills
+        stay provisional until confirm_kills. Return why the tree is not clean, or None."""
+        mutant, entry, label, tree, clean = chosen[i], results[i], labels[i], trees[k], cleans[k]
         try:
             kills = auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label,
                              lambda: restore_state(tree, head, clean, keep=mutant["file"]))
@@ -2885,19 +3088,69 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
             kills, problem = [], str(err)
             entry["killed_by"], entry["result"] = [], "inconclusive"
         if kills and not problem:
-            problem = recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label)
-        # The one result line of this mutant (gate_receipt.py counts the kills from these lines).
-        say(f"{label}: " + (f"killed by {','.join(entry['killed_by'])}" if entry["result"] == "killed"
-                            else entry["result"]))
-        if problem:
-            print(f"mutation: auto inconclusive ({problem})")
+            if alone:
+                problem = recheck_kills(entry, kills, by_ac, tree, head, clean, timeout, env, label)
+            else:
+                provisional[i] = kills
+        return problem
+
+    def worker(k):
+        while not STOP.is_set():
+            with lock:
+                if cursor[0] >= len(chosen) or time.monotonic() - started >= budget:
+                    return None
+                i = run_order[cursor[0]]
+                cursor[0] += 1
+            ran[i] = True
+            problem = one(k, i)
+            if problem:
+                problems.append(problem)
+                STOP.set()
+                return None
+        return None
+
+    if chosen:
+        run_parallel(workers, worker)
+        if problems:
+            say(f"mutation: auto inconclusive ({problems[0]})")
             return 3
+    if not serial:
+        # Alone in worker 1's tree, in order: each kill of the parallel phase repeats (else it is not counted),
+        # and a mutant left inconclusive (a timeout under load) runs again while the budget lasts.
+        credited = set()
+        for i in range(len(chosen)):
+            entry, problem = results[i], None
+            try:
+                if i in provisional:
+                    problem = confirm_kills(entry, provisional[i], chosen[i], by_ac, trees[0], base, head, cleans[0],
+                                            timeout, env, labels[i], credited)
+                elif ran[i] and entry["result"] == "inconclusive" and time.monotonic() - started < budget and \
+                        any(re.search(r": (?:timeout|killed, exit)", why) for why in entry.get("_unclear", [])):
+                    say(f"  {labels[i]}: inconclusive in the parallel phase; run again alone")
+                    entry["killed_by"], entry["result"] = [], "inconclusive"
+                    problem = one(0, i, alone=True)
+            except Unclean as err:
+                problem = str(err)
+            if problem:
+                say(f"mutation: auto inconclusive ({problem})")
+                return 3
+    # The one result line of each mutant, in index order (gate_receipt.py counts the kills from these lines).
+    for i, entry in enumerate(results):
+        entry.pop("_unclear", None)
+        if not ran[i]:
+            say(f"  {labels[i]}: not run — time budget {int(budget)}s spent")
+        say(f"{labels[i]}: " + (f"killed by {','.join(entry['killed_by'])}" if entry["result"] == "killed"
+                                else entry["result"]))
     per_ac = {ac: sum(1 for r in results if ac in r["killed_by"]) for ac in acs}
     per_file = {path: {kind: sum(1 for r in results if r["file"] == path and r["result"] == kind)
                        for kind in ("killed", "survived", "inconclusive")}
                 for path in sorted(set(production_files(root, base, head, production_paths))
                                    | {r["file"] for r in results})}
-    data = {"base": base, "head": head, "mutants": results, "per_ac": per_ac, "per_file": per_file}
+    unkilled = sorted({(r["file"], r["line"]) for r in results if r["result"] != "killed"})
+    unkilled = [f"{path}:{line}" for path, line in unkilled]
+    data = {"base": base, "head": head, "mutants": results, "per_ac": per_ac, "per_file": per_file,
+            "unkilled": unkilled, "budget": {"seconds": int(budget), "not_run": ran.count(False)},
+            "baseline_green": baseline}
     body = (json.dumps(data, indent=1) + "\n").encode("utf-8")
     partial = args.out + ".partial"
     with open(partial, "wb") as handle:
@@ -2912,8 +3165,47 @@ def mutate_auto(args, timeout, setup, tests, production_paths, root, work, env):
     killed_count = sum(1 for r in results if r["result"] == "killed")
     say(f"mutation: auto {killed_count}/{len(results)} killed; "
         + ", ".join(f"{ac} {per_ac[ac]}" for ac in acs))
+    if unkilled:
+        say(f"UNVERIFIED: unkilled sites {' '.join(unkilled)}")
     say(f"mutation: auto json sha256 {hashlib.sha256(body).hexdigest()}")
     return 0
+
+
+STOP = threading.Event()          # set when a worker's tree cannot be made clean, or on an interruption
+
+
+def run_parallel(count, job):
+    """job(k) for k in 0..count-1, each in its own thread (count 1: in this one); [results] in k order. The first
+    exception of a job is raised here once every thread ended; an interruption of this thread (a signal) stops the
+    others' runs first."""
+    if count == 1:
+        return [job(0)]
+    out, errors = [None] * count, []
+
+    def body(k):
+        try:
+            out[k] = job(k)
+        except BaseException as err:          # noqa: B902 — handed to the main thread
+            errors.append(err)
+            STOP.set()
+
+    threads = [threading.Thread(target=body, args=(k,), daemon=True) for k in range(count)]
+    for thread in threads:
+        thread.start()
+    try:
+        while any(t.is_alive() for t in threads):
+            for thread in threads:
+                thread.join(0.2)
+    except BaseException:
+        STOP.set()
+        for proc in list(LIVE):
+            kill_group(proc)
+        for thread in threads:
+            thread.join(10)
+        raise
+    if errors:
+        raise errors[0]
+    return out
 
 
 def auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label, between=None):
@@ -2925,11 +3217,11 @@ def auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label, between
     bump_mtime(os.path.join(tree, mutant["file"]))
     unclear, kills = [], []
     for ac in acs:
-        IN_MUTANT[0] = True
+        IN_MUTANT.on = True
         try:
             verdict, detail = run_ac(ac, by_ac[ac], tree, timeout, env, label, between)
         finally:
-            IN_MUTANT[0] = False
+            IN_MUTANT.on = False
         if verdict == "killed":
             entry["killed_by"].append(ac)
             kills.append((ac, detail))
@@ -2938,6 +3230,7 @@ def auto_one(entry, mutant, tree, base, by_ac, acs, timeout, env, label, between
             unclear.append(f"{ac}: {detail}")
             say(f"  {label}: {ac} inconclusive ({detail})")
     entry["result"] = "killed" if entry["killed_by"] else ("inconclusive" if unclear else "survived")
+    entry["_unclear"] = unclear
     return kills
 
 

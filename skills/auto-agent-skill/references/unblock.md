@@ -60,7 +60,7 @@ Evidence that **could** be produced here and was not is different: the gate is `
 
 `quota` is not `blocked`: the session stops and a later session resumes the task in the state it was in. Every other failure climbs the ladder.
 
-**Failure digest:** computed, never written by hand. `budget.py` (section "Budget of a root task") with `--gate-dir "$G"` for a red gate, or `--log <the failing command's output file>` for any other failure, prints `digest: <12 hex>`: the sha256 of the receipt's reasons and the last 20 lines of each failing gate run (`cmd-<n>`, `scan-<tool>`, `sast-<tool>`, `dependants`, `char-<n>`, `oracle`, `mutation-auto`, `mutation-AC-<n>`, the newest `-r<k>` of each), with paths, hex strings and digits normalised. Copy it onto the `unblock[T#]` line. Two failures with the same digest are the same failure. "Already tried" is always judged **per digest**.
+**Failure digest:** computed, never written by hand. `budget.py` (section "Budget of a root task") with `--gate-dir "$G"` for a red gate, or `--log <the failing command's output file>` for any other failure, prints `digest: <12 hex>`: the sha256 of the receipt's reasons and the last 20 lines of each failing gate run (`cmd-<n>`, `scan-<tool>`, `sast-<tool>`, `dependants`, `char-<n>`, `oracle`, `mutation-auto`, `mutation-AC-<n>`, the newest `-r<k>` of each), with paths, hex strings and digits normalised. Copy it onto the `unblock[T#]` line; the same digest is the same failure. "Already tried" is always judged **per digest**.
 
 ## T2 to T5 — the next step by class
 
@@ -70,7 +70,7 @@ Each step writes one line to the task journal:
 unblock[T3] <class> digest=<digest>: <what was done, ≤ 300 characters>
 ```
 
-`<class>` is the class of T1, one word (`gate_failed`, `infra`, `flaky_test`, …): a `stuck: <why>` class is written `stuck`, and `<why>` opens the text, `unblock[T4] stuck digest=<digest>: diff_too_large — split the change`. `budget.py` counts the steps by it, and `next_step.py do journal` checks this form.
+`<class>` is the class of T1, one word (`gate_failed`, `infra`, `flaky_test`, …): a `stuck: <why>` class is written `stuck`, and `<why>` opens the text, `unblock[T4] stuck digest=<digest>: diff_too_large — split the change`. `budget.py` counts steps by it; `next_step.py do journal` checks the form.
 
 "Already tried" looks only at lines **after** the latest `unblocked:` line that carries the user's words, or the latest `ladder reset:` line. When the gate has just been `CLEAR` (or `BLOCKED` with only waiting reasons, `gate.md`, "How the result is computed") and the new failure is a red gate not caused by a conflict, write `ladder reset: gate cleared after the last unblock step` and count from the start again.
 
@@ -191,7 +191,7 @@ Two identical `no_change` lines in a row → do not run a third time on that run
 - **1 level** of subtasks.
 - A task with n subtasks: the session time is multiplied by `1 + min(n−1, 3)/2`, that is from 1 to 2.5 times. The number of unblock steps is not multiplied. The subtasks spend the root's budget: their unblock steps and active minutes are added to the root's.
 
-You never add this up by hand. Before each unblock step, after your `session: start`, run `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` (`--log <file>` instead when the failure is not a gate; neither flag when it left no output to hash, and the line then says `digest=none`). For a subtask, run it on the **root** task's journal: it reads each subtask journal a `split:` line names (or `--subtask-journal <file>`, repeatable), counts their steps and minutes with the root's, and takes n from the subtask journals that exist. It prints the failure's `digest:` and `remaining: steps <k>, active <m> min, wall <h> h` (`next_step.py` shows the same). Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min, wall <h>/<n> h)` with the numbers of its last line, and the `needs_human: task open over <n> h wall-clock` line when it printed one, and go to T5. Exit 3 → T1 row 15.
+You never add this up by hand. Before each unblock step `next_step.py run` runs `python3 -B "$SKILL/scripts/budget.py" "$ROOT/.aas/tasks/<slug>.md" --gate-dir "$G"` for a red gate; for another failure run it yourself with `--log <file>` (neither flag when it left no output to hash: `digest=none`). For a subtask, run it on the **root** task's journal: it reads each subtask journal a `split:` line names (or `--subtask-journal <file>`, repeatable), counts their steps and minutes with the root's, and takes n from the subtask journals that exist. It prints the failure's `digest:` and `remaining: steps <k>, active <m> min, wall <h> h`; `--stations` prints the cost per station from the task's metrics. Exit 1 → freeze the root task: write `budget_exceeded: <detail> (steps <a>/10, active <m>/<limit> min, wall <h>/<n> h)` with the numbers of its last line, and the `needs_human: task open over <n> h wall-clock` line when it printed one, and go to T5. Exit 3 → T1 row 15.
 
 ## Freezing the whole repo
 

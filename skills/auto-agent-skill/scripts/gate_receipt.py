@@ -4,10 +4,11 @@ r"""Gate step 10: write the receipt from the files of the gate run and from git.
 Usage:
   gate_receipt.py <G> --base SHA --journal FILE --plan FILE --mode scoped|full
                   [--ev DIR] [--repo DIR] [--source FILE:LINE|standard]... [--role DIR=ROLE]...
-                  [--gate-file PATH]... [--scope-add PATH]... [--dep-advisories N]
+                  [--gate-file PATH]... [--scope-add PATH]...
                   [--proof-not-needed WHY] [--visual-pair BEFORE=AFTER]... [--coverage TEXT]
                   [--junit cmd-<n>=PATH]... [--trial-merge-of SHA] [--sec001-confirmed PATH:LINE=N<k>]...
                   [--sec002-confirmed PATH:LINE=N<k>]... [--data002-set-aside PATH:LINE=N<k>]...
+                  [--guard001-set-aside PATH:LINE=N<k>]...
                   [--runs <G>] [--runs-register $RUNS]
                   [--ci-run $EV/ci-run-<id>.json]...
 
@@ -142,7 +143,8 @@ Computed, never declared:
   <sha> the PR head and red_green=proven; and a `red_signal_amended:` line
   written before the wave's first `gate:` line that quotes a line of that log;
   the `guard_pinned:` blobs against HEAD and, per pinned guard, a green
-  <G>/char-<n> and <G>/char-<n>-head pair whose logs name it, each run of
+  <G>/char-<n> (on the base, or a commit adding only tests to it) and
+  <G>/char-<n>-head (on HEAD) pair whose logs name it, each run of
   the test runner of a --source line or of a plan entry (its program, leading
   options and subcommand), with no shell operator; each existing_unchanged
   test named in a green test log;
@@ -166,10 +168,12 @@ Computed, never declared:
   area evidence $EV/prod-<AREA>-<n>.log of this gate with run_logged.py's
   exit and clean-env lines in it (PERF: p50=, p95=, p99= or count=, and
   data_size= or concurrency=; `indicative` prints `PERF: indicative`; p95
-  and p99, or count, for base and for head, a head more than perf_budget_pct
-  (.aas/config, default 10) above the base BLOCKED unless the spec's
-  AC-NFR-PERF accepts it; DATA: `rows=<n>` per migrated table (none with a
-  migration in the diff: UNVERIFIED), the smallest below data_rehearsal_rows
+  and p99, or count, for base and for head, a timed one at least 3 samples a
+  side whose median absolute deviation is within perf_budget_pct, a head more
+  than perf_budget_pct (.aas/config, default 10) above the base BLOCKED unless
+  the spec's AC-NFR-PERF accepts it; DATA: rows per migrated table, tied to a
+  table the diff names (none with a migration in the diff: UNVERIFIED), the
+  smallest below data_rehearsal_rows
   (.aas/config, default 100000) printing `lock: not measured at production
   volume (…)` and making merge risk DATA `cannot tell`; a value that is not a
   plain number or one with thousands groups of three is UNVERIFIED), or
@@ -177,6 +181,16 @@ Computed, never declared:
   than this gate is ignored, listed as `earlier gate's area logs (ignored)`);
   a credential-like passed variable, allowed only by a `decision:` line of
   class big holding `pass_env=<NAME> target=local`;
+  DEP: $EV/prod-DEP-audit[-<eco>].log, a run on HEAD of a known JSON scanner
+  (DEP_SCANNERS) whose report is parsed, a high or critical advisory in a
+  package the diff adds or changes BLOCKED; a licence log of DEP_LICENCE_TOOLS
+  or $EV/prod-DEP-licence-unavailable.log (a `licence review` hand-off);
+  a package a manifest adds or a major-version bump on `new dependencies:`
+  (receipt.json new_deps) and the hand-off `approve dependency change`;
+  a test command naming a host other than the loopback or a reserved test
+  name BLOCKED; every mutable site of mutation-auto killed or covered by a
+  killing AC patch, else `mutation: unkilled sites`; a run `start --reuse`
+  copied counts only on this head and tree;
   --coverage: its percentage counts only when a coverage tool's summary in the out.log of a cmd-*
   run of this gate gives the same number as the lines figure of a whole-run total (coverage.py,
   istanbul: nyc, c8, jest, vitest; go tool cover -func, cargo llvm-cov, xccov with one target row) or of a
@@ -199,8 +213,7 @@ otherwise is UNVERIFIED), --gate-file (the same paths
 given to locked_files.py; every repo script a command runs directly must be
 one), --scope-add (a path a big decision added: a `decision:` line with
 `class: big` names it as a whole word; never the root, a glob or `..`),
---dep-advisories (high or critical advisories in packages the diff adds
-or upgrades; needed when the audit exits non-zero), --proof-not-needed
+--proof-not-needed
 (refused when UI is active), --visual-pair (the before and after capture of a
 visual-only change, refused when the plan has a red→green test that is not
 visual or no visual entry, and needed for a visual-only plan; a `proof:<name>`
@@ -214,9 +227,9 @@ line, `confirm SEC-00<n> false positive at <path>:<line>`, closed by an
 N<k> — approved by <human>` (build_prompt.is_approval) as its newest
 closing; the receipt prints `SEC-00<n> confirmed by a human: <path>:<line>
 (N<k>)` and that hit no longer blocks; a secret scanner's findings still
-do), --data002-set-aside (the same for a DATA-002 hit, the line
-`set aside DATA-002 at <path>:<line> — <why>`; printed `DATA-002 confirmed by
-a human: …`). Every static critical is listed on `static criticals:`. --source FILE:LINE names the line of a command
+do), --data002-set-aside and --guard001-set-aside (the same for a DATA-002 or
+GUARD-001 hit, the line `set aside <rule> at <path>:<line> — <why>`; printed
+`<rule> confirmed by a human: …`; a GUARD-001 place is on the base side). Every static critical is listed on `static criticals:`. --source FILE:LINE names the line of a command
 source, read at --base; `standard` adds the stack's standard test runners as
 a source of the test role, beside any other (gate.md step 7 says when).
 
@@ -856,8 +869,52 @@ def perf_number(text):
 PERF_BUDGET_PCT = 10            # `perf_budget_pct` of .aas/config, default 10: a head
                                 # p95/p99 (or count) more than that many percent above the base blocks the gate
 DATA_REHEARSAL_ROWS = 100000    # `data_rehearsal_rows` of .aas/config, default 100000
+# A host a test command line names (gate.md step 7): a URL's host, an IPv4 address, or the value of a host flag or a
+# *HOST variable; only the loopback and the reserved test names may appear
+TEST_HOST = re.compile(r"\b[a-z][a-z0-9+.\-]*://(?:[^@/\s'\"]*@)?(\[[0-9a-f:.]+\]|[^/:\s?#'\"]+)|"
+                       r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])|"
+                       r"(?:--(?:db-|database-|api-)?(?:host|hostname|server|endpoint)|\b\w*HOST)[= ]['\"]?"
+                       r"([^\s'\":/]+)", re.I)
+LOCAL_HOST = re.compile(r"(?i)^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0|.*\.(?:local|test|invalid|"
+                        r"localhost))$")
+PERF_SAMPLES = 3                # timed samples per side of a PERF comparison (p95, p99)
 DATA_ROWS = re.compile(r"(?<![\w.])rows\s*=\s*(\d{1,3}(?:[,_]\d{3})+|\d+)(?![\w.]|[,_]\d)")   # `rows=<n>` of a DATA log
-SET_ASIDE_RULES = ("SEC-001", "SEC-002", "DATA-002")   # static criticals only a human's closed line sets aside
+_ROWS_N = r"(\d{1,3}(?:[,_]\d{3})+|\d+)(?![\w.]|[,_]\d)"
+# A table-qualified row count of a DATA log: `rows <table>=<n>`, or `table <table> rows=<n>`, `table=<table> …
+# rows=<n>`, `<table>: rows=<n>` on one line
+DATA_TABLE_ROWS = (re.compile(r"(?<![\w.])rows\s+([A-Za-z_][\w.$\"`]*)\s*=\s*" + _ROWS_N),
+                   re.compile(r"(?i)\btable[\s=:]+[\"`]?([A-Za-z_][\w.$]*)[\"`]?\b.*?(?<![\w.])rows\s*=\s*" + _ROWS_N),
+                   re.compile(r"^\s*[\"`]?([A-Za-z_][\w.$]*)[\"`]?\s*:\s*rows\s*=\s*" + _ROWS_N, re.M))
+# The DB tool's own table of row counts: a `|` header naming a table column and a count column (psql
+# pg_stat_user_tables relname | n_live_tup, mysql information_schema TABLE_NAME | TABLE_ROWS …)
+DATA_TABLE_COLS = ({"relname", "table_name", "tablename", "table", "name"},
+                   {"n_live_tup", "reltuples", "table_rows", "row_count", "rows", "count"})
+
+
+def data_table_rows(text):
+    """[(table, rows)] a DATA log states per table; a bare `rows=<n>` names no table and is not one."""
+    out = []
+    for line in text.splitlines():
+        for rx in DATA_TABLE_ROWS:
+            m = rx.search(line)
+            if m:
+                out.append((m.group(1).strip("\"`"), int(m.group(2).replace(",", "").replace("_", ""))))
+                break
+    cols = None
+    for line in text.splitlines():
+        cells = [c.strip().strip("\"`").lower() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 2 and cols is None:
+            t = next((i for i, c in enumerate(cells) if c in DATA_TABLE_COLS[0]), None)
+            n = next((i for i, c in enumerate(cells) if c in DATA_TABLE_COLS[1]), None)
+            cols = (t, n) if t is not None and n is not None else None
+        elif cols and len(cells) > max(cols) and re.fullmatch(r"\d+(?:\.0+)?", cells[cols[1]]) and \
+                re.fullmatch(r"[a-z_][\w.$]*", cells[cols[0]]):
+            out.append((cells[cols[0]], int(float(cells[cols[1]]))))
+        elif cols and not re.fullmatch(r"[-+\s|]*", line):
+            cols = None if "|" not in line else cols
+    return out
+# The static criticals only a human's closed line sets aside
+SET_ASIDE_RULES = ("SEC-001", "SEC-002", "DATA-002", "GUARD-001")
 BY_ID = re.compile(r"^(N\d+(?:\s*,\s*N\d+)*)\s+[—–-]+\s+\S")      # unblocked: N<k>[, N<k>…] — <words>
 
 
@@ -982,6 +1039,565 @@ def store_surface():
     rxs = list(surface.values()) if isinstance(surface, dict) else list(surface) \
         if isinstance(surface, (list, tuple)) else [surface]
     return [re.compile(rx) if isinstance(rx, str) else rx for rx in rxs]
+
+
+def screen_slug(name):
+    """The file-name key of a plan `screens[].screen` (any human name), the one definition: runs of characters
+    other than word characters and `.` become `-`, ends trimmed (`Settings/Profile` -> `Settings-Profile`, `Sign in
+    (modal)` -> `Sign-in-modal`; "" when it holds no such character); ui-<key>-<state>-…png and
+    ui-measure-<item>-<key>.log use it."""
+    return re.sub(r"[^\w.]+", "-", str(name).strip()).strip("-")
+
+
+# ---- dependencies: the DEP scan (gate.md step 7, "Dependency audit") and new dependencies ----------------------
+# Ecosystem of a manifest or lockfile (basename patterns, fnmatch)
+DEP_ECOSYSTEMS = (
+    ("npm", ("package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+             "pnpm-workspace.yaml", "bun.lock", "bun.lockb")),
+    ("pypi", ("requirements*.txt", "constraints*.txt", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
+              "uv.lock", "setup.py", "setup.cfg")),
+    ("cargo", ("Cargo.toml", "Cargo.lock")),
+    ("go", ("go.mod", "go.sum")),
+    ("maven", ("build.gradle", "build.gradle.kts", "*.versions.toml", "pom.xml", "gradle.lockfile", "build.sbt")),
+    ("cocoapods", ("Podfile", "Podfile.lock")),
+    ("swift", ("Package.swift", "Package.resolved")),
+    ("pub", ("pubspec.yaml", "pubspec.lock")),
+    ("rubygems", ("Gemfile", "Gemfile.lock", "*.gemspec")),
+    ("composer", ("composer.json", "composer.lock")),
+    ("nuget", ("*.csproj", "*.fsproj", "*.vbproj", "packages.lock.json", "Directory.Packages.props")),
+    ("hex", ("mix.exs", "mix.lock")),
+)
+# The known JSON scanners: (name, ecosystems or "*" for every one, the argv after any launcher, flags that narrow
+# the scan or drop advisories). `run_logged: cmd=` of $EV/prod-DEP-audit[-<eco>].log must be one of them.
+DEP_SCANNERS = (
+    ("npm audit", {"npm"}, ("npm", "audit"), ("--json",), ("--omit", "--production", "--only", "--prod")),
+    ("pnpm audit", {"npm"}, ("pnpm", "audit"), ("--json",), ("--prod", "-P", "--dev", "-D", "--ignore",
+                                                                "--ignore-unfixable")),
+    ("yarn npm audit", {"npm"}, ("yarn", "npm", "audit"), ("--json",), ("--environment", "--exclude", "--ignore")),
+    ("yarn audit", {"npm"}, ("yarn", "audit"), ("--json",), ("--groups",)),
+    ("pip-audit", {"pypi"}, ("pip-audit",), ("-f json",), ("--ignore-vuln",)),
+    ("osv-scanner", "*", ("osv-scanner",), ("--format json",), ("--config",)),
+    ("cargo audit", {"cargo"}, ("cargo", "audit"), ("--json",), ("--ignore",)),
+    ("govulncheck", {"go"}, ("govulncheck",), ("-json|-format json",), ()),
+    ("bundle-audit", {"rubygems"}, ("bundle-audit", "check"), ("--format json",), ("--ignore",)),
+    ("composer audit", {"composer"}, ("composer", "audit"), ("--format json",), ("--ignore-severity",
+                                                                               "--no-dev", "--abandoned")),
+    ("dotnet list package", {"nuget"}, ("dotnet", "list", "package"), ("--vulnerable", "--format json"), ()),
+)
+# The known licence tools: (name, ecosystems, argv after any launcher, required flags, how its output is read:
+# "json" a parsed licence list, "exit" its exit code alone)
+DEP_LICENCE_TOOLS = (
+    ("license-checker", {"npm"}, ("license-checker",), ("--json",), "json"),
+    ("license-checker-rseidelsohn", {"npm"}, ("license-checker-rseidelsohn",), ("--json",), "json"),
+    ("pip-licenses", {"pypi"}, ("pip-licenses",), ("-f json",), "json"),
+    ("cargo deny", {"cargo"}, ("cargo", "deny"), ("licenses",), "exit"),
+    ("go-licenses", {"go"}, ("go-licenses",), (), "csv"),
+    ("license_finder", "*", ("license_finder",), (), "exit"),
+    ("composer licenses", {"composer"}, ("composer", "licenses"), ("--format json",), "json"),
+)
+# One leading launcher may come before the tool (`npx license-checker`, `python3 -m pip_audit`)
+DEP_LAUNCHERS = (("npx", "--yes"), ("npx",), ("pnpm", "dlx"), ("pnpm", "exec"), ("yarn", "dlx"), ("bunx",),
+                 ("uvx",), ("pipx", "run"), ("bundle", "exec"), ("python3", "-m"), ("python", "-m"))
+COPYLEFT = re.compile(r"\b(?:A?GPL|LGPL|SSPL|EUPL|OSL|CC-BY-SA|CC-BY-NC|Commons Clause|BUSL|UNKNOWN|UNLICENSED|"
+                      r"Custom|SEE LICEN[CS]E IN)\b", re.I)
+DEP_SEVERITY = {"critical": "critical", "high": "high", "moderate": "moderate", "medium": "moderate",
+                "low": "low", "info": "low", "none": "low"}
+
+
+def dep_ecosystem(path):
+    """The ecosystem of a manifest or lockfile path, or None."""
+    base = os.path.basename(path)
+    return next((eco for eco, globs in DEP_ECOSYSTEMS if any(fnmatch.fnmatchcase(base, g) for g in globs)), None)
+
+
+def dep_tool(argv, table):
+    """(entry of `table`, argv after the launcher) when `argv` runs one of its tools with its required flags, else
+    (None, reason). A required flag `-f json` matches `-f json`, `-fjson`, `--format json` and `--format=json`; `a|b`
+    is either."""
+    argv = [a for a in argv]
+    for launcher in DEP_LAUNCHERS:
+        if [os.path.basename(a) for a in argv[:len(launcher)]] == list(launcher):
+            argv = argv[len(launcher):]
+            break
+    if argv:
+        argv = [os.path.basename(argv[0]).replace("pip_audit", "pip-audit")] + argv[1:]
+    words = []
+    for a in argv:
+        words += a.split("=", 1) if a.startswith("-") and "=" in a else [a]
+    for entry in table:
+        prog = entry[2]
+        if tuple(words[:len(prog)]) != prog and not (prog[0] == "cargo" and words[:1] == [f"cargo-{prog[1]}"]
+                                                     and words[1:2] == [prog[1]]):
+            continue
+        joined = " " + " ".join(words) + " "
+        for flag in entry[3]:
+            forms = set()
+            for alt in flag.split("|"):
+                forms.add(alt)
+                if alt.startswith("-f ") or alt.startswith("--format "):
+                    value = alt.split(" ", 1)[1]
+                    forms |= {f"-f {value}", f"--format {value}", f"-f{value}"}
+            if not any(f" {f} " in joined for f in forms):
+                return None, f"{entry[0]} without {flag}"
+        return entry, words
+    return None, "not a known tool"
+
+
+def dep_json_docs(text):
+    """Every JSON object or list in a log (the run_logged lines and anything that is not JSON skipped)."""
+    text = "\n".join(l for l in text.splitlines() if not l.startswith("run_logged:"))
+    docs, i, decoder = [], 0, json.JSONDecoder()
+    while True:
+        m = re.compile(r"^[ \t]*[\[{]", re.M).search(text, i)
+        if not m:
+            return docs
+        start = m.end() - 1
+        try:
+            doc, end = decoder.raw_decode(text, start)
+        except ValueError:
+            i = start + 1
+            continue
+        docs.append(doc)
+        i = end
+
+
+def dep_name(name, eco=None):
+    name = str(name or "").strip().lower()
+    return re.sub(r"[-_.]+", "-", name) if eco == "pypi" else name
+
+
+def dep_advisories(tool, docs):
+    """[(package, severity)] from a scanner's JSON (severity critical, high, moderate, low or unrated), None when the
+    report has none of its shapes, or a str naming an error the scanner reported."""
+    found, shaped = [], False
+
+    def sev(value):
+        value = str(value or "").strip().lower()
+        if re.fullmatch(r"\d+(?:\.\d+)?", value):
+            score = float(value)
+            return "critical" if score >= 9 else "high" if score >= 7 else "moderate" if score >= 4 else "low"
+        return DEP_SEVERITY.get(value, "unrated")
+    for doc in docs:
+        if isinstance(doc, dict) and isinstance(doc.get("error"), (dict, str)) and len(doc) <= 2:
+            err = doc["error"]
+            return "the scanner reported an error: " + str(err.get("summary") or err.get("code") or err
+                                                           if isinstance(err, dict) else err)[:160]
+        if tool in ("npm audit", "pnpm audit", "yarn npm audit") and isinstance(doc, dict):
+            if isinstance(doc.get("vulnerabilities"), dict) and "auditReportVersion" in doc:
+                shaped = True
+                found += [(v.get("name") or k, sev(v.get("severity"))) for k, v in doc["vulnerabilities"].items()
+                          if isinstance(v, dict)]
+            elif isinstance(doc.get("advisories"), dict):
+                shaped = True
+                found += [(a.get("module_name"), sev(a.get("severity"))) for a in doc["advisories"].values()
+                          if isinstance(a, dict)]
+            elif isinstance(doc.get("children"), dict) and "value" in doc:       # yarn 4: one object per advisory
+                shaped = True
+                found.append((doc["value"], sev(doc["children"].get("Severity"))))
+        elif tool == "yarn audit" and isinstance(doc, dict):
+            if doc.get("type") == "auditAdvisory" and isinstance(doc.get("data"), dict):
+                adv = doc["data"].get("advisory") or {}
+                found.append((adv.get("module_name"), sev(adv.get("severity"))))
+            if doc.get("type") in ("auditAdvisory", "auditSummary"):
+                shaped = True
+        elif tool == "pip-audit" and isinstance(doc, dict) and isinstance(doc.get("dependencies"), list):
+            shaped = True
+            for d in doc["dependencies"]:
+                if isinstance(d, dict):
+                    found += [(d.get("name"), sev(v.get("severity") if isinstance(v, dict) else None))
+                              for v in d.get("vulns") or []]
+        elif tool == "osv-scanner" and isinstance(doc, dict) and isinstance(doc.get("results"), list):
+            shaped = True
+            for r in doc["results"]:
+                for p in (r.get("packages") or []) if isinstance(r, dict) else []:
+                    if not isinstance(p, dict):
+                        continue
+                    name = (p.get("package") or {}).get("name")
+                    groups = [g for g in p.get("groups") or [] if isinstance(g, dict)]
+                    if groups:
+                        found += [(name, sev(g.get("max_severity"))) for g in groups]
+                    else:
+                        found += [(name, sev((v.get("database_specific") or {}).get("severity")))
+                                  for v in p.get("vulnerabilities") or [] if isinstance(v, dict)]
+        elif tool == "cargo audit" and isinstance(doc, dict) and isinstance(doc.get("vulnerabilities"), dict):
+            shaped = True
+            for v in doc["vulnerabilities"].get("list") or []:
+                if isinstance(v, dict):
+                    adv = v.get("advisory") or {}
+                    found.append(((v.get("package") or {}).get("name") or adv.get("package"),
+                                  sev(adv.get("severity"))))
+        elif tool == "govulncheck" and isinstance(doc, dict):
+            if "config" in doc or "progress" in doc or "osv" in doc:
+                shaped = True
+            finding = doc.get("finding")
+            if isinstance(finding, dict):
+                shaped = True
+                trace = [t for t in finding.get("trace") or [] if isinstance(t, dict)]
+                found.append((trace[0].get("module") if trace else finding.get("osv"), "unrated"))
+        elif tool == "bundle-audit" and isinstance(doc, dict) and isinstance(doc.get("results"), list):
+            shaped = True
+            found += [((r.get("gem") or {}).get("name"), sev((r.get("advisory") or {}).get("criticality")))
+                      for r in doc["results"] if isinstance(r, dict)]
+        elif tool == "composer audit" and isinstance(doc, dict) and isinstance(doc.get("advisories"), (dict, list)):
+            shaped = True
+            groups = doc["advisories"].items() if isinstance(doc["advisories"], dict) else []
+            for name, advs in groups:
+                found += [(name, sev(a.get("severity"))) for a in advs or [] if isinstance(a, dict)]
+        elif tool == "dotnet list package" and isinstance(doc, dict) and isinstance(doc.get("projects"), list):
+            shaped = True
+            for proj in doc["projects"]:
+                for fw in (proj.get("frameworks") or []) if isinstance(proj, dict) else []:
+                    for key in ("topLevelPackages", "transitivePackages"):
+                        for p in (fw.get(key) or []) if isinstance(fw, dict) else []:
+                            if isinstance(p, dict):
+                                found += [(p.get("id"), sev(v.get("severity"))) for v in p.get("vulnerabilities") or []
+                                          if isinstance(v, dict)]
+    if tool == "govulncheck":       # one advisory per (osv, module); a finding repeats per call site
+        found = list(dict.fromkeys(found))
+    return found if shaped else None
+
+
+def dep_licences(tool, docs, text):
+    """{package: licence text} from a licence tool's output, None when it has none of the tool's shapes."""
+    out = {}
+    if tool.startswith("license-checker"):
+        doc = next((d for d in docs if isinstance(d, dict) and all(isinstance(v, dict) for v in d.values())), None)
+        if doc is None:
+            return None
+        for key, v in doc.items():
+            lic = v.get("licenses")
+            out[key.rpartition("@")[0] or key] = ", ".join(lic) if isinstance(lic, list) else str(lic or "")
+    elif tool == "pip-licenses":
+        doc = next((d for d in docs if isinstance(d, list) and all(isinstance(x, dict) for x in d)), None)
+        if doc is None:
+            return None
+        out = {str(x.get("Name")): str(x.get("License") or "") for x in doc}
+    elif tool == "composer licenses":
+        doc = next((d for d in docs if isinstance(d, dict) and isinstance(d.get("dependencies"), dict)), None)
+        if doc is None:
+            return None
+        for name, v in doc["dependencies"].items():
+            lic = v.get("license") if isinstance(v, dict) else None
+            out[name] = ", ".join(lic) if isinstance(lic, list) else str(lic or "")
+    elif tool == "go-licenses":                     # `go-licenses report`: module,url,licence per line
+        for line in text.splitlines():
+            cells = line.split(",")
+            if len(cells) == 3 and not line.startswith("run_logged:"):
+                out[cells[0].strip()] = cells[2].strip()
+        if not out and re.search(r"\breport\b", text):
+            return None
+    return out
+
+
+def dep_majors(spec):
+    """The breaking-change key of a version spec (`^1.2.3` -> (1,), `0.4` -> (0, 4), `0.0.3` -> (0, 0, 3)), and the
+    version text it was read from; (None, "") when the spec names no version."""
+    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", str(spec or ""))
+    if not m:
+        return None, ""
+    parts = [int(p) for p in m.groups() if p is not None]
+    key = []
+    for p in parts:
+        key.append(p)
+        if p:
+            break
+    return tuple(key), m.group(0)
+
+
+def toml_sections(text):
+    """[(section name, {key: raw value text})] of a TOML file, read line by line (multi-line arrays and inline
+    tables joined): enough for dependency tables, never a full TOML parser."""
+    out, name, table, buf, key = [], "", {}, None, None
+    for raw in text.splitlines():
+        line = re.sub(r"(?<![\"'\w])#.*$", "", raw).rstrip() if '"' not in raw and "'" not in raw else raw.rstrip()
+        if buf is not None:
+            buf += " " + line.strip()
+            if buf.count("[") - buf.count("]") <= 0 and buf.count("{") - buf.count("}") <= 0:
+                table[key], buf = buf, None
+            continue
+        m = re.match(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*$", line)
+        if m:
+            out.append((name, table))
+            name, table = m.group(1).strip(), {}
+            continue
+        m = re.match(r"^\s*(\"[^\"]+\"|'[^']+'|[\w.\-]+)\s*=\s*(.*)$", line)
+        if m:
+            key, value = m.group(1).strip("\"'"), m.group(2).strip()
+            if value.count("[") > value.count("]") or value.count("{") > value.count("}"):
+                buf = value
+            else:
+                table[key] = value
+    out.append((name, table))
+    return out
+
+
+def toml_string(value):
+    m = re.match(r"""^\s*["']([^"']*)["']""", value or "")
+    return m.group(1) if m else None
+
+
+def pep508(item):
+    """(name, version spec) of a PEP 508 requirement string."""
+    m = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)\s*(?:\[[^\]]*\])?\s*(.*)$", item)
+    return (m.group(1), m.group(2).split(";")[0].strip()) if m else (None, "")
+
+
+# The manifests manifest_versions reads (I3's list); another manifest's change counts as unreadable
+MANIFEST_READ = ("package.json", "composer.json", "requirements*.txt", "constraints*.txt", "pyproject.toml", "Pipfile",
+                 "Cargo.toml", "*.versions.toml", "go.mod", "build.gradle", "build.gradle.kts", "Podfile", "Gemfile",
+                 "Package.swift", "pubspec.yaml")
+
+
+def manifest_versions(path, text):
+    """{package: version spec} declared by a manifest (I3's list), {} for a file it does not read, None when the
+    file is one it reads but does not parse."""
+    base = os.path.basename(path)
+    out = {}
+    try:
+        if base == "package.json":
+            data = json.loads(text or "{}")
+            for key in ("dependencies", "devDependencies", "optionalDependencies"):
+                for name, spec in (data.get(key) or {}).items():
+                    out[name] = str(spec)
+        elif base == "composer.json":
+            data = json.loads(text or "{}")
+            for key in ("require", "require-dev"):
+                for name, spec in (data.get(key) or {}).items():
+                    if "/" in name:                     # php and ext-* are platform requirements
+                        out[name.lower()] = str(spec)
+        elif fnmatch.fnmatchcase(base, "requirements*.txt") or fnmatch.fnmatchcase(base, "constraints*.txt"):
+            for line in text.splitlines():
+                line = line.split(" #")[0].strip()
+                if line and not line.startswith(("#", "-")):
+                    name, spec = pep508(line)
+                    if name:
+                        out[dep_name(name, "pypi")] = spec
+        elif base in ("pyproject.toml", "Pipfile", "Cargo.toml") or base.endswith(".versions.toml"):
+            sections = toml_sections(text)
+            refs = {k: toml_string(v) or "" for n, t in sections if n == "versions" for k, v in t.items()}
+            for name, table in sections:
+                if base == "pyproject.toml" and name in ("project", "project.optional-dependencies",
+                                                         "dependency-groups"):
+                    keys = ["dependencies"] if name == "project" else list(table)
+                    for k in keys:
+                        for item in re.findall(r"""["']([^"']+)["']""", table.get(k, "")):
+                            n, spec = pep508(item)
+                            if n:
+                                out[dep_name(n, "pypi")] = spec
+                elif (base == "pyproject.toml" and re.fullmatch(r"tool\.poetry\.(?:group\.[\w.\-]+\.)?"
+                                                                r"(?:dev-)?dependencies", name)) or \
+                        (base == "Pipfile" and name in ("packages", "dev-packages")) or \
+                        (base == "Cargo.toml" and re.fullmatch(r"(?:target\..+\.|workspace\.)?(?:dev-|build-)?"
+                                                               r"dependencies", name)):
+                    for k, v in table.items():
+                        if k == "python":
+                            continue
+                        spec = toml_string(v)
+                        if spec is None:
+                            m = re.search(r"""\bversion\s*=\s*["']([^"']*)["']""", v)
+                            spec = m.group(1) if m else v
+                        out[dep_name(k, "pypi") if base != "Cargo.toml" else k] = spec
+                elif base.endswith(".versions.toml") and name in ("libraries", "plugins"):
+                    for k, v in table.items():
+                        whole = toml_string(v)
+                        if whole is not None:
+                            mod, _, ver = whole.rpartition(":")
+                            out[mod or whole] = ver
+                            continue
+                        mod = re.search(r"""\b(?:module|id)\s*=\s*["']([^"']+)["']""", v)
+                        grp = re.search(r"""\bgroup\s*=\s*["']([^"']+)["'].*?\bname\s*=\s*["']([^"']+)["']""", v)
+                        ver = re.search(r"""\bversion\s*=\s*["']([^"']+)["']""", v)
+                        ref = re.search(r"""\bversion\.ref\s*=\s*["']([^"']+)["']""", v) or \
+                            re.search(r"""\bversion\s*=\s*\{\s*ref\s*=\s*["']([^"']+)["']""", v)
+                        key = mod.group(1) if mod else f"{grp.group(1)}:{grp.group(2)}" if grp else k
+                        out[key] = ver.group(1) if ver else refs.get(ref.group(1), "") if ref else ""
+        elif base == "go.mod":
+            block = False
+            for line in text.splitlines():
+                line = line.split("//")[0].strip()
+                if re.match(r"^require\s*\($", line):
+                    block = True
+                    continue
+                if block and line == ")":
+                    block = False
+                    continue
+                m = re.match(r"^(?:require\s+)?(\S+)\s+(v\S+)$", line) if block or line.startswith("require ") \
+                    else None
+                if m:
+                    out[m.group(1)] = m.group(2)
+        elif base in ("build.gradle", "build.gradle.kts"):
+            for m in re.finditer(r"""\b\w*(?:[Ii]mplementation|[Aa]pi|[Cc]ompileOnly|[Rr]untimeOnly|kapt|ksp|"""
+                                 r"""annotationProcessor|classpath)\s*\(?\s*["']([\w.\-]+:[\w.\-]+)(?::([^"'@]+))?""",
+                                 text):
+                out[m.group(1)] = m.group(2) or ""
+        elif base == "Podfile":
+            for m in re.finditer(r"""^\s*pod\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?""", text, re.M):
+                out[m.group(1)] = m.group(2) or ""
+        elif base == "Gemfile":
+            for m in re.finditer(r"""^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?""", text, re.M):
+                out[m.group(1)] = m.group(2) or ""
+        elif base == "Package.swift":
+            for m in re.finditer(r"""\.package\s*\(\s*(?:name\s*:\s*"[^"]*"\s*,\s*)?(?:url|path|id)\s*:\s*"([^"]+)"\s*,"""
+                                 r"""\s*(?:from\s*:\s*|exact\s*:\s*|\.upToNextM\w+\s*\(\s*from\s*:\s*|"""
+                                 r"""\.exact\s*\(\s*|branch\s*:\s*|revision\s*:\s*)?"([^"]*)\"""", text):
+                out[re.sub(r"\.git$", "", m.group(1)).rstrip("/").rsplit("/", 1)[-1].lower()] = m.group(2)
+        elif base == "pubspec.yaml":
+            section = None
+            for line in text.splitlines():
+                if re.match(r"^\S", line):
+                    section = line.split(":")[0].strip()
+                    continue
+                m = re.match(r"^  ([A-Za-z_][\w]*)\s*:\s*(.*)$", line)
+                if m and section in ("dependencies", "dev_dependencies"):
+                    out[m.group(1)] = m.group(2).strip().strip("\"'")
+                m = re.match(r"^    version\s*:\s*(.+)$", line)
+                if m and section in ("dependencies", "dev_dependencies") and out:
+                    out[list(out)[-1]] = m.group(1).strip().strip("\"'")
+        else:
+            return {}
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return out
+
+
+def lock_versions(path, text):
+    """{package: version} a lockfile resolves, None for a lockfile it does not read (then every advisory counts)."""
+    base = os.path.basename(path)
+    out = {}
+    try:
+        if base in ("package-lock.json", "npm-shrinkwrap.json"):
+            data = json.loads(text or "{}")
+            for key, v in (data.get("packages") or {}).items():
+                if key and isinstance(v, dict):
+                    out[key.rpartition("node_modules/")[2]] = str(v.get("version"))
+            for key, v in (data.get("dependencies") or {}).items():
+                if isinstance(v, dict):
+                    out.setdefault(key, str(v.get("version")))
+        elif base == "yarn.lock":
+            name = None
+            for line in text.splitlines():
+                m = re.match(r'^"?(@?[^@\s"]+)@', line)
+                if m and not line.startswith(" "):
+                    name = m.group(1)
+                m = re.match(r'^\s+version:?\s+"?([^"\s]+)"?', line)
+                if m and name:
+                    out[name] = m.group(1)
+        elif base == "pnpm-lock.yaml":
+            for m in re.finditer(r"^\s{2}'?/?(@?[^@\s'/][^@\s']*)@([^\s:'(]+)", text, re.M):
+                out[m.group(1)] = m.group(2)
+        elif base in ("Cargo.lock", "poetry.lock", "uv.lock"):
+            eco = None if base == "Cargo.lock" else "pypi"
+            for name, table in toml_sections(text):
+                if name == "package" and "name" in table:
+                    out[dep_name(toml_string(table["name"]), eco)] = toml_string(table.get("version", "")) or ""
+        elif base == "go.sum":
+            for line in text.splitlines():
+                cells = line.split()
+                if len(cells) >= 2:
+                    out[cells[0]] = cells[1].split("/")[0]
+        elif base in ("Gemfile.lock", "Podfile.lock"):
+            for m in re.finditer(r"^\s{4}-?\s*\"?([^\s(\"]+) \(([^)=<>~ ]+)\)", text, re.M):
+                out[m.group(1)] = m.group(2)
+        elif base == "Pipfile.lock":
+            data = json.loads(text or "{}")
+            for group in ("default", "develop"):
+                for name, v in (data.get(group) or {}).items():
+                    out[dep_name(name, "pypi")] = str((v or {}).get("version", "")).lstrip("=")
+        elif base == "composer.lock":
+            data = json.loads(text or "{}")
+            for group in ("packages", "packages-dev"):
+                for p in data.get(group) or []:
+                    out[str(p.get("name")).lower()] = str(p.get("version"))
+        elif base == "pubspec.lock":
+            name = None
+            for line in text.splitlines():
+                m = re.match(r"^  ([\w]+):\s*$", line)
+                if m:
+                    name = m.group(1)
+                m = re.match(r'^    version:\s*"?([^"\s]+)"?', line)
+                if m and name:
+                    out[name] = m.group(1)
+        elif base == "Package.resolved":
+            data = json.loads(text or "{}")
+            pins = data.get("pins") or (data.get("object") or {}).get("pins") or []
+            for p in pins:
+                name = p.get("identity") or p.get("package") or ""
+                out[str(name).lower()] = str((p.get("state") or {}).get("version") or (p.get("state") or {}).get(
+                    "revision"))
+        elif base == "gradle.lockfile":
+            for line in text.splitlines():
+                m = re.match(r"^([\w.\-]+:[\w.\-]+):([^=]+)=", line)
+                if m:
+                    out[m.group(1)] = m.group(2)
+        else:
+            return None
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return out
+
+
+def dep_commands(root, paths):
+    """The DEP runs next_step.py makes for the changed manifest and lockfile `paths` of the worktree `root`:
+    [{"log": file name in $EV, "argv": [...] or None, "cwd": directory relative to root, "text": why}]. A run with
+    argv is made as `run_logged.py run --clean-env … -- <argv> > "$EV/<log>" 2>&1` from <root>/<cwd>; one with argv
+    None is a file written with `text` (no tool for that ecosystem). A tool that is not installed needs no special
+    case: its log exits 127 and the gate reads it as unavailable."""
+    ecos = {}
+    for p in paths:
+        eco = dep_ecosystem(p)
+        if eco:
+            ecos.setdefault(eco, []).append(p)
+    out, osv, unlicensed = [], [], []
+    files = lambda eco: {os.path.basename(p) for p in ecos[eco]}             # noqa: E731
+    cwd = lambda eco: os.path.dirname(sorted(ecos[eco], key=len)[0])       # noqa: E731
+    for eco in sorted(ecos):
+        argv = None
+        if eco == "npm":
+            has = lambda name: name in files(eco) or os.path.isfile(os.path.join(root, cwd(eco), name))  # noqa
+            if has("pnpm-lock.yaml"):
+                argv = ["pnpm", "audit", "--json"]
+            elif has("yarn.lock"):
+                argv = ["yarn", "npm", "audit", "--json", "--recursive"] if has(".yarnrc.yml") else \
+                    ["yarn", "audit", "--json"]
+            else:
+                argv = ["npm", "audit", "--json"]
+        elif eco == "pypi":
+            reqs = sorted(p for p in ecos[eco] if fnmatch.fnmatchcase(os.path.basename(p), "requirements*.txt"))
+            if reqs:
+                argv = ["pip-audit", "-f", "json"] + [a for r in reqs for a in ("-r", os.path.relpath(r, cwd(eco)))]
+        elif eco == "cargo":
+            argv = ["cargo", "audit", "--json"]
+        elif eco == "go":
+            argv = ["govulncheck", "-json", "./..."]
+        elif eco == "rubygems":
+            argv = ["bundle-audit", "check", "--format", "json"]
+        elif eco == "composer":
+            argv = ["composer", "audit", "--format=json"]
+        elif eco == "nuget":
+            argv = ["dotnet", "list", "package", "--vulnerable", "--include-transitive", "--format", "json"]
+        if argv is None:
+            osv.append(eco)
+        else:
+            out.append({"log": "prod-DEP-audit.log" if not out else f"prod-DEP-audit-{eco}.log", "argv": argv,
+                        "cwd": cwd(eco), "text": f"dependency audit for {eco}"})
+        lic = {"npm": ["license-checker", "--json"], "pypi": ["pip-licenses", "--format=json"],
+               "cargo": ["cargo", "deny", "check", "licenses"], "go": ["go-licenses", "report", "./..."],
+               "rubygems": ["license_finder"], "composer": ["composer", "licenses", "--format=json"]}.get(eco)
+        if lic:
+            n = sum(1 for o in out if o["log"].startswith("prod-DEP-licence"))
+            out.append({"log": "prod-DEP-licence.log" if not n else f"prod-DEP-licence-{eco}.log", "argv": lic,
+                        "cwd": cwd(eco), "text": f"licence check for {eco}"})
+        else:
+            unlicensed.append(eco)
+    if osv:
+        out.append({"log": "prod-DEP-audit.log" if not any(o["log"].startswith("prod-DEP-audit") for o in out)
+                    else "prod-DEP-audit-osv.log", "argv": ["osv-scanner", "--format", "json", "-r", "."],
+                    "cwd": "", "text": "dependency audit for " + ", ".join(osv)})
+    if unlicensed:
+        out.append({"log": "prod-DEP-licence-unavailable.log", "argv": None, "cwd": "",
+                    "text": "no licence tool for " + ", ".join(unlicensed) + " — a human reviews the licences of "
+                            "the changed packages"})
+    return out
 
 
 class BadInput(Exception):
@@ -1742,7 +2358,8 @@ class Gate:
                         asked[int(k) - 1][2] = t
         self.asked = asked
         # (rule, path:line) -> N<k>: a static critical a human set aside (gate.md step 3). SEC-001/SEC-002: `confirm
-        # <rule> false positive at <path>:<line>`; DATA-002: `set aside DATA-002 at <path>:<line> — <why>`.
+        # <rule> false positive at <path>:<line>`; DATA-002, GUARD-001: `set aside <rule> at <path>:<line> — <why>`
+        # (a GUARD-001 place is on the base side: the removed guard).
         # The closing must be exactly the approval form (build_prompt.is_approval: one line,
         # `unblocked: N<k> — approved by <human>`); any other `unblocked:` text is the user's words, never a set-aside.
         self.sec_ok = {}
@@ -1750,7 +2367,9 @@ class Gate:
                 ("SEC-001", a.sec001_confirmed, "--sec001-confirmed", "confirm SEC-001 false positive at "),
                 ("SEC-002", a.sec002_confirmed, "--sec002-confirmed", "confirm SEC-002 false positive at "),
                 ("DATA-002", getattr(a, "data002_set_aside", None) or [], "--data002-set-aside",
-                 "set aside DATA-002 at ")):
+                 "set aside DATA-002 at "),
+                ("GUARD-001", getattr(a, "guard001_set_aside", None) or [], "--guard001-set-aside",
+                 "set aside GUARD-001 at ")):
             for item in items:
                 m = re.fullmatch(r"(\S+:\d+)=N(\d+)", item)
                 if not m:
@@ -2745,8 +3364,8 @@ class Gate:
         hits = [(r, w) for r, w in found if r in SET_ASIDE_RULES]
         stray = sorted(set(self.sec_ok) - set(hits))
         if stray:
-            raise BadInput("a --sec00N-confirmed or --data002-set-aside flag names no critical finding of that rule "
-                           "in static.txt: " + ", ".join(f"{r} {w}" for r, w in stray))
+            raise BadInput("a --sec00N-confirmed, --data002-set-aside or --guard001-set-aside flag names no critical "
+                           "finding of that rule in static.txt: " + ", ".join(f"{r} {w}" for r, w in stray))
         self.sec_lines = [f"{r} confirmed by a human: {w} ({self.sec_ok[(r, w)]})" for r, w in sorted(set(hits))
                           if (r, w) in self.sec_ok]
         critical_left = critical - sum(1 for hit in hits if hit in self.sec_ok)
@@ -3279,9 +3898,15 @@ class Gate:
 
     # ---- run directories -----------------------------------------------------------------------
     def run_facts(self, run):
-        """(exit code or None, elapsed seconds or None, command text or None) of a run_logged.py start directory."""
-        for name in ("exit", "killed", "cmdline", "env", "out.log", "started"):
+        """(exit code or None, elapsed seconds or None, command text or None) of a run_logged.py start directory.
+        A run `start --reuse` copied from an earlier one (its `reused` file) is that run only when its recorded head
+        and tree are this gate's HEAD and HEAD's tree (the gate's tree is clean); else its exit is not read."""
+        for name in ("exit", "killed", "cmdline", "env", "out.log", "started", "reused", "tree"):
             self.source(os.path.join(run, name))
+        reuse = Gate.reuse_problem(self, run)
+        if reuse:
+            self.reason("UNVERIFIED", f"{os.path.basename(run)}: reused, but {reuse}: it is not a run of this head",
+                        7)
 
         def number(name):
             try:
@@ -3289,6 +3914,7 @@ class Gate:
             except (OSError, ValueError):
                 return None
         code = number("killed") if number("killed") is not None else number("exit")
+        code = None if reuse else code
         started = number("started")
         elapsed = None
         if code is not None and started is not None:
@@ -3300,6 +3926,35 @@ class Gate:
                     for l in read(os.path.join(run, "cmdline")).splitlines()]
             cmd = " ".join(shlex.quote(a) for a in args)
         return code, elapsed, cmd
+
+    def reuse_problem(self, run):
+        """None for a run that was not reused, or one reused on this head and tree; else what differs."""
+        path = os.path.join(run, "reused")
+        if not os.path.isfile(path):
+            return None
+        head = (read(os.path.join(run, "head")) if os.path.isfile(os.path.join(run, "head")) else "").strip()
+        tree = (read(os.path.join(run, "tree")) if os.path.isfile(os.path.join(run, "tree")) else "").strip()
+        want = git("rev-parse", "--verify", "--quiet", f"{self.head}^{{tree}}", check=False).strip()
+        if not head or not self.same_commit(head, self.head):
+            return f"its head {head[:12] or 'is not recorded'} is not HEAD {self.head[:12]}"
+        if not tree or tree != want:
+            return f"its tree {tree[:12] or 'is not recorded'} is not HEAD's tree {want[:12]}"
+        if os.path.isfile(os.path.join(run, "killed")):
+            return "the run it copies was killed"
+        return None
+
+    def reused_ok(self, run):
+        """True for a run copied by `start --reuse` from an earlier run of this head and tree."""
+        return bool(run) and os.path.isfile(os.path.join(run, "reused")) and Gate.reuse_problem(self, run) is None
+
+    def host_check(self, label, cmd):
+        """A test command line that names a host other than the loopback or a reserved test name (TEST_HOST,
+        LOCAL_HOST) is BLOCKED with the host: a gate or oracle test never reaches a shared, staging or production
+        host. Install commands are not test commands."""
+        hosts = sorted({h for m in TEST_HOST.finditer(cmd or "") for h in m.groups() if h and not LOCAL_HOST.match(h)})
+        if hosts:
+            self.reason("BLOCKED", f"tests: {label} names the host {', '.join(hosts[:3])} (only localhost, 127.0.0.1, "
+                                   "::1, *.local, *.test or *.invalid; gate.md step 7)", 7)
 
     def env_of(self, run):
         """(clean?, passed names) from <run>/env or the env line in its log; (None, []) when not recorded."""
@@ -3555,6 +4210,8 @@ class Gate:
             run = runs[-1][1]
             label = f"command {roles[name]} ({os.path.basename(run)})"
             code, elapsed, cmd = self.run_facts(run)
+            if roles[name] == "test":
+                self.host_check(label, cmd)
             if runs[-1][0] > 3 or len(runs) > 3:
                 self.reason("BLOCKED", f"{name} was run {max(len(runs), runs[-1][0])} times: a command runs at most "
                                        f"3 times ({name}, -r2, -r3)", 7)
@@ -4585,8 +5242,7 @@ class Gate:
                     states = re.split(r"[\s,;/|]+", states)
                 if not item:
                     continue
-                key = re.sub(r"[^\w.]+", "-", item).strip("-") or item   # a file-name key: `Settings/Profile` ->
-                # `Settings-Profile`, `Sign in (modal)` -> `Sign-in-modal` (ui-<key>-<state>-…png, ui-measure-<item>-<key>.log)
+                key = screen_slug(item) or item
                 out.setdefault(key, {"with-data"}).update(
                     s for s in (states or []) if isinstance(s, str) and s.strip() in UI_STATES)
         return out
@@ -4766,6 +5422,8 @@ class Gate:
                     self.reason("BLOCKED", f"oracle: visual change not observable for AC-{n}", 8)
         run = self.newest_run("oracle")
         self.proven = False
+        for t in self.plan_tests():
+            self.host_check(f"plan test {t.get('name') or '?'}", str(t.get("cmd") or ""))
         if os.path.isfile(spec):
             self.source(spec)
             self.spec_check(spec)
@@ -4797,6 +5455,8 @@ class Gate:
                 self.oracle_line = "oracle: not counted — not this skill's oracle run"
             elif code == 0 and proven:
                 self.proven = True
+                self.single_green = re.findall(r"^oracle: single green run: (.+?) — second green from the mutation "
+                                               r"baseline required$", text, re.M)
                 self.oracle_line = f"oracle: red_green=proven ({proven.group(1)} tests)" + self.compile_red_new(text)
                 deps = re.findall(r"^oracle: deps-from (\S+): (.+?) \(read-only links", text, re.M)
                 if deps:           # What the human-installed worktree lent the oracle's worktrees
@@ -4854,6 +5514,7 @@ class Gate:
             text = read(log) if os.path.isfile(log) else ""
             count = self.count_tests(text)
             out_lines.append(f"{name}: {cmd or '(command line not recorded)'} exit {code} tests {count}")
+            self.host_check(f"characterization run {name}", cmd)
             # the test runner of a --source line or of a plan entry, with its own selection, and no shell operator
             runners = [runner_prefix(command_argv(str(t.get("cmd") or ""))) for t in self.plan_tests()]
             runners += [runner_prefix(command_argv(shlex.join(c))) for k, cands in self.cmd_sources.items()
@@ -4864,8 +5525,16 @@ class Gate:
                 self.reason("UNVERIFIED", f"oracle: {name} does not run the test runner of a --source line or of the plan",
                             8)
                 continue
+            on_head = re.sub(r"-r\d+$", "", name).endswith("-head")
+            ran = (self.run_file(run, "head") or "").strip()
+            if not ran or not (self.same_commit(ran, self.head) if on_head else self.char_base(ran)):
+                want = f"HEAD {self.head[:12]}" if on_head else \
+                    f"the base {self.base[:12]} or a commit that adds only tests to it"
+                self.reason("UNVERIFIED", f"oracle: characterization run {name} did not run on {want} (its `head` is "
+                                          f"{ran[:12] or 'not recorded'})", 8)
+                continue
             if code != 0:
-                tree = "HEAD" if re.sub(r"-r\d+$", "", name).endswith("-head") else "the base"
+                tree = "HEAD" if on_head else "the base"
                 self.reason("BLOCKED", f"oracle: characterization test is not green on {tree} ({name}, exit {code})", 8)
             elif not count:
                 self.reason("UNVERIFIED", f"oracle: characterization run {name} reports no test run", 8)
@@ -5114,6 +5783,17 @@ class Gate:
     def same_commit(self, rev, want):
         return git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False).strip() == want
 
+    def char_base(self, rev):
+        """True when a char-<n> run's recorded head is the base, or a commit on top of it whose every change is a
+        test file (the characterization commit of gate.md step 8: base + the test only)."""
+        sha = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False).strip()
+        if not sha or sha == self.base:
+            return bool(sha)
+        if subprocess.run(["git", "merge-base", "--is-ancestor", self.base, sha], capture_output=True).returncode:
+            return False
+        changed = git("diff", "--name-only", "--no-renames", self.base, sha, check=False).splitlines()
+        return bool(changed) and all(lf.is_test(p) for p in changed)
+
     def oracle_call_problem(self, cmd, ac=None):
         """Why a run's command is not this skill's `oracle.py` (ac None) or `oracle.py mutate --ac <ac>` exactly as
         gate.md step 8 gives it: the gate's base and ORACLE.json, HEAD, the configured --compile-red, the $EV patch."""
@@ -5127,10 +5807,16 @@ class Gate:
                 return "it is not `oracle.py mutate`"
             rest = rest[1:]
         if ac == "auto":
-            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out", "--tests", "--deps-from"},
-                               {"--allow-credential-env", "--auto"})
+            parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--base", "--out", "--tests", "--deps-from",
+                                      "--workers", "--budget"}, {"--allow-credential-env", "--auto"})
             if parsed is None or "--auto" not in parsed[1]:
                 return "it is not `oracle.py mutate --auto` with the options of gate.md step 8"
+            # --workers N and --budget SECS change only how long the run takes: a kill under several workers is
+            # confirmed serially, a mutant the budget leaves unrun is an unkilled site (unkilled_check)
+            for opt in ("--workers", "--budget"):
+                values = parsed[1].pop(opt, [])
+                if len(values) > 1 or any(not re.fullmatch(r"[1-9]\d{0,6}", v) for v in values):
+                    return f"its {opt} is not one whole number above 0"
             if os.path.realpath(parsed[1].get("--out", [""])[0] or "/nonexistent") != \
                     os.path.realpath(os.path.join(self.ev, "mutation-auto.json")):
                 return "its --out is not $EV/mutation-auto.json"
@@ -5147,7 +5833,7 @@ class Gate:
                     return problem
         else:
             parsed = tool_args(rest, {"--spec", "--head", "--pass-env", "--deps-from"} |
-                               ({"--base", "--ac", "--patch"} if ac else {"--compile-red"}),
+                               ({"--base", "--ac", "--patch"} if ac else {"--compile-red", "--rerun"}),
                                {"--allow-credential-env"})
         if parsed is None:
             return "an option it does not know, or a missing value"
@@ -5178,6 +5864,10 @@ class Gate:
             if os.path.realpath(opts.get("--patch", [""])[0] or "/nonexistent") != os.path.realpath(patch):
                 return f"its --patch is not $EV/mutation-{ac}.diff"
         else:
+            # --rerun flaky leaves a test without a flaky signal one green HEAD run; oracle() then needs its green
+            # run in the mutation baseline (flaky_singles)
+            if opts.get("--rerun", ["always"])[0] not in ("always", "flaky"):
+                return "its --rerun is not always or flaky"
             # Block by default; warn only when .aas/config says so. oracle.py's own default is block too, so a
             # run without --compile-red runs as block.
             want = self.config_list("oracle_compile_red") or ["block"]
@@ -5251,12 +5941,16 @@ class Gate:
                                           "kill", 8)
         returns = self.return_check(patched)
         self.returns_checked = True
+        self._killing = patched
+        unkilled = self.unkilled_check(self._auto_data, getattr(self, "_auto_log", ""), patched) \
+            if getattr(self, "_auto_data", None) else ""
         self.mutation_line = "mutation: " + auto_part + (f"; patch {', '.join(patch_parts)}" if patch_parts else "") + \
             (f"; returns: {returns}" if returns else "")
         if self.kind == "behaviour":
             self.no_candidate_text = self.no_candidate_check(patched)
             if self.no_candidate_text:
                 self.mutation_line += f"; no mutant: {self.no_candidate_text}"
+        self.mutation_line += unkilled
 
     def no_candidate_check(self, patched):
         """Kind behaviour: a changed production code file in which oracle.py finds no mechanical mutant
@@ -5555,7 +6249,8 @@ class Gate:
                 self.reason("UNVERIFIED", f"oracle: no mechanical mutant of {path} was killed ({survived} survived, "
                                           f"{unclear} inconclusive): {why} needs its tests to kill one", 8)
             shown.append(f"{path} {killed}/{killed + survived + unclear} killed")
-        self.file_kill_line = "mutation files: " + " · ".join(shown)
+        self.file_kill_line = "mutation files: " + " · ".join(shown) + \
+            self.unkilled_check(data, log, self.killing_patches())
         self.xs_returns()
 
     def xs_returns(self):
@@ -5565,10 +6260,7 @@ class Gate:
         if self.kind != "behaviour" or self.tier_value in ("M", "L") or self.priority == "P0" or \
                 getattr(self, "returns_checked", False):
             return
-        acs = self.ac_tests()
-        patched = [ac for ac in sorted(acs) if self.newest_run(f"mutation-{ac}") and
-                   self.patch_result(ac, acs[ac]) == "killed"]
-        returns = self.return_check(patched)
+        returns = self.return_check(self.killing_patches())
         if returns:
             self.file_kill_line += f"; returns: {returns}"
 
@@ -5587,6 +6279,7 @@ class Gate:
         written. `per_ac`: the JSON must hold per_ac (every AC mutation check; file_kills reads mutants and per_file)."""
         run = self.newest_run("mutation-auto")
         path = os.path.join(self.ev, "mutation-auto.json")
+        self._auto_tried = True
         if not run:
             return None, "auto not run", None
         code, elapsed, cmd = self.run_facts(run)
@@ -5624,7 +6317,10 @@ class Gate:
                                       "list, per_ac)" + (f": missing {', '.join(missing)}" if missing else ""), 8)
             return None, "auto not counted", None
         mutants = data["mutants"]
-        if not self.fresh(path):
+        started = Gate.run_file(self, run, "started") or ""
+        # a reused run's JSON is the one its earlier run wrote (bound below by the sha256 line of its out.log)
+        if not self.fresh(path) and not (Gate.reused_ok(self, run) and started.isdigit() and
+                                         os.path.getmtime(path) >= int(started) - 1):
             self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json was written before this gate", 8)
             return None, "auto not counted", None
         if not self.same_commit(str(data["head"]), self.head) or not self.same_commit(str(data["base"]), self.base):
@@ -5659,16 +6355,347 @@ class Gate:
             self.reason("UNVERIFIED", f"oracle: {os.path.basename(run)}/out.log does not name the guard tests of "
                                       "$G/guard-tests.json (`oracle: guard tests (--tests): …`)", 8)
             return None, "auto not counted", None
-        self._auto_data = data
+        self._auto_data, self._auto_log = data, log
         return logged, log, data
+
+    def flaky_singles(self):
+        """`oracle.py --rerun flaky`: a test the oracle ran green once on HEAD (`oracle: single green run: <name>`)
+        counts only when the counted mutate --auto run of this head lists it in its JSON's baseline_green and prints
+        `mutation: baseline green: <AC|guards> <name>`."""
+        singles = list(dict.fromkeys(getattr(self, "single_green", None) or []))
+        if not singles:
+            return
+        if not getattr(self, "_auto_tried", False) and self.newest_run("mutation-auto"):
+            Gate.auto_run(self, False)
+        data = getattr(self, "_auto_data", None) or {}
+        log = getattr(self, "_auto_log", "") if data else ""
+        listed = data.get("baseline_green") if isinstance(data.get("baseline_green"), list) else []
+        green = {str(b.get("name")) for b in listed if isinstance(b, dict)} & \
+            set(re.findall(r"^mutation: baseline green: \S+ (.+?)\s*$", log, re.M))
+        missing = [name for name in singles if name not in green]
+        for name in missing:
+            self.reason("UNVERIFIED", f"oracle: {name} has one green run on head and no mutation baseline", 8)
+        if not missing:
+            self.oracle_line += f"; second green from the mutation baseline: {', '.join(singles)}"
+
+    def killing_patches(self):
+        """The ACs whose newest <G>/mutation-<AC> run killed with that AC's own test (patch_result), read once."""
+        if getattr(self, "_killing", None) is None:
+            acs = self.ac_tests()
+            self._killing = [ac for ac in sorted(acs, key=lambda a: int(a[3:])) if self.newest_run(f"mutation-{ac}")
+                             and self.patch_result(ac, acs[ac]) == "killed"]
+        return self._killing
+
+    def patch_head_lines(self, ac):
+        """{path: {HEAD line numbers}} that a hunk of $EV/mutation-<ac>.diff removes or replaces (its `-` lines,
+        numbered on the old side, which is HEAD)."""
+        out, path, left = {}, None, [0, 0]
+        try:
+            text = read(os.path.join(self.ev, f"mutation-{ac}.diff"))
+        except OSError:
+            return out
+        old = 0
+        for line in text.splitlines():
+            if left[0] <= 0 and left[1] <= 0:
+                m = re.match(r"^--- (?:a/)?([^\t]+?)\s*(?:\t.*)?$", line)
+                if m:
+                    path = m.group(1)
+                    continue
+                m = re.match(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+                if m:
+                    old, left = int(m.group(1)), [int(m.group(2) or 1), int(m.group(3) or 1)]
+                continue
+            if line.startswith("-"):
+                out.setdefault(path, set()).add(old)
+                old, left[0] = old + 1, left[0] - 1
+            elif line.startswith("+"):
+                left[1] -= 1
+            elif not line.startswith("\\"):
+                old, left = old + 1, [left[0] - 1, left[1] - 1]
+        return out
+
+    def unkilled_check(self, data, log, patched):
+        """Every mutable site on a changed production line is killed: oracle.py lists the others as JSON `unkilled`
+        and its out.log line `UNVERIFIED: unkilled sites <file>:<line> …` (a site none of whose mutants was killed,
+        or that the time budget left unrun); a HEAD line that a hunk of a killing $EV/mutation-AC-<n>.diff
+        (`patched`) removes or replaces covers its site. What remains is UNVERIFIED `mutation: unkilled sites …`.
+        Returns the receipt suffix, `""` when every site is killed or covered."""
+        if getattr(self, "_unkilled_text", None) is not None:
+            return self._unkilled_text
+        self._unkilled_text = ""
+        raw = data.get("unkilled", [])
+        if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+            self.reason("UNVERIFIED", "oracle: $EV/mutation-auto.json `unkilled` is not a list of <file>:<line>", 8)
+            raw = []
+        sites, killed = set(raw), {}
+        for m in data.get("mutants") or []:
+            site = f"{m.get('file')}:{m.get('line')}"
+            killed[site] = killed.get(site, False) or m.get("result") == "killed"
+        sites |= {site for site, hit in killed.items() if not hit}
+        said = re.findall(r"^UNVERIFIED: unkilled sites (.+?)\s*$", log or "", re.M)
+        if set(said[-1].split() if said else []) != set(" ".join(raw).split()):
+            self.reason("UNVERIFIED", "oracle: the `UNVERIFIED: unkilled sites` line of mutation-auto/out.log does "
+                                      "not agree with $EV/mutation-auto.json `unkilled`", 8)
+        cover = {}
+        for ac in patched:
+            for path, lines in self.patch_head_lines(ac).items():
+                cover.setdefault(path, set()).update(lines)
+
+        def order(site):
+            path, _, line = site.rpartition(":")
+            return path, int(line) if line.isdigit() else -1
+        left = sorted((x for x in sites if not (order(x)[1] > 0 and order(x)[1] in cover.get(order(x)[0], ()))),
+                      key=order)
+        if left:
+            shown = " ".join(left[:30]) + (f" … ({len(left) - 30} more)" if len(left) > 30 else "")
+            self.reason("UNVERIFIED", f"mutation: unkilled sites {shown}", 8)
+            self._unkilled_text = f"; unkilled sites: {shown}"
+        return self._unkilled_text
+
+    # ---- step 7 (Dependency audit) and step 10: the DEP scan and new dependencies ---------------------------------
+    def dep_changes(self):
+        """From the manifest and lockfile diff: `new_deps` (I3: a package a manifest adds, or a major-version
+        increase), {ecosystem: [paths]}, and {ecosystem: changed package names} where a name is changed when a
+        manifest or lockfile adds it or changes its version (an ecosystem is missing from it when one of its changed
+        files cannot be read: then every advisory of a scan of that ecosystem counts)."""
+        if getattr(self, "_dep_changes", None) is not None:
+            return self._dep_changes
+        new, ecos, changed, unread = [], {}, {}, set()
+        for path in self.paths:
+            eco = dep_ecosystem(path)
+            if not eco:
+                continue
+            ecos.setdefault(eco, []).append(path)
+            changed.setdefault(eco, set())
+            before = git("show", f"{self.base}:{path}", check=False) if self.exists(path, (self.base,)) else ""
+            after = git("show", f"{self.head}:{path}", check=False) if self.exists(path, (self.head,)) else ""
+            reader = lock_versions if is_lockfile(path) else manifest_versions
+            a, b = reader(path, before), reader(path, after)
+            if a is None or b is None:
+                unread.add(eco)
+                if reader is manifest_versions:
+                    new.append(f"{path}: dependencies not readable")
+                continue
+            if reader is manifest_versions and not any(fnmatch.fnmatchcase(os.path.basename(path), g)
+                                                       for g in MANIFEST_READ):
+                unread.add(eco)         # a manifest manifest_versions does not read (pom.xml, *.csproj, mix.exs …)
+            for name, spec in sorted(b.items()):
+                old = a.get(name)
+                if old != spec:
+                    changed[eco].add(dep_name(name, "pypi"))
+                if reader is lock_versions:
+                    continue
+                if name not in a:
+                    new.append(f"{name} added {dep_majors(spec)[1] or spec or 'unversioned'}")
+                    continue
+                was, now = dep_majors(old), dep_majors(spec)
+                if was[0] is not None and now[0] is not None and now[0] > was[0]:
+                    new.append(f"{name} major {'.'.join(map(str, was[0]))}.x→{now[1]}")
+        for eco in unread:
+            changed.pop(eco, None)
+        self._dep_changes = (list(dict.fromkeys(new)), ecos, changed)
+        return self._dep_changes
+
+    def dep_log(self, path, table, label):
+        """(entry of `table`, argv words, exit code) of a DEP log written by `run_logged.py run`, its reason written
+        when it does not count ((None, None, code)); ("unavailable", argv words, 127) when the tool is not
+        installed."""
+        name, text = os.path.basename(path), read(path)
+        self.source(path)
+        codes = EXIT_LINE.findall(text)
+        code = int(codes[-1][1]) if codes else None
+        cmd = re.findall(r"^run_logged: cmd=(.*?)\s*$", text, re.M)
+        try:
+            argv = shlex.split(cmd[-1]) if cmd else []
+        except ValueError:
+            argv = []
+        if code == 127 or re.search(r"^run_logged: cannot execute ", text, re.M):
+            return "unavailable", argv, 127
+        problem = self.log_problem(path, "prod")
+        if problem and not problem.startswith("exit "):
+            self.reason("UNVERIFIED", f"prod: {name} {problem}", 10)
+            return None, None, code
+        where = re.findall(r"^run_logged: head=(\S+) cwd=(.*?)\s*$", text, re.M)
+        if not where or not self.same_commit(where[-1][0], self.head):
+            self.reason("UNVERIFIED", f"dep: {name} did not run on HEAD {self.head[:12]} (its `run_logged: head=` "
+                                      f"is {(where[-1][0] if where else 'not recorded')[:12]})", 10)
+            return None, None, code
+        top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
+        cwd = os.path.realpath(where[-1][1])
+        if cwd != top and not cwd.startswith(top + os.sep):
+            self.reason("UNVERIFIED", f"dep: {name} ran in {where[-1][1]}, outside the worktree under gate", 10)
+            return None, None, code
+        entry, words = dep_tool(argv, table)
+        if entry is None:
+            self.reason("UNVERIFIED", f"dep: {name} is not a run of a known {label} ({words}: "
+                                      f"{(cmd[-1] if cmd else 'no `run_logged: cmd=` line')[:100]}; gate.md step 7 "
+                                      "lists them)", 10)
+            return None, None, code
+        return entry, words, code
+
+    def dep_evidence(self, parts):
+        """Risk area DEP (gate.md step 7, "Dependency audit"): $EV/prod-DEP-audit[-<eco>].log, a run of a known JSON
+        scanner whose report is parsed (high and critical advisories in the packages the diff adds or changes; an
+        advisory with no severity counts as high), and a licence check, $EV/prod-DEP-licence[-<eco>].log of a known
+        licence tool or $EV/prod-DEP-licence-unavailable.log (a human's licence review). Sets self.dep (receipt.json
+        `dep`) and returns the `dep audit:` text."""
+        new, ecos, changed = self.dep_changes()
+        self.dep = {"scanner": None, "high": None, "critical": None, "licence": None, "log": None}
+        logs = sorted(glob.glob(os.path.join(glob.escape(self.ev), "prod-DEP-audit*.log")))
+        stale = [l for l in logs if not self.fresh(l)]
+        self.stale_area_logs += [os.path.basename(l) for l in stale]
+        scanners, covered, waiting, tools, counted = [], set(), set(), [], []
+        high = critical = unrated = outside = 0
+        hit = []
+        for log in [l for l in logs if l not in stale]:
+            name = os.path.basename(log)
+            entry, words, code = self.dep_log(log, DEP_SCANNERS, "JSON scanner")
+            parts.append(f"{name} sha256 {sha256_file(log)} exit {code if code is not None else '?'}")
+            if entry == "unavailable":
+                tool = dep_tool(words, DEP_SCANNERS)[0]
+                waiting |= set(ecos) if not tool or tool[1] == "*" else tool[1] & set(ecos)
+                tools.append(words[0] if words else name)
+                continue
+            if entry is None:
+                continue
+            narrow = [f for f in entry[4] if any(w == f for w in words)]
+            if narrow:
+                self.reason("UNVERIFIED", f"dep: {name} narrows the scan ({', '.join(narrow)})", 10)
+                continue
+            found = dep_advisories(entry[0], dep_json_docs(read(log)))
+            if isinstance(found, str):
+                self.reason("UNVERIFIED", f"dep: {name}: {found}", 10)
+                continue
+            if found is None:
+                self.reason("UNVERIFIED", f"dep: {name} holds no {entry[0]} JSON report", 10)
+                continue
+            if code and not found:
+                self.reason("UNVERIFIED", f"dep: {name} exited {code} but its report lists no advisory", 10)
+                continue
+            mine = set(ecos) if entry[1] == "*" else entry[1] & set(ecos)
+            covered |= mine
+            scope = None if any(e not in changed for e in mine) else \
+                {n for e in mine for n in changed.get(e, set())}
+            for pkg, sev in found:
+                if sev not in ("critical", "high", "unrated"):
+                    continue
+                if scope is not None and dep_name(pkg, "pypi") not in scope:
+                    outside += 1
+                    continue
+                critical += sev == "critical"
+                high += sev != "critical"
+                unrated += sev == "unrated"
+                hit.append(str(pkg))
+            scanners.append(entry[0])
+            counted.append(name)
+        old = [os.path.basename(l) for l in glob.glob(os.path.join(glob.escape(self.ev), "prod-DEP-[0-9]*.log"))]
+        unavailable = os.path.join(self.ev, "prod-DEP-unavailable.log")
+        if os.path.isfile(unavailable) and self.fresh(unavailable):
+            self.source(unavailable)
+            parts.append(f"prod-DEP-unavailable.log sha256 {sha256_file(unavailable)} (awaiting a human)")
+            waiting |= set(ecos) - covered
+            tools.append("prod-DEP-unavailable.log")
+        if tools:
+            self.wait("prod", "DEP", "prod: evidence unavailable for DEP" +
+                      f" (no audit tool: {', '.join(t for t in tools if not t.endswith('.log')) or 'see the log'})",
+                      10)
+        if not counted and not tools:
+            parts.append("missing for DEP")
+            self.reason("BLOCKED", "prod: evidence missing for DEP", 10)
+            if old:
+                self.reason("UNVERIFIED", f"dep: {', '.join(sorted(old))} is no scan the gate reads: save the "
+                                          "scanner's JSON run as $EV/prod-DEP-audit.log (gate.md step 7)", 10)
+        for eco in sorted(set(ecos) - covered - waiting) if counted else []:
+            self.reason("UNVERIFIED", f"dep: no counted scan covers the {eco} files ({', '.join(ecos[eco][:3])}): run "
+                                      f"its scanner as $EV/prod-DEP-audit-{eco}.log (gate.md step 7)", 10)
+        if high + critical:
+            shown = ", ".join(list(dict.fromkeys(hit))[:6]) + (" …" if len(set(hit)) > 6 else "")
+            self.reason("BLOCKED", f"dep: {high + critical} high/critical advisory(ies) in packages this diff adds or "
+                                   f"changes ({shown})", 10)
+        licence = self.dep_licence(ecos, changed, parts)
+        if counted:
+            self.dep.update(scanner=", ".join(scanners), high=high, critical=critical, log=counted[0])
+        self.dep["licence"] = licence
+        if not counted:
+            audit = "unavailable (no audit tool) — awaiting a human" if tools else "missing"
+        else:
+            audit = f"{', '.join(scanners)} ({', '.join(counted)}): {critical} critical · {high} high in packages " \
+                    "this diff adds or changes" + (f" ({unrated} without a severity, counted as high)" if unrated
+                                                   else "") + \
+                    (f" · {outside} high/critical in packages it does not change (not counted)" if outside else "")
+        return f"{audit} · licence: {licence}"
+
+    def dep_licence(self, ecos, changed, parts):
+        """The licence half of DEP: `checked`, `unavailable` or `missing`, its reasons and hand-offs written."""
+        logs = [l for l in sorted(glob.glob(os.path.join(glob.escape(self.ev), "prod-DEP-licence*.log")))
+                if not l.endswith("-unavailable.log")]
+        stale = [l for l in logs if not self.fresh(l)]
+        self.stale_area_logs += [os.path.basename(l) for l in stale]
+        covered, review, missing_tools, checked = set(), [], [], False
+        for log in [l for l in logs if l not in stale]:
+            name = os.path.basename(log)
+            entry, words, code = self.dep_log(log, DEP_LICENCE_TOOLS, "licence tool")
+            parts.append(f"{name} sha256 {sha256_file(log)} exit {code if code is not None else '?'}")
+            if entry == "unavailable":
+                missing_tools.append(words[0] if words else name)
+                continue
+            if entry is None:
+                continue
+            if code:
+                self.reason("BLOCKED", f"dep: licence check failed ({name} exit {code})", 10)
+                continue
+            mine = set(ecos) if entry[1] == "*" else entry[1] & set(ecos)
+            if entry[4] != "exit":
+                found = dep_licences(entry[0], dep_json_docs(read(log)), read(log))
+                if found is None:
+                    self.reason("UNVERIFIED", f"dep: {name} holds no {entry[0]} licence list", 10)
+                    continue
+                scope = None if any(e not in changed for e in mine) else \
+                    {n for e in mine for n in changed.get(e, set())}
+                review += [f"{pkg} ({lic or 'no licence'})" for pkg, lic in sorted(found.items())
+                           if (scope is None or dep_name(pkg, "pypi") in scope) and (not lic or COPYLEFT.search(lic))]
+            covered |= mine
+            checked = True
+        if review:
+            self.handover_ask(f"needs_human: licence review: {', '.join(review[:12])}" +
+                              (" …" if len(review) > 12 else ""))
+        unavailable = os.path.join(self.ev, "prod-DEP-licence-unavailable.log")
+        why = None
+        if os.path.isfile(unavailable) and self.fresh(unavailable):
+            self.source(unavailable)
+            parts.append(f"prod-DEP-licence-unavailable.log sha256 {sha256_file(unavailable)}")
+            why = next((l.strip() for l in read(unavailable).splitlines() if l.strip()), "no reason given")[:160]
+        if missing_tools:
+            why = (why + "; " if why else "") + f"{', '.join(missing_tools)} not installed"
+        left = sorted(set(ecos) - covered)
+        if why and (left or not checked):
+            self.handover_ask(f"needs_human: licence review: {why}" +
+                              (f" ({', '.join(left)})" if left else ""))
+            return "unavailable"
+        if not checked or left:
+            self.reason("BLOCKED", "dep: no licence check" + (f" for {', '.join(left)}" if left and checked else "") +
+                        ": save $EV/prod-DEP-licence.log from a known licence tool, or "
+                        "$EV/prod-DEP-licence-unavailable.log with the reason (gate.md step 7)", 10)
+            return "missing"
+        return "checked"
+
+    def handover_ask(self, ask):
+        """A needs_human line receipt.json carries under `handover` (journaled, no stop; done_check closes it only
+        by a forge-verified approval)."""
+        if ask not in self.handover:
+            self.handover.append(ask)
 
     # ---- step 10: area evidence -------------------------------------------------------------------
     def area_evidence(self):
         parts, dep, indicative, data_rows = [], "not applicable", [], []
         self.perf_accepted_lines, self.perf_capacity_lines = [], []
         self.stale_area_logs = []
+        self.dep = None
         for area in self.active:
             if area in NO_RUN:
+                continue
+            if area == "DEP":
+                dep = self.dep_evidence(parts)
                 continue
             logs = sorted(glob.glob(os.path.join(glob.escape(self.ev), f"prod-{area}-[0-9]*.log")))
             # A log older than this gate's static.txt belongs to an earlier gate: it is ignored, neither
@@ -5684,24 +6711,12 @@ class Gate:
                     codes = EXIT_LINE.findall(read(log))
                     code = int(codes[-1][1]) if codes else None
                     parts.append(f"{name} sha256 {sha256_file(log)} exit {code if code is not None else '?'}")
-                    if area == "DEP" and code and problem == f"exit {code}":
-                        dep = f"{name} exit {code}"
-                        if self.args.dep_advisories is None:
-                            self.reason("UNVERIFIED", f"dep: the audit exited {code}: give --dep-advisories", 10)
-                        else:
-                            dep += f" · {self.args.dep_advisories} high/critical in added or upgraded packages (declared)"
-                            if self.args.dep_advisories:
-                                self.reason("BLOCKED", f"dep: {self.args.dep_advisories} high/critical advisory(ies)", 10)
-                        continue
                     if problem and problem.startswith("exit "):
                         self.reason("BLOCKED", f"prod: evidence run failed for {area} ({name} {problem})", 10)
                     elif problem:
                         self.reason("UNVERIFIED", f"prod: {name} {problem}", 10)
-                    if area == "DEP":
-                        dep = f"{name} exit {code if code is not None else '?'}"
                     if area == "DATA":
-                        data_rows.append((name, [int(n.replace(",", "").replace("_", "")) for n in
-                                                 DATA_ROWS.findall(read(log))]))
+                        data_rows.append((name, data_table_rows(read(log)), bool(DATA_ROWS.findall(read(log)))))
                     if area == "PERF":
                         text = read(log)
                         if not (all(p.search(text) for p in PERF_NUMBERS) or re.search(r"\bcount=\S", text)) or \
@@ -5715,14 +6730,15 @@ class Gate:
                 self.source(unavailable)
                 parts.append(f"prod-{area}-unavailable.log sha256 {sha256_file(unavailable)} (awaiting a human)")
                 self.wait("prod", area, f"prod: evidence unavailable for {area}", 10)
-                if area == "DEP":
-                    dep = "unavailable (no audit tool) — awaiting a human"
             else:
                 parts.append(f"missing for {area}")
                 self.reason("BLOCKED", f"prod: evidence missing for {area}", 10)
-                if area == "DEP":
-                    dep = "missing"
         self.dep_line = f"dep audit: {dep}"
+        # I3: a package a manifest adds, or a major-version increase, is a human's to approve, whatever the scan says
+        self.new_deps = self.dep_changes()[0]
+        self.new_deps_line = f"new dependencies: {'; '.join(self.new_deps)}" if self.new_deps else None
+        if self.new_deps:
+            self.handover_ask(f"needs_human: approve dependency change: {'; '.join(self.new_deps)}")
         self.area_line = "area evidence: " + (" · ".join(parts) if parts else "none required")
         self.data_volume(data_rows)
         # its own line, so a reviewer's AREA_EVIDENCE block (check_review reads the `area evidence:` line) is never
@@ -5740,9 +6756,11 @@ class Gate:
             if self.perf_capacity_lines else None
 
     def data_volume(self, data_rows):
-        """The volume the DATA run's locks were read at. `data_rows` is [(log name, [rows=<n> values])] of
-        this gate's numbered DATA logs. The log prints `rows=<n>` per migrated table; with a migration or a risky
-        statement in the diff (merge risk DATA `found`), a log set with no `rows=` is UNVERIFIED. When the smallest n
+        """The volume the DATA run's locks were read at. `data_rows` is [(log name, [(table, rows)], bare `rows=`
+        seen)] of this gate's numbered DATA logs. The log states the rows per migrated table (data_table_rows: `rows
+        <table>=<n>`, `table <table> rows=<n>`, or the DB tool's table); a count counts only for a table the diff's
+        changed lines name. With a migration or a risky statement in the diff (merge risk DATA `found`), a log set
+        with no such count is UNVERIFIED. When the smallest n
         is below `data_rehearsal_rows` of .aas/config (default DATA_REHEARSAL_ROWS), the receipt prints
         `lock: not measured at production volume (…)` and merge risk DATA becomes `cannot tell`: a lock taken on a
         few rows says nothing about a large table, so a human merges."""
@@ -5750,12 +6768,23 @@ class Gate:
         if not data_rows:
             return
         need = self.data_rehearsal_rows()
-        counted = [(name, min(rows)) for name, rows in data_rows if rows]
+        changed = "\n".join(t for p, _, _, _, t, _ in self.diff_lines() if p and not lf.is_test(p)).lower()
+
+        def touched(table):
+            return any(re.search(r"(?<![\w$])" + re.escape(t) + r"(?![\w$])", changed)
+                       for t in {table.lower(), table.lower().rsplit(".", 1)[-1]})
+        counted = [(name, min(n for t, n in rows if touched(t))) for name, rows, _ in data_rows
+                   if any(touched(t) for t, _ in rows)]
         if not counted:
             if getattr(self, "risk", {}).get("DATA", ("none",))[0] == "found":
-                self.reason("UNVERIFIED", f"prod: {', '.join(n for n, _ in data_rows)} print no `rows=<n>` for the "
-                                          "migrated tables: the lock each statement takes is read at a volume, which "
-                                          "the log states per table (production.md §2, DATA)", 10)
+                named = sorted({t for _, rows, _ in data_rows for t, _ in rows})
+                bare = any(b for _, _, b in data_rows)
+                self.reason("UNVERIFIED", f"prod: {', '.join(n for n, _, _ in data_rows)} print no `rows=<n>` for the "
+                                          "migrated tables" +
+                                          (f" (counts for {', '.join(named[:4])}, which the diff does not name)"
+                                           if named else " (a bare `rows=<n>` names no table)" if bare else "") +
+                                          ": the lock each statement takes is read at a volume, which the log states "
+                                          "per table as `rows <table>=<n>` (production.md §2, DATA)", 10)
             return
         name, low = min(counted, key=lambda item: item[1])
         if low >= need:
@@ -5842,6 +6871,26 @@ class Gate:
             base = sorted(v for v in found["base"][metric] if v is not None)
             head = sorted(v for v in found["head"][metric] if v is not None)
             b, h = base[len(base) // 2], head[len(head) // 2]
+            if metric != "count":
+                # A timed percentile is a sample: at least PERF_SAMPLES per side, and each side's median absolute
+                # deviation within perf_budget_pct of its median (one outlier does not move a median), else the noise
+                # is as wide as the budget it is read at
+                if min(len(base), len(head)) < PERF_SAMPLES:
+                    self.reason("UNVERIFIED", f"prod: {name}: {metric} needs at least {PERF_SAMPLES} timed samples "
+                                              f"per side (base {len(base)}, head {len(head)}; production.md §2, PERF)",
+                                10)
+                    continue
+                noisy = []
+                for side, v, med in (("base", base, b), ("head", head, h)):
+                    mad = sorted(abs(x - med) for x in v)[len(v) // 2]
+                    if med > 0 and mad / med * 100 > budget:
+                        noisy.append(f"{side} {mad / med * 100:.0f}%")
+                if noisy:
+                    self.reason("UNVERIFIED", f"prod: {name}: {metric} samples vary {', '.join(noisy)} around the "
+                                              f"median (median absolute deviation), more than perf_budget_pct "
+                                              f"{budget:g}%: the noise hides a regression of that size; take more or "
+                                              "steadier samples (production.md §2, PERF)", 10)
+                    continue
             if h <= b * (1 + budget / 100.0) and not (b == 0 and h > 0):
                 continue
             pct = "∞" if b == 0 else f"{(h / b - 1) * 100:.0f}"
@@ -6016,7 +7065,8 @@ class Gate:
         if a.gate_file:
             lines.append(f"gate files (declared): {', '.join(a.gate_file)}")
         lines += [self.store_line] + ([self.store_pre_line] if getattr(self, "store_pre_line", None) else []) + \
-            [self.dep_line, self.area_line] + \
+            [self.dep_line] + ([self.new_deps_line] if getattr(self, "new_deps_line", None) else []) + \
+            [self.area_line] + \
             ([self.stale_area_line] if getattr(self, "stale_area_line", None) else []) + \
             [self.perf_budget_line] + \
             ([self.perf_line] if self.perf_line else []) + \
@@ -6055,7 +7105,6 @@ def main(argv):
     parser.add_argument("--role", action="append", default=[])
     parser.add_argument("--gate-file", action="append", default=[])
     parser.add_argument("--scope-add", action="append", default=[])
-    parser.add_argument("--dep-advisories", type=int)
     parser.add_argument("--proof-not-needed")
     parser.add_argument("--visual-pair", action="append", default=[])
     parser.add_argument("--coverage")
@@ -6064,6 +7113,7 @@ def main(argv):
     parser.add_argument("--sec001-confirmed", action="append", default=[])
     parser.add_argument("--sec002-confirmed", action="append", default=[])
     parser.add_argument("--data002-set-aside", action="append", default=[])
+    parser.add_argument("--guard001-set-aside", action="append", default=[])
     parser.add_argument("--ci-run", action="append", default=[])
     parser.add_argument("--runs")
     parser.add_argument("--runs-register")
@@ -6116,6 +7166,7 @@ def main(argv):
         gate.oracle()
         gate.mutation()
         gate.file_kills()
+        gate.flaky_singles()
         gate.area_evidence()
         gate.coverage()
         result, receipt = gate.build()
@@ -6138,6 +7189,7 @@ def main(argv):
                    "declared": declared, "merge_risk": {k: {"result": r, "evidence": e} for k, (r, e) in gate.risk.items()},
                    "needs_human": {"direct_exit": gate.direct, "handover": gate.handover},
                    "waiting": getattr(gate, "waiting", []),
+                   "dep": getattr(gate, "dep", None), "new_deps": getattr(gate, "new_deps", []),
                    "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                   handle, indent=1)
         handle.write("\n")

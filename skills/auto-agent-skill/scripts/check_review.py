@@ -3,7 +3,7 @@
 
 Usage:
   check_review.py check --answer FILE --run-dir DIR --diff NUMBERED_DIFF --receipt FILE --spec FILE --request FILE
-                        --mechanical N --prompt FILE --plan FILE [--request-ref FILE]... [--signatures FILE]
+                        [--mechanical N] --prompt FILE --plan FILE [--request-ref FILE]... [--signatures FILE]
                         --journal FILE [--derived-signatures FILE] [--callers FILE]
                         [--previous FILE ... --prior-findings FILE [--prior N]] [--proof-dir DIR]
                         [--images-answer FILE --images-run-dir DIR --images-prompt FILE] [--visual-mismatch REASON]
@@ -41,7 +41,11 @@ defines.
     `review-w<wave>-r<round>-<agent>[-retry].out`. A run that did not
     exit 0 is TRANSPORT (`run_exit`). `effort` is the reasoning effort that
     command line shows (`--reasoning-effort`/`--effort`; `default` without
-    one); a value under `low` or unknown, or any effort on `agy`, is exit 2.
+    one); a value under `low` or unknown, or any effort on `agy`, is exit 2,
+    and so is a Claude or Grok call (images included) under the task's
+    effort, check_plan.effort_needed (`high` on M and L or with a SEC,
+    DATA or AUTH area, else `medium`), `low` aside (below). --mechanical
+    is required on M and L only (XS and S read no `effective`: null).
     An answer produced at `low` is never a seat (no call is made at low; a
     timeout is retried at medium): with no blocking finding it is TRANSPORT (`class` `low_effort`,
     never re-asked; `inconclusive` says to seat another provider where
@@ -184,13 +188,11 @@ defines.
     a severity P0|P1|P2, a description; a P0/P1 located inside a hunk. An
     issue and a checklist `yes` of the same category at the same start line
     are one finding (heaviest severity, the issue's description kept).
-    A P2 whose description (or an `AC-n` category) names an AC id, a path
-    of the plan's `files_to_change`, `red_signal` or the text of a planned
-    red_signal, or a user-visible behaviour (check_plan.p2_promotes, with
-    USER_VISIBLE_WORDS: the plan convergence's own rule) is a P1
-    (`promoted_from: P2`, `promoted_by`), checked and adjudicated as one. So
-    is a documentation PLAN-OMISSION (P2) whose evidence names any of these
-    other than the omitted documentation file itself.
+    A P2 whose description, proposed fix or category states a defect
+    (check_plan.p2_promotes, DEFECT_SIGNALS: the plan convergence's own rule)
+    is a P1 (`promoted_from: P2`, `promoted_by`), checked and adjudicated as
+    one. So is a documentation PLAN-OMISSION (P2) whose evidence states one
+    or names an AC id, the oracle or the red_signal.
   - Every changed production file is looked at: a passing answer must cite,
     somewhere in its evidence (answers, scores, issues, prior), one line of
     each production file the diff changes (gate_receipt.is_production with
@@ -287,6 +289,8 @@ BEHAVIOUR-CHANGE, SPEC-DRIFT, PROD-UNDECLARED, SCOPE-HARD, one citing a
 hard-tier or human-only file of that line, a UI-VISUAL finding when the
 passing seat did not view the images) makes the result REWORK at once;
 otherwise `adjudicate` lists the exact `issue_id`s the adjudicator answers.
+A REWORK holding a verified SPEC-DRIFT once the task's one re-plan is spent
+(replan_used) adds its question to `needs_human` (review.md §11).
 With --adjudication (and --rebuttal, the answers to its REBUTs; left out,
 none is withdrawn) it computes which findings survive: a finding is removed
 only by a REBUT with a verified citation followed by a WITHDRAW. Each file is
@@ -496,6 +500,22 @@ def effort_of(cmdline):
     return found.strip().lower()
 
 
+def effort_rule(cmdline, tier, plan_text):
+    """The call's effort is at least check_plan.effort_needed of the plan and the receipt's tier (`high` on M and L or
+    with a SEC, DATA or AUTH area; `medium` on XS and S otherwise): check_plan.effort_short, one rule. Else exit 2."""
+    rules = sibling("check_plan")
+    if not (hasattr(rules, "effort_needed") and hasattr(rules, "effort_short")):
+        raise BadInput("check_plan.py has no effort_needed/effort_short: the call's effort cannot be checked")
+    blocks = PLAN_BLOCK.findall(plan_text or "")
+    try:
+        plan = json.loads(blocks[0]) if len(blocks) == 1 else None
+    except ValueError:
+        plan = None
+    short = rules.effort_short(cli_name(cmdline), cli_args(cmdline)[1:], rules.effort_needed(plan, tier))
+    if short:
+        raise BadInput(short)
+
+
 def locked_paths(receipt):
     """Hard-tier and human-only paths of the receipt's `locked files:` line. Fail closed: no line, or an entry that
     does not parse, is exit 2."""
@@ -658,7 +678,7 @@ class Context:
         self.repo, self.base, self.rev = args.repo, args.base, getattr(args, "head", None) or "HEAD"
         self.images, self.inactive = [], {}       # inactive: known items of areas the task does not have
         self.sent_evidence = None                 # `check`: the AREA_EVIDENCE text the prompt sent
-        self.promotion, self.context = Promotion(self.plan), []     # P2 promotion; the not-covered sentences
+        self.promotion, self.context = Promotion(), []     # P2 promotion; the not-covered sentences
         self.proof_dir = args.proof_dir
         if args.proof_dir:
             if not os.path.isdir(args.proof_dir):
@@ -1071,10 +1091,9 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
                 problems.append(f"{name}: {why}")
             severity, promoted = ids[name], None
             if name == "PLAN-OMISSION" and ok and all(d.split(":")[0].lower().endswith(DOC_EXT) for k, d in cites if k in ("hunk", "file1")):
-                # a documentation omission is a P2, unless it names an AC, the red_signal, a user-visible behaviour
-                # or another planned file (review.md §5, §7): then it is a P1 like any other promoted P2
-                docs = {d.rsplit(":", 1)[0] for k, d in cites if k in ("hunk", "file1")}
-                promoted = ctx.promotion.reason(evidence, skip=docs)
+                # a documentation omission is a P2, unless it names an AC, the oracle or the red_signal, or states
+                # a defect (review.md §5, §7): then it is a P1 like any other promoted P2
+                promoted = ctx.promotion.reason(evidence, omission=True)
                 severity = "P1" if promoted else "P2"
             item = {**finding(name, severity, where if ok else "not located", ok), "evidence": str(evidence)[:600]}
             if promoted:
@@ -1140,8 +1159,7 @@ def check_answer(args, ctx, block, ids, problems, visual=None, raised=None):
             problems.append(f"{name}: severity must be P0, P1 or P2")
             severity = "P1"
         promoted = None
-        if severity == "P2":                  # review.md §7: a P2 that names what the task promised is a P1
-            # the description, the proposed fix and the category, as check_plan.p2_promotes reads them
+        if severity == "P2":                  # review.md §7: a P2 that states a defect is a mislabelled P1
             promoted = ctx.promotion.reason(str(entry.get("description", "")),
                                             proposed_fix=entry.get("proposed_fix"), category=category)
             severity = "P1" if promoted else severity
@@ -1424,6 +1442,7 @@ def images_entry(args, ids, agent, review):
     if effort == LOW_EFFORT:      # a low-effort answer is transport, never a seat's answer
         raise BadInput(f"the image-only run {args.images_run_dir} ran at low effort: it is no answer (review.md §8); "
                        f"{hint}")
+    effort_rule(cmdline, args.tier_read, args.plan_text)
     return answers[0], name, hashlib.sha256(data).hexdigest(), effort
 
 
@@ -1625,6 +1644,8 @@ def run_check(args):
     # changes production code); G1-G7 above
     args.standards = [] if tier == "S" else xs_standards(required) if tier == "XS" else STANDARDS
     args.no_scores = not args.standards
+    if args.mechanical is None and tier not in ("XS", "S"):    # review.md §9: `effective` is read on M and L only
+        raise BadInput(f"tier {tier}: --mechanical (mech_score.py's `mechanical`) is required")
     if args.visual_mismatch is not None and ("UI-VISUAL" not in ids or len(args.visual_mismatch.strip()) < 8):
         raise BadInput("--visual-mismatch takes what the image shows instead, and is for a task with the UI area")
     if args.ext_pay_requested is not None and ("STORE-EXT-PAY" not in ids or not ctx.quoted(args.ext_pay_requested)):
@@ -1665,6 +1686,9 @@ def run_check(args):
     named = answer_name(args.answer, "review", agent, args.run_dir)
     first = first_check(args, agent, named)
     effort = effort_of(run)
+    if effort != LOW_EFFORT:     # reviewers.md, effort by risk (a low answer is transport, below)
+        effort_rule(run, tier, ctx.plan)
+    args.tier_read, args.plan_text = tier, ctx.plan
     visual = images_file = images_sha = images_effort = images_prompt_sha = None
     if args.images_answer:
         visual, images_file, images_sha, images_effort = images_entry(args, ids, agent, named)
@@ -2244,6 +2268,13 @@ def run_merge(args):
             needs.insert(0, f"review the diff — only {stand_in_pass.get('agent') or 'the independent seat'} "
                             "reviewed it (stand-in seated)")
         needs += [item for seat in seats for item in seat["needs_human"] if item not in needs]
+    drift = [f for f in rework if f.get("id") == "SPEC-DRIFT"] if result == "REWORK" else []
+    if drift and replan_used(args.journal):
+        # review.md §11: the one re-plan is used, so a verified SPEC-DRIFT goes to the human as a question
+        quote = re.search(r'"([^"]{3,})"', str(drift[0].get("evidence", "")))
+        needs.append("spec drift after the one re-plan — which reading of the request is meant"
+                     + (f': "{quote.group(1)[:200]}"' if quote else "") + "? (station 0 resumes with the answer)")
+        note = "SPEC-DRIFT again after the one re-plan: write the needs_human question and stop (review.md §11)"
     viewers = [name for name, seat in by.items() if seat.get("ui_visual") == "viewed" and not seat.get("stand_in")]
     ui = "not applicable" if all(seat.get("ui_visual") == "n/a" for seat in seats) else (", ".join(viewers) or "none")
     merged = {
@@ -2461,36 +2492,23 @@ def context_sentences(spec_text):
 
 
 class Promotion:
-    """review.md §7, `issues`: an open P2 is a blocking P1 when its description names an AC id, a file of the plan's
-    `files_to_change`, the red_signal (the word, or a planned red_signal's text) or a user-visible behaviour word
-    (check_plan.USER_VISIBLE_WORDS). The rule is check_plan.p2_promotes, the one the plan's convergence applies (one
-    rule, never a copy); it is loaded only when there is a P2 to grade, and its absence is exit 2."""
+    """review.md §7, `issues`: an open P2 that states a defect (check_plan.p2_promotes, DEFECT_SIGNALS: the plan
+    convergence's own rule, one rule never a copy) is a mislabelled, blocking P1. A documentation PLAN-OMISSION stays
+    P1 also when its evidence names an AC id, the oracle or the red_signal (check_plan.AFFECTS, review.md §5). The rule
+    is loaded only when there is a P2 to grade; its absence is exit 2."""
 
-    def __init__(self, plan_text):
-        blocks = PLAN_BLOCK.findall(plan_text or "")
-        try:
-            contract = json.loads(blocks[0]) if len(blocks) == 1 else {}
-        except ValueError:
-            contract = {}
-        contract = contract if isinstance(contract, dict) else {}
-        self.files = [e["path"].strip() for e in contract.get("files_to_change") or []
-                      if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].strip()]
-        self.signals = [t["red_signal"] for t in contract.get("red_green_tests") or []
-                        if isinstance(t, dict) and isinstance(t.get("red_signal"), str) and t["red_signal"].strip()]
-
-    def reason(self, text, skip=(), proposed_fix=None, category=None):
-        """Why a P2 with this description (and proposed fix and category) is a P1 (None: it stays P2). `skip`: paths
-        not counted (a documentation PLAN-OMISSION's own file). The whole rule, normalisation included (AC ids
-        however written, `./` and backslash paths, base names, a red_signal in any case and spacing, user-visible
-        verbs), is check_plan.p2_promotes: one rule, never a copy. A p2_promotes without proposed_fix and category
-        is exit 2."""
-        rule = getattr(sibling("check_plan"), "p2_promotes", None)
+    def reason(self, text, proposed_fix=None, category=None, omission=False):
+        """Why a P2 with this description (proposed fix, category) is a P1, or None: it stays P2."""
+        rules = sibling("check_plan")
+        rule, names = getattr(rules, "p2_promotes", None), getattr(rules, "AFFECTS", None)
         params = inspect.signature(rule).parameters if rule is not None else {}
-        if rule is None or "proposed_fix" not in params or "category" not in params:
-            raise BadInput("check_plan.py has no p2_promotes(description, files, red_signals, proposed_fix, category) "
+        if rule is None or names is None or "proposed_fix" not in params or "category" not in params:
+            raise BadInput("check_plan.py has no p2_promotes(description, proposed_fix, category) and AFFECTS "
                            "(the P2 promotion rule): a P2 finding cannot be graded")
-        return rule(str(text or ""), [p for p in self.files if p not in skip], self.signals,
-                    proposed_fix=str(proposed_fix) if proposed_fix else None, category=str(category) if category else None)
+        why = rule(str(text or ""), proposed_fix=str(proposed_fix) if proposed_fix else None,
+                   category=str(category) if category else None)
+        found = names.search(rules.promotion_text(text)) if omission and not why else None
+        return why or (f"names {found.group(0)}" if found else None)
 
 
 def file_changes(text):
@@ -2637,6 +2655,15 @@ def journal_lines(path):
     if lines_of is None:
         raise BadInput("_journal.py has no lines_of: the journal cannot be split as the other scripts split it")
     return lines_of(journal_text(path))
+
+
+def replan_used(path):
+    """review.md §11: the task's one re-plan is spent — the journal holds a second `plan_approved:` or an earlier
+    `audit_rework:` naming SPEC-DRIFT."""
+    bp = builder()
+    entries = bp.journal_entries(journal_lines(path))
+    return sum(p == "plan_approved" for p, _ in entries) >= 2 or any(
+        p == "audit_rework" and "SPEC-DRIFT" in str(t) for p, t in entries)
 
 
 def journal_text(path):
@@ -3033,7 +3060,8 @@ def main(argv):
                        ("--receipt", "the gate receipt"), ("--spec", "the SPEC block file (one `AC-n:` line per AC)"),
                        ("--request", "the REQUEST block file (request, steer and unblocked lines)")):
         check.add_argument(flag, required=True, metavar="FILE", help=text)
-    check.add_argument("--mechanical", required=True, type=int, metavar="N", help="the `mechanical` value mech_score.py printed")
+    check.add_argument("--mechanical", type=int, metavar="N",
+                       help="the `mechanical` value mech_score.py printed (tier M and L; not read on XS and S)")
     check.add_argument("--run-dir", required=True, metavar="DIR",
                        help="the run directory of the call: its out.log must be --answer byte for byte, its exit 0")
     check.add_argument("--images-run-dir", metavar="DIR", help="the run directory of the image-only call (with --images-answer)")

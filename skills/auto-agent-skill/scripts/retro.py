@@ -35,6 +35,11 @@ Output: markdown (or JSON with --json): a first line
 `Friction: <n> items, <m> min, <c> calls (<j> journals)`, then counts,
 minutes and calls by kind and by the skill file or script an item names,
 then the top 10 items by cost, each with the task slugs it occurred in.
+When a journal has its `<slug>.metrics.jsonl` (next_step.py), a last
+section "Per tier" totals them by the task's tier (budget.task_tier; `?`
+before the tier is known): tasks, agent turns, read bytes, active and run
+minutes, invocations, as `budget.py --stations` counts them per station
+(JSON: `by_tier`).
 Every output line passes through the credential list of _secrets.py and
 the SEC-002 rule (_secrets.secret_spans: the value a secret-like name is given,
 quoted or not); a hit becomes `[REDACTED]` (a text _secrets.has_secret_value
@@ -56,7 +61,7 @@ import math
 import os
 import re
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -237,6 +242,31 @@ def journals(args):
     return found
 
 
+def tier_costs(path, now, table):
+    """Add the metrics of the journal at `path` (budget.station_report) to `table` under its tier; no metrics file,
+    nothing."""
+    if not os.path.isfile(budget.metrics_path(path)):
+        return
+    _, costs, _ = budget.station_report(path, now)
+    try:
+        tier = budget.task_tier(path, budget.parse(budget.read_journal(path)))[0]
+    except budget.BadInput:
+        tier = None
+    row = table.setdefault(tier or "?", {"tasks": 0, "turns": 0, "read_bytes": 0, "active": 0.0, "run": 0.0,
+                                         "invocations": 0})
+    row["tasks"] += 1
+    for c in costs.values():
+        for field in ("turns", "read_bytes", "active", "run", "invocations"):
+            row[field] += c[field]
+
+
+def by_tier(table):
+    order = list(budget.TIERS) + ["?"]
+    return [dict(tier=t, active_min=round(r["active"] / 60, 1), run_min=round(r["run"] / 60, 1),
+                 **{k: r[k] for k in ("tasks", "turns", "read_bytes", "invocations")})
+            for t, r in sorted(table.items(), key=lambda kv: order.index(kv[0]))]
+
+
 def summarise(items, count):
     total_min = sum(i["minutes"] for i in items)
     total_calls = sum(i["calls"] for i in items)
@@ -281,6 +311,11 @@ def markdown(s):
         what = g["what"].replace("|", "\\|") + (f" — fix: {g['fix']}".replace("|", "\\|") if g["fix"] else "")
         lines.append(f"| {n} | {g['kind']} | {g['file']} | {what} | {g['count']} | {g['minutes']} | {g['calls']} | "
                      f"{', '.join(g['tasks'])} |")
+    if s.get("by_tier"):
+        lines += ["", "## Per tier", "", "| Tier | Tasks | Turns | Read bytes | Active min | Run min | Invocations |",
+                  "|---|---|---|---|---|---|---|"]
+        lines += [f"| {r['tier']} | {r['tasks']} | {r['turns']} | {r['read_bytes']} | {r['active_min']} | "
+                  f"{r['run_min']} | {r['invocations']} |" for r in s["by_tier"]]
     return "\n".join(clean(line) for line in lines) + "\n"
 
 
@@ -306,16 +341,19 @@ def main(argv):
             paths.append(arg)
     if not paths:
         raise BadInput("name at least one journal or directory")
-    items, count = [], 0
+    items, count, tiers, now = [], 0, {}, datetime.now(timezone.utc)
     for path, required in journals(paths):
         found = journal_items(path, required)
         if found is None:
             continue
         count += 1
         items += [i for i in found if since is None or i["time"] >= since]
+        tier_costs(path, now, tiers)
     if not count:
         raise BadInput("no task journal found")
     s = summarise(items, count)
+    if tiers:
+        s["by_tier"] = by_tier(tiers)
     if as_json:
         text = clean(json.dumps(deep_clean(dict(s, by_kind=dict(s["by_kind"]), by_file=dict(s["by_file"]))),
                                 indent=1)) + "\n"

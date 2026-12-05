@@ -55,7 +55,9 @@ check      one challenger answer, plan.md section 5. The answer file is named
            NEEDS_DECISION, MALFORMED, TRANSPORT (a run that exited non-zero,
            or an empty answer). --previous (from round 2) names the issues
            still open; --no-search-tool with --callers holds PLAN-COMPLETENESS
-           to that file's commands and counts. Save it as
+           to that file's commands and counts, each heading's git grep run
+           again on the base (caller_count). A Claude or Grok run under
+           effort_needed (high on M and L) is exit 2. Save it as
            $EV/plan-check-w<wave>-r<round>-<agent>[-retry].json.
 merge      plan.md sections 6 and 7 on one or two check outputs and the
            selfcheck of the same plan: the round's result, conditions, open
@@ -269,20 +271,28 @@ VI_ONLY = set(ch for ch in VI_LETTERS if ord(ch) > 0xff)   # Vietnamese letters 
 # thêm, sửa, này, như, phải, cũng, nếu, thì, là, và, các, một); mostly_vietnamese counts them against ENGLISH_STOP
 VI_FUNCTION = frozenset("""khong duoc cho cua nhung voi them sua nay nhu phai cung neu thi la va cac mot""".split())
 FOR_HUMAN = re.compile(r"^for the human\b")
-# plan.md section 6: a P2 whose description names user-visible behaviour is P1 (check_review.py imports these too)
-USER_VISIBLE_WORDS = (
-    r"user[- ]visible", r"user[- ]facing", r"visible to (?:the )?users?", r"(?:the )?users? (?:sees?|will see|would see)",
-    r"UI", r"UX", r"screens?", r"pages?", r"buttons?", r"labels?", r"dialogs?", r"modals?", r"toasts?", r"banners?",
-    r"notifications?", r"error messages?", r"messages? shown", r"tooltips?", r"menus?", r"layout", r"wording",
-    r"copy text", r"icons?", r"colou?rs?", r"fonts?", r"dark mode", r"theme", r"accessibility", r"a11y",
-    r"screen ?readers?", r"keyboard", r"focus (?:order|ring)", r"locale", r"translations?", r"i18n", r"l10n",
-    r"displayed", r"rendered", r"shown to", r"emails? (?:sent|to the user)", r"status codes?", r"HTTP status",
-    r"response (?:body|shape|format)", r"exit codes?", r"CLI output", r"printed to the user", r"user[- ]input",
-    r"form fields?", r"input fields?", r"displays", r"shows? (?:[\w'-]+ ){0,5}to (?:the |a |our |end )?users?",
-    r"prints", r"output text", r"(?:returns?|responds? with|answers?) (?:an? |the )?(?:HTTP |status )?[1-5]\d\d",
-    r"users? (?:gets?|got|hits?|receives?|experiences?|sees?|saw|face|faces)", r"crash(?:es|ed|ing)?", r"hangs",
-    r"freezes", r"froze", r"displayed wrong(?:ly)?", r"status (?:code )?[1-5]\d\d")
-USER_VISIBLE = re.compile(r"(?i)(?<![\w/.-])(?:" + "|".join(USER_VISIBLE_WORDS) + r")(?![\w/-]|\.\w)")
+# review.md §"Severity" (plan.md section 6 points there): a P2 that states one of these defects is a mislabelled P1;
+# nothing else promotes a P2 (check_review.py imports this through p2_promotes)
+DEFECT_SIGNALS = (
+    r"crash(?:es|ed|ing)?", r"panics?", r"segfaults?", r"hangs?", r"freez(?:es|ing)", r"froze", r"infinite loop",
+    r"(?:unhandled |uncaught )?exceptions?(?! (?:of|to)\b)", r"tracebacks?", r"null (?:pointer|dereference)", r"TypeError",
+    r"data loss", r"los(?:es?|ing|t) (?:the |user |their |its )?(?:data|records?|rows?|writes?|updates?)",
+    r"corrupt(?:s|ed|ion|ing)?", r"wrong (?:results?|values?|outputs?|totals?|answers?|amounts?|counts?|prices?)",
+    r"incorrect(?:ly)?", r"miscalculat\w*", r"off[- ]by[- ]one", r"regress(?:es|ed|ions?)",
+    r"silently (?:fails?|ignores?|drops?|swallows?|discards?)", r"fails? silently", r"breaking change",
+    r"breaks? (?:the |existing |every |all )?(?:build|callers?|clients?|compatibility|backward|tests?|API|contract)",
+    r"security", r"vulnerab\w*", r"exploit\w*", r"injection", r"XSS", r"CSRF", r"SSRF", r"path traversal",
+    r"auth(?:entication|orization)? bypass", r"privilege escalation", r"leak(?:s|ed|ing|age)?",
+    r"race(?: condition)?s?", r"data races?", r"deadlocks?", r"WCAG", r"(?:insufficient|low|poor|failing) contrast",
+    r"contrast (?:ratio |is )?(?:fails?|failures?|too low|below)", r"keyboard (?:traps?|failures?|"
+    r"inaccessible|unreachable|users? cannot)", r"not (?:reachable|operable) (?:by|with|from) (?:the )?keyboard",
+    r"AC-(?:\d+|NFR-[A-Z]+) (?:fails|failed|is (?:not met|unmet|broken|violated)|regresses|no longer holds)",
+    r"(?:fails|breaks|violates|does not (?:meet|satisfy)|contradicts) AC-(?:\d+|NFR-[A-Z]+)",
+    r"(?:oracle|red_signal) (?:never|cannot|can't|does not|would not) (?:fails?|go(?:es)? red|appears?)")
+DEFECT = re.compile(r"(?i)(?<![\w/.-])(?:" + "|".join(DEFECT_SIGNALS) + r")(?![\w/-])")
+# "no security impact", "not a data loss issue": a defect word that says the defect is absent
+NO_DEFECT = re.compile(r"(?i)\b(?:no|not an?|without|zero)\s+(?:[\w-]+\s+){0,3}?(?:impact|issue|risk|concern|problem|"
+                       r"implication|effect)s?\b")
 # gate.md step 7: where a test `cmd` comes from: a machine-readable source of the repo, or the toolchain's default
 CMD_SOURCE_FILES = re.compile(r"(?:^|/)(?:package\.json|deno\.jsonc?|[Mm]akefile|GNUmakefile|[Jj]ustfile|\.justfile|"
                               r"Taskfile(?:\.dist)?\.ya?ml|[^/]+\.mk|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|pom\.xml|build\.sbt|"
@@ -379,6 +389,7 @@ GUARD_CONDITION = "no behaviour change"
 VAGUE_CONDITIONS = {"fails", "fail", "passes", "pass", "red", "green", "works", "it works", "it fails", "broken",
                     "fixed", "ok", "error", "test fails", "test passes"}
 SEARCH_WORDS = re.compile(r"(?i)\b(git grep|grep|rg|ripgrep|ag|ack|searched|search|find)\b")
+# what a documentation PLAN-OMISSION may not name and still be lowered to P2 (review.md §5)
 AFFECTS = re.compile(r"\bAC-(?:\d+|NFR-[A-Z]+)\b|(?i:\boracle\b|\bred_signal\b)")
 ANSWER_NAME = re.compile(r"^plan-w(\d+)-r(\d+)-([A-Za-z0-9_.]+?)(-retry)?\.out$")
 QUESTION = re.compile(r"^\s*(Q\d+):\s*(.+?)\s*((?:\|\s*\(\d+\)\s*[^|]+)+)$", re.S)
@@ -1033,21 +1044,25 @@ def risk_entries(plan):
             if not isinstance(screens, list) or not screens:
                 errors.append("risk_areas UI: an active UI area lists every touched screen and its states as "
                               "`\"screens\": [{\"screen\": \"<name>\", \"states\": [\"with-data\", …]}]` (a "
-                              "non-empty list; name of A-Za-z0-9._-, states of " + ", ".join(UI_STATES) + ")")
+                              "non-empty list; any one-line name, states of " + ", ".join(UI_STATES) + ")")
             else:
-                seen_screens = set()
+                slug = getattr(GR, "screen_slug", None)    # ui.md §"How to capture": files and checks use this key
+                if slug is None:
+                    raise BadInput("gate_receipt.py has no screen_slug(name): the UI screens cannot be checked")
+                seen_screens = {}
                 for item in screens:
                     name = item.get("screen") if isinstance(item, dict) else None
                     states = item.get("states") if isinstance(item, dict) else None
-                    if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]+", name)) or not (
-                            isinstance(states, list) and states and all(x in UI_STATES for x in states)):
-                        errors.append(f"risk_areas UI: screens entry {item!r:.60} is not {{\"screen\": \"<name of "
-                                      "A-Za-z0-9._->\", \"states\": [<" + "|".join(UI_STATES) + ">, …]}} with at "
-                                      "least one state")
-                    elif name.lower() in seen_screens:
-                        errors.append(f"risk_areas UI: screen {name!r} is listed twice in `screens`")
+                    key = slug(name) if isinstance(name, str) and name.strip() and "\n" not in name else ""
+                    if not key or not (isinstance(states, list) and states and all(x in UI_STATES for x in states)):
+                        errors.append(f"risk_areas UI: screens entry {item!r:.60} is not {{\"screen\": \"<one-line "
+                                      "name>\", \"states\": [<" + "|".join(UI_STATES) + ">, …]}} with at least one "
+                                      "state")
+                    elif key.lower() in seen_screens:
+                        errors.append(f"risk_areas UI: screen {name!r} is listed twice in `screens` (file key {key!r}, "
+                                      f"as {seen_screens[key.lower()]!r})")
                     else:
-                        seen_screens.add(name.lower())
+                        seen_screens[key.lower()] = name
         if area == "API" and "published" in entry:   # gate_receipt: a removed field on an exported type
             published = entry.get("published")
             found = re.match(r"^(yes|no)\s*(?:—|--|-)\s*(\S.*)$", published.strip(), re.S) \
@@ -2056,7 +2071,14 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
     alternatives = obj_list(plan.get("alternatives_rejected"))
     good_alt = [a for a in alternatives if nonempty(a.get("design")) and nonempty(a.get("why_lost"))]
     if len(good_alt) != len(as_list(plan.get("alternatives_rejected"))):
-        c.fail("alternatives", "each alternatives_rejected entry is {\"design\", \"why_lost\"}, both non-empty")
+        c.fail("alternatives", "each alternatives_rejected entry is {\"design\", \"why_lost\", \"decision\"}, all "
+               "non-empty")
+    decided = {m.group(1) for e in entries if e[1] == "decision" for m in [re.match(r"\s*(Q\d+)\b", e[2])] if m}
+    for a in good_alt:                     # plan.md section 2: a rejected design is a choice, recorded and recounted
+        qid = a.get("decision").strip() if isinstance(a.get("decision"), str) else ""
+        if qid not in decided:
+            c.fail("alternatives", f"alternatives_rejected {str(a.get('design'))[:60]!r}: `decision` names no "
+                   f"`decision: Q<n> …` line of the journal ({qid or 'missing'})")
     if tier == "L" or plan.get("tier") == "L":
         if not good_alt:
             c.fail("alternatives", "a tier L plan needs at least one alternatives_rejected entry")
@@ -2151,12 +2173,20 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
         # a sentence mostly in Vietnamese, not a reproduction step, is a request on every tier: an AC traces
         # it, or it is settled as any request (`out of scope per`, a challenger's quote); never `context`
         viet = not alien and not in_repro and mostly_vietnamese(nc["sentence"])
+        # tiers XS and S: no challenger reads the plan, so a `when`/`if` sentence outside `Steps to reproduce` is a
+        # request: an AC traces it (or `restates` one), or it is listed `— for the human` (plan.md section 4)
+        cond_ask = WHEN_IF.search(nc["sentence"]) if effective in ("XS", "S") and not in_repro else None
         if FOR_HUMAN.match(nc["why"]):
-            if alien:
+            if alien or cond_ask:
                 for_human.append({"sentence": nc["sentence"], "why": nc["why"]})
             else:
                 c.fail("not-covered", "`for the human`: only for a request mostly in a language other than English or "
-                       f"Vietnamese: {nc['sentence'][:80]!r}")
+                       f"Vietnamese, or a `when`/`if` sentence on tier XS or S: {nc['sentence'][:80]!r}")
+            continue
+        if cond_ask:
+            c.fail("not-covered", f"tier {effective}, a sentence holding {cond_ask.group(1)!r} outside `Steps to "
+                   "reproduce`: a request no challenger reads, traced by an AC or listed `— for the human`: "
+                   f"{nc['sentence'][:80]!r}")
             continue
         label = CONTEXT_WHY.match(nc["why"])
         if label:
@@ -2174,9 +2204,6 @@ def selfcheck(plan, raw, spec, entries, repo, ref_texts, ev, diff_files=None, jo
                 problem = "it is under an `Expected …` label: what the user expects is a request, never context"
             if not problem and label.group(1) == "conditional" and not cond:
                 problem = "`conditional` is only for a sentence holding `when` or `if`"
-            if not problem and cond and effective in ("XS", "S") and label.group(1) != "conditional":
-                problem = (f"it holds {cond.group(1)!r}: on tier {effective} write it `context (conditional)`, so the "
-                           "reviewer's SPEC-DRIFT evidence must quote it as context (review.md), or trace it by an AC")
             if problem:
                 c.fail("not-covered", f"`context ({label.group(1)})`: {problem}; a sentence "
                        f"that asks for something is traced or settled as any other: {nc['sentence'][:80]!r}")
@@ -2343,9 +2370,9 @@ def context_problem(sentence, tier=None, quoted=False, repro=False, foreign=Fals
     """Why a `not covered: "<s>" — context (…)` sentence is not context (None: it is): a request word, a leading
     verb that asks for a change, an imperative (a sentence under a `Steps to reproduce` label, `repro`, may start
     with one that is not a CHANGE_VERBS word), a question or an exclamation; any sentence of a request mostly in
-    another language (`foreign`). `when` and `if` are allowed on tiers XS and S (as `context (conditional)`, which
-    the reviewer quotes); on M and L (and an unknown tier) only once a challenger's PLAN-SPEC evidence quotes it as
-    context (`quoted`)."""
+    another language (`foreign`). `when` and `if`: on tiers XS and S only under `Steps to reproduce` (cmd_selfcheck
+    refuses the rest first); on M and L (and an unknown tier) only once a challenger's PLAN-SPEC evidence quotes it
+    as context (`quoted`)."""
     if foreign:
         return ("the request is mostly in a language other than English or Vietnamese: every sentence of it is a "
                 "request (an AC, `out of scope per`, a challenger's quote, or `for the human`)")
@@ -2368,8 +2395,7 @@ def context_problem(sentence, tier=None, quoted=False, repro=False, foreign=Fals
 
 
 def conditional_context(spec_text):
-    """The `not covered: "<s>" — context (…)` sentences of a spec: line that hold `when` or `if` (on XS and S they
-    read `context (conditional)`). The reviewer's SPEC-DRIFT evidence quotes EVERY context sentence on
+    """The `not covered: "<s>" — context (…)` sentences of a spec: line that hold `when` or `if`. The reviewer's SPEC-DRIFT evidence quotes EVERY context sentence on
     every tier (review.md; check_review.py reads them with parse_spec and adds this subset)."""
     spec = parse_spec(spec_text) if isinstance(spec_text, str) else spec_text
     return [nc["sentence"] for nc in spec.get("not_covered", []) if nc.get("sentence") and nc.get("why")
@@ -2391,36 +2417,14 @@ def promotion_text(text):
     return re.sub(r"(?i)\bred[\s-]+signals?\b", "red_signal", text)
 
 
-def squash(text):
-    """Case folded, whitespace collapsed: how a quoted red_signal is compared."""
-    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
-
-
-def p2_promotes(description, files=(), red_signals=(), proposed_fix=None, category=None):
-    """plan.md section 6 (and review.md for an open P2 of a review): why an open P2 is treated as a blocking P1 — its
-    description or proposed_fix (promotion_text) names an AC id (its category may: `ac-1`), the oracle, the
-    red_signal (the word, or a planned value with its case and spacing changed), a file of files_to_change (its
-    path, `./` or backslash form, or its base name) or user-visible behaviour (USER_VISIBLE_WORDS: `displays`,
-    `prints`, `returns a 500`, `users get …`) — or None."""
-    text = promotion_text("\n".join(str(x) for x in (description, proposed_fix) if x))
-    found = AFFECTS.search(text) or AFFECTS.search(promotion_text(category or ""))
-    if found:
-        return f"names {found.group(0)}"
-    for p in files or ():
-        if not nonempty(p):
-            continue
-        path = promotion_text(p).strip()
-        for form in dict.fromkeys((path, posixpath.basename(path))):
-            if len(form) >= 3 and re.search(r"(?<![\w.-])" + re.escape(form) + r"(?![\w/-])", text):
-                return f"names the planned file {p.strip()}"
-    flat = squash(text)
-    for signal in red_signals or ():
-        if nonempty(signal) and len(signal.strip()) >= 4 and squash(signal) in flat:
-            return f"names the red_signal {signal.strip()!r}"
-    found = USER_VISIBLE.search(text)
-    if found:
-        return f"names user-visible behaviour ({found.group(0)!r})"
-    return None
+def p2_promotes(description, proposed_fix=None, category=None):
+    """review.md §7 (plan.md section 6 points there): why an open P2 is a mislabelled, blocking P1 — its description,
+    proposed_fix or category (promotion_text: `ac 2` is `AC-2`) states a defect of DEFECT_SIGNALS (a crash, data
+    loss, a wrong result, a security hole, a race, `AC-2 fails`, a contrast or keyboard failure …) — or None. Naming
+    a file, an AC id or a screen is not a defect; "no security impact" (NO_DEFECT) states none."""
+    text = NO_DEFECT.sub(" ", promotion_text("\n".join(str(x) for x in (description, proposed_fix, category) if x)))
+    found = DEFECT.search(text)
+    return f"states a defect ({found.group(0)!r})" if found else None
 
 
 def same_value(field, a, b, spec):
@@ -2599,6 +2603,44 @@ AGENT_CLI = {"claude": ("claude", "claude"), "grok": ("grok", "grok"), "antigrav
              "agy": ("agy", "antigravity")}      # the agent in the answer's file name: (its CLI, its provider)
 
 
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+HIGH_EFFORT_AREAS = frozenset({"SEC", "DATA", "AUTH"})
+
+
+def effort_needed(plan, tier):
+    """reviewers.md, "The call commands — read-only", Effort by risk: the least effort of a Claude or Grok challenger or reviewer call — `medium`
+    on tier XS and S when the plan's active risk areas hold none of SEC, DATA, AUTH; `high` otherwise (an unknown
+    tier or plan included). Antigravity keeps its default at every tier."""
+    active = risk_entries(plan)[0] if isinstance(plan, dict) else {"SEC"}
+    return "medium" if tier in ("XS", "S") and not active & HIGH_EFFORT_AREAS else "high"
+
+
+def effort_short(cli, argv, needed):
+    """Why the CLI call `argv` (after `preflight.py wrap … --`) runs under the effort `needed`, or None. Claude and
+    Grok name it with a flag of preflight.EFFORT_FLAG (`--flag v` or `--flag=v`), at least once, and every
+    `--effort` or `--reasoning-effort` occurrence meets `needed`; Antigravity names none."""
+    found = []
+    for i, arg in enumerate(argv):
+        for flag in ("--reasoning-effort", "--effort"):
+            if arg == flag:
+                found.append((flag, argv[i + 1] if i + 1 < len(argv) else ""))
+            elif arg.startswith(flag + "="):
+                found.append((flag, arg.split("=", 1)[1]))
+    name = os.path.basename(str(cli or ""))
+    if name in ("agy", "antigravity"):
+        return None if not found else f"the Antigravity call names effort {found[0][1]!r}: it keeps its default"
+    try:
+        flags = tuple(__import__("preflight").EFFORT_FLAG[name])
+    except (ImportError, AttributeError, KeyError, TypeError):
+        flags = {"claude": ("--effort",), "grok": ("--reasoning-effort", "--effort")}.get(name, ("--effort",))
+    low = [v for _, v in found if v.strip().lower() not in EFFORT_LEVELS
+           or EFFORT_LEVELS.index(v.strip().lower()) < EFFORT_LEVELS.index(needed)]
+    if low or not any(f in flags for f, _ in found):
+        return (f"the {name} call ran at effort {', '.join(v for _, v in found) or '(none named)'}: this task needs "
+                f"`{flags[0]} {needed}` or more (reviewers.md, \"The call commands — read-only\", Effort by risk)")
+    return None
+
+
 def bind_run(run_dir, data, agent):
     """The answer is the untouched out.log of a finished run_logged.py run of that agent's CLI, called through
     `preflight.py wrap`. Returns (command line, exit code); bad input otherwise (exit 2)."""
@@ -2742,6 +2784,20 @@ def parse_callers(path):
     return [(cmd.strip(), n) for (_, cmd), n in zip(heads, counts)]
 
 
+def caller_count(repo, cmd):
+    """The number of lines the callers-file heading `cmd` finds on the base (reviewers.md step 3's form
+    `git grep [-n -w -F -i -E -I] -- '<pattern>'`, run on the base tree), or why it cannot be run again."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        argv = []
+    flags, rest = argv[2:argv.index("--")] if "--" in argv else [], argv[argv.index("--") + 1:] if "--" in argv else []
+    if argv[:2] != ["git", "grep"] or len(rest) != 1 or not set(flags) <= {"-n", "-w", "-F", "-i", "-E", "-I"}:
+        return "it is not the `git grep [-n -w -F -i -E -I] -- '<pattern>'` form of reviewers.md step 3, which the check runs again"
+    out = repo.git("grep", *flags, "-e", rest[0], repo.sha, "--")
+    return len([x for x in (out or b"").decode("utf-8", "replace").splitlines() if x.strip()])
+
+
 def cmd_check(args):
     plan, raw = load_plan(args.plan)
     entries = load_journal(args.journal)
@@ -2772,6 +2828,12 @@ def cmd_check(args):
         raise BadInput("round 1 has no --previous")
     answer_raw = read_bytes(args.answer, "the answer")
     run_cmdline, run_exit = bind_run(args.run_dir, answer_raw, agent)
+    wrap = next(i for i, a in enumerate(run_cmdline[:-1]) if os.path.basename(a) == "preflight.py"
+                and run_cmdline[i + 1] == "wrap")
+    cli = run_cmdline[wrap + run_cmdline[wrap:].index("--") + 1:]       # as bind_run reads it
+    short = effort_short(cli[0] if cli else "", cli[1:], effort_needed(plan, tier))
+    if short:
+        raise BadInput(short)
     prompt_sha = bind_prompt(args, plan, spec, tier, previous, agent)
     text = answer_raw.decode("utf-8", "replace")
     files = [e.get("path") for e in obj_list(plan.get("files_to_change"))]
@@ -2841,6 +2903,10 @@ def cmd_check(args):
             for cmd, count in parse_callers(args.callers):
                 if cmd not in evidence or not re.search(r"\b" + count + r"\b", evidence):
                     bad.append(f"PLAN-COMPLETENESS: the pass does not cite `{cmd}` with its count {count}")
+                found = caller_count(repo, cmd)      # the author's search, run again on the base
+                if not isinstance(found, int) or str(found) != count:
+                    bad.append(f"PLAN-COMPLETENESS: `{cmd}` counts {count} in the callers file, but "
+                               + (f"{found} on the base {repo.sha[:12]}" if isinstance(found, int) else found))
         else:
             out["caller_search"] = "own"
             if not SEARCH_WORDS.search(evidence) or not re.search(r"\d", evidence):
@@ -2963,12 +3029,6 @@ def cmd_check(args):
 
 
 # ---------------------------------------------------------------- merge (one round)
-
-def affects(description, planned, red_signals=()):
-    """plan.md section 6: a P2 whose description names an AC, the oracle, a red_signal, a planned file or
-    user-visible behaviour is P1 (p2_promotes)."""
-    return p2_promotes(description, planned, red_signals) is not None
-
 
 def loc_key(issue):
     loc = re.sub(r"\s+", "", str(issue.get("location", ""))).lstrip("./")
@@ -3209,9 +3269,8 @@ def cmd_merge(args):
                   "proposed_fix": " / ".join(dict.fromkeys(i.get("proposed_fix") or "" for i in items if
                                                            i.get("proposed_fix"))),
                   "raised_by": agents, "seat_ids": [i["id"] for i in items]}
-        why = next((w for w in (p2_promotes(i["description"], planned, sc.get("red_signals") or (),
-                                            i.get("proposed_fix"), i.get("category")) for i in items)
-                    if w), None) if sev == "P2" else None
+        why = next((w for w in (p2_promotes(i["description"], i.get("proposed_fix"), i.get("category"))
+                                for i in items) if w), None) if sev == "P2" else None
         if why:
             merged["severity"], merged["promoted_from"], merged["promoted_because"] = "P1", "P2", why
             promoted.append(merged["id"])

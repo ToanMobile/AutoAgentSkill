@@ -5,7 +5,8 @@
 ; CLAUDE_DIR (Claude's config directory), KEYCHAIN (yes: Claude or agy reads its login from the keychain; no:
 ; refused, as for every other agent), GROK_DIR (Grok's own directory, ~/.grok), GROK_AUTH (Grok's login file), SSH_AUTH_SOCK (the real
 ; path of the caller's SSH agent socket, else /nonexistent), RUNTIME (the JavaScript runtime the CLI is a script of:
-; node | bun | deno, else native or none: each other one is refused); an unused one gets any value.
+; node | bun | deno, else native or none: each other one is refused), PROXY_PORT (preflight.py's proxy on
+; 127.0.0.1); an unused one gets any value.
 (allow default)
 (define (home p) (string-append (param "HOME") p))
 ; Reads: system files, the agent directory, the CLI's own install and the runtimes a CLI is installed with.
@@ -76,15 +77,16 @@
 ; (pbpaste, pbcopy).
 (deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/usr/bin/pbpaste")
   (literal "/usr/bin/pbcopy"))
-; Never a network client, git, gh, a scripting runtime or a program that opens or drives apps, wherever it is
-; installed (/usr/bin, Homebrew, a runtime, a framework): none is needed by a call (git cannot read the main
-; checkout's .git from here anyway; gh holds a forge token in the keychain), and each could carry data out over
+; Never a network client (DNS lookup tools too), git, gh, a scripting runtime or a program that opens or drives
+; apps, wherever it is installed (/usr/bin, Homebrew, a runtime, a framework): none is needed by a call (git
+; cannot read the main checkout's .git from here anyway; gh holds a forge token in the keychain), and each could carry data out over
 ; tcp 443 or run code of the call's own choosing. python, perl, ruby and swift in every versioned name (python3.13,
 ; perl5.34, swift-frontend, a framework's Python). The three CLIs are native programs that run none of these:
 ; measured 2026-12-04, Claude Code 2.1.336, Grok 1.0.100 and agy 1.5.24 each answered a probe with this list
 ; (references/reviewers.md). The shells stay (every CLI runs one); they are the self-test's probes.
 (deny process-exec
   (regex #"/(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|nscurl|git|gh|aria2c|open|osascript)$")
+  (regex #"/(dig|nslookup|host|drill|delv|kdig)$")
   (regex #"/[Pp]ython[0-9.]*$") (regex #"/(perl|ruby)[0-9.]*$") (regex #"/swift[^/]*$"))
 ; Never openssl, wherever installed (/usr/bin's LibreSSL, Homebrew's openssl@3): `openssl s_client` is a TLS client
 ; on tcp 443 of the call's own choosing, and no CLI needs it (measured 2026-12-05, references/reviewers.md).
@@ -113,25 +115,24 @@
          (or (equal? (param "AGENT") "claude") (equal? (param "AGENT") "antigravity")))
   (allow file-read-data (subpath (home "/Library/Keychains")))
   (deny process-exec (literal "/usr/bin/security")))
-; Network out: HTTPS (tcp 443) and DNS (53) only, and one local Unix socket: mDNSResponder, through which the
-; system resolves host names (getaddrinfo fails without it). The keychain is reached through Mach services, not a
-; socket. Measured 2026-12-04 (references/reviewers.md): each CLI answered with only this socket allowed.
-; Refused by name after that allow, so widening it cannot reopen them: docker, any SSH or other agent socket,
-; launchd's per-user sockets (where macOS puts SSH_AUTH_SOCK) and the caller's SSH_AUTH_SOCK itself.
-; preflight.py's self-test proves that a socket outside this set cannot be reached.
+; Network out: one loopback port, PROXY_PORT, where preflight.py runs its filtering CONNECT proxy outside the
+; sandbox (Proxy: tcp 443 only, never to a private, loopback, link-local or CGNAT address; it resolves host names
+; itself). Nothing else: no direct tcp or udp to any address or port, 443 and 53 included, and no Unix socket, not
+; even mDNSResponder, so a call can neither resolve a name nor carry data out in a DNS query. SBPL names a remote
+; host only as * or localhost (sandbox-exec refuses "10.0.0.0/8:443": "host must be * or localhost", macOS 27.2),
+; so the address filter lives in the proxy and this profile makes it the only way out. Measured 2026-12-05 with
+; Claude Code 2.1.337, Grok 1.0.100 and agy 1.5.24: each sends every request as a CONNECT to HTTPS_PROXY with the
+; socket refused (references/reviewers.md). The sockets below stay refused by name too, so a later allow of a Unix
+; socket cannot reopen them: docker, any SSH or other agent socket, launchd's per-user sockets (where macOS puts
+; SSH_AUTH_SOCK) and the caller's SSH_AUTH_SOCK itself. Every loopback port but the proxy's stays refused (the
+; last matching rule wins: the deny, then the one allow). preflight.py's self-test proves each refusal.
 (deny network-outbound)
-(allow network-outbound (remote tcp "*:443") (remote tcp "*:53") (remote udp "*:53")
-  (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
 (deny network-outbound
   (remote unix-socket (path-regex #"/docker\.sock$")) (remote unix-socket (path-regex #"agent\.sock$"))
   (remote unix-socket (path-regex #"/S\.gpg-agent")) (remote unix-socket (path-regex #"^/private/tmp/com\.apple\.launchd\."))
   (remote unix-socket (path-literal (param "SSH_AUTH_SOCK"))))
-; No loopback service on any port, 443 and 53 included: the last matching rule wins in SBPL, so this deny, after
-; the allows above, beats them. "localhost" here is 127.0.0.1 and ::1 (tested 2026-12-04: a connection to either,
-; port 443 or 53, is refused with "Operation not permitted"). SBPL names a remote host only as * or localhost, so
-; other loopback aliases (127.0.0.2…), this machine's LAN addresses, RFC 1918 networks and 169.254.169.254 on port
-; 443 cannot be refused here: a stated limit (references/reviewers.md).
 (deny network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote tcp (string-append "localhost:" (param "PROXY_PORT"))))
 ; Writes: the call's tmp/ (TMPDIR, Claude's CLAUDE_CODE_TMPDIR and Grok's GROK_HOME all point there) and /dev.
 ; No CLI state directory is writable, so a call cannot leave a setting, hook, memory or MCP server behind.
 ; Tested 2026-12-03 (Claude Code 2.1.335, Grok 1.0.100, agy 1.5.23): each CLI answers with only these

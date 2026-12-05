@@ -39,8 +39,9 @@ A Critical finding on a scored receipt (CLEAR, or BLOCKED only on a lock or
 area evidence) is an error, except a SEC-001 or
 SEC-002 hit that the receipt names on a `SEC-00<n> confirmed by a human:
 <path>:<line> (N<k>)` line, and a DATA-002 hit (a migration step that loses
-or locks data) that a human set aside, named on a `DATA-002 confirmed
-by a human: <path>:<line> (N<k>)` line. A DATA-002 that a merged expand step
+or locks data) or a GUARD-001 hit (a removed guard) that a human set aside,
+named on a `DATA-002|GUARD-001 confirmed by a human: <path>:<line> (N<k>)`
+line. A DATA-002 that a merged expand step
 clears is an `info` line of the static file (`expand=<slug|#n>`) and costs
 nothing.
 A store critical is counted only on a scored receipt (CLEAR, or BLOCKED only
@@ -71,11 +72,11 @@ import os
 import re
 import sys
 
-CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002", "DATA-002"}
-FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base|expand)=(\S+))?$")
+CRITICAL_RULES = {"LAZY-001", "ERR-001", "ERR-UNWRAP", "SEC-001", "SEC-002", "DATA-002", "GUARD-001"}
+FINDING = re.compile(r"^([A-Z]+-[A-Z0-9]+|TEST-SKIP) (critical|warn|info) (\S.*?:\d+)(?: (suppresses|base|expand|removed)=(\S+))?$")
 SUMMARY = re.compile(r"static checks:\s*(\d+) critical · (\d+) warn\b.*?suppressions:\s*(\d+)")
 # A DATA-002 hit a human set aside (gate_receipt.py --data002-set-aside) is named the same way.
-SEC_OK = re.compile(r"^(SEC-00[12]|DATA-002) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
+SEC_OK = re.compile(r"^(SEC-00[12]|DATA-002|GUARD-001) confirmed by a human:\s*(\S+:\d+)\s*\(N\d+\)")
 # The receipt line of store criticals in files the diff does not touch (scoped mode only).
 STORE_PRE = re.compile(r"^store: pre-existing critical \(not this diff\):\s*\S")
 # One store summary; the receipt's `store:` line holds one for the tracked files and, when step 7 built the app,

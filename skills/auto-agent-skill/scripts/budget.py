@@ -4,6 +4,7 @@
 Usage:
   budget.py <root journal> [--subtask-journal FILE]... [--subtasks N] [--now <iso time>]
             [--gate-dir G | --log FILE]
+  budget.py <journal> --stations [--now <iso time>]
 
 <root journal> is `$ROOT/.aas/tasks/<slug>.md` of the root task; the register
 of detached runs is read from `<slug>.runs` beside it (it may not exist yet).
@@ -111,6 +112,22 @@ limit, the wall clock, `remaining: steps <k>, active <m> min, wall <h> h`,
 and last the line
   budget: steps <a>/10, active <m>/<limit> min, wall <h>/<n> h
 which is the text a `budget_exceeded:` line copies.
+
+--stations     instead of the budget, the cost of the task per station from
+               `<slug>.metrics.jsonl` beside the journal: one JSON line per
+               next_step.py invocation, {"t" (its end, UTC), "station",
+               "mode" (print|run|do), "executed", "agent_steps",
+               "journal_auto", "read", "read_bytes", "secs"}. A markdown table
+               | Station | Turns | Read bytes | Active min | Run min | Invocations |
+               and a total row: turns are the invocations that left
+               agent_steps > 0; read bytes the sum of read_bytes; run min the
+               secs of the `run` invocations; active min the time from each
+               invocation's start (t - secs) to the next one's, inside the
+               journal's session intervals, minus that invocation's own secs
+               when it was a `run` (the machine's time, not yours). With no
+               session line, a gap counts at most 60 minutes. An unreadable
+               line is skipped and named; no file prints `metrics: none`.
+               Exit 0.
 
 Exit codes: 0 one more step fits (a < 10, m < limit and the wall clock not
 past its hours); 1 the budget is spent: write `budget_exceeded:` (and the
@@ -893,13 +910,118 @@ def subtask_journals(path, lines, explicit, now):
     return found, notes
 
 
+METRIC_MODES = ("print", "run", "do")
+METRIC_GAP = 3600        # --stations with no session line: one gap between invocations counts at most this
+
+
+def metrics_path(journal):
+    """`<slug>.metrics.jsonl` beside the journal `<slug>.md` (next_step.py writes one line per invocation)."""
+    return journal[:-3] + ".metrics.jsonl"
+
+
+def _count(value, real=False):
+    """A non-negative int (a number of seconds too when `real`), else ValueError; bool is no number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float) if real else int) or value < 0:
+        raise ValueError(value)
+    return float(value) if real else value
+
+
+def read_metrics(path):
+    """(rows sorted by end time, notes) of a metrics file; (None, notes) when it does not exist. A row: t (end,
+    datetime), start, station (int or None), mode, agent_steps, executed, journal_auto, read_bytes, secs. A line
+    that is not one well-formed object of next_step.py's form is skipped and named in the notes."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return None, [f"metrics: none ({os.path.basename(path)} missing)"]
+    except OSError as err:
+        raise BadInput(f"cannot read {path}: {err.strerror}")
+    rows, notes = [], []
+    for number, raw in enumerate(text.split("\n"), 1):
+        if not raw.strip():
+            continue
+        try:
+            item = json.loads(raw)
+            if not isinstance(item, dict) or item.get("mode") not in METRIC_MODES:
+                raise ValueError("form")
+            station = item.get("station")
+            if station is not None:
+                _count(station)
+            secs = _count(item.get("secs", 0), real=True)
+            end = when(str(item["t"]))
+            rows.append({"t": end, "start": end - timedelta(seconds=secs), "station": station,
+                         "mode": item["mode"], "agent_steps": _count(item.get("agent_steps", 0)),
+                         "executed": _count(item.get("executed", 0)),
+                         "journal_auto": _count(item.get("journal_auto", 0)),
+                         "read_bytes": _count(item.get("read_bytes", 0)), "secs": secs})
+        except (ValueError, KeyError, TypeError, BadInput):
+            notes.append(f"metrics line {number} unreadable, skipped")
+    rows.sort(key=lambda r: r["start"])
+    return rows, notes
+
+
+def station_costs(rows, sessions):
+    """{station: {invocations, turns, read_bytes, active, run, executed, journal_auto}} (seconds) from metrics rows
+    (read_metrics) and the journal's session intervals (journal_spans): see --stations."""
+    sessions = union(sessions)
+    costs = {}
+    for i, row in enumerate(rows):
+        c = costs.setdefault(row["station"], {"invocations": 0, "turns": 0, "read_bytes": 0, "active": 0.0,
+                                              "run": 0.0, "executed": 0, "journal_auto": 0})
+        c["invocations"] += 1
+        c["turns"] += 1 if row["agent_steps"] > 0 else 0
+        for field in ("read_bytes", "executed", "journal_auto"):
+            c[field] += row[field]
+        a = row["start"]
+        b = max(a, rows[i + 1]["start"] if i + 1 < len(rows) else row["t"])
+        own = min(row["t"], b)
+        if sessions:
+            span, mine = overlap(sessions, a, b), overlap(sessions, a, own)
+        else:
+            span = min((b - a).total_seconds(), METRIC_GAP)
+            mine = min((own - a).total_seconds(), span)
+        if row["mode"] == "run":
+            c["run"] += row["secs"]
+            span -= mine
+        c["active"] += max(0.0, span)
+    return costs
+
+
+def station_report(path, now):
+    """(markdown lines, costs, notes) of --stations for the journal at `path`."""
+    rows, notes = read_metrics(metrics_path(path))
+    if rows is None:
+        return notes, {}, notes
+    sessions = []
+    try:
+        entries = parse(read_journal(path))
+        sessions = journal_spans(entries, now, {}, [], "")[0]
+    except BadInput as err:
+        notes.append(f"journal unreadable, gaps capped at {METRIC_GAP // 60} min: {err}")
+    if not sessions:
+        notes.append(f"no session interval in the journal: each gap counts at most {METRIC_GAP // 60} min")
+    costs = station_costs(rows, sessions)
+    lines = ["| Station | Turns | Read bytes | Active min | Run min | Invocations |", "|---|---|---|---|---|---|"]
+    total = {"invocations": 0, "turns": 0, "read_bytes": 0, "active": 0.0, "run": 0.0}
+    for station in sorted(costs, key=lambda s: -1 if s is None else s):
+        c = costs[station]
+        for field in total:
+            total[field] += c[field]
+        lines.append(f"| {'-' if station is None else station} | {c['turns']} | {c['read_bytes']} | "
+                     f"{c['active'] / 60:.1f} | {c['run'] / 60:.1f} | {c['invocations']} |")
+    lines.append(f"| total | {total['turns']} | {total['read_bytes']} | {total['active'] / 60:.1f} | "
+                 f"{total['run'] / 60:.1f} | {total['invocations']} |")
+    return lines + notes, costs, notes
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 2
     path, rest, subtasks, now = argv[0], argv[1:], None, datetime.now(timezone.utc)
     gate = log = None
-    explicit = []
+    explicit, stations = [], False
     while rest:
         flag = rest.pop(0)
         if flag == "--subtasks" and rest and rest[0].isdigit() and subtasks is None:
@@ -912,10 +1034,17 @@ def main(argv):
             gate = rest.pop(0)
         elif flag == "--log" and rest and gate is None and log is None:
             log = rest.pop(0)
+        elif flag == "--stations" and not stations:
+            stations = True
         else:
             raise BadInput(f"unexpected argument {flag}")
     if not path.endswith(".md"):
         raise BadInput(f"{path}: the journal is `<slug>.md`, beside its register `<slug>.runs`")
+    if stations:
+        if gate is not None or log is not None or explicit or subtasks is not None:
+            raise BadInput("--stations takes only --now")
+        print("\n".join(station_report(path, now)[0]))
+        return 0
     lines = read_journal(path)
     runs = read_register(path[:-3] + ".runs", now)
     subs, notes = subtask_journals(path, lines, explicit, now)

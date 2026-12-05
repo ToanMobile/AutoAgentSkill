@@ -138,7 +138,11 @@ export function hitTargetsInPage(arg) {
   const inScope = e => { if (!scope) return true; for (let x = e; x; x = up(x)) if (x.matches && x.matches(scope)) return true;
     return false; };
   if (scope && !deep(scope).length) return { error: 'scope matches no element: ' + scope };
-  const els = deep('a,button,input,select,textarea,[role=button],[tabindex]');
+  // controls by tag or ARIA role, and any other element in the tab order (a negative tabindex is a focus target for
+  // scripts, not a control: skipped unless it is a control by tag or role)
+  const ctl = 'a,button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],' +
+    '[role=checkbox],[role=switch],[role=radio],[role=option]';
+  const els = deep(ctl + ',[tabindex]').filter(e => e.matches(ctl) || e.tabIndex >= 0);
   const inProse = x => x.e.tagName === 'A' && x.s.display === 'inline' && x.e.parentElement &&
     [...x.e.parentElement.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
   const shown = els.map(e => ({ e, r: e.getBoundingClientRect(), s: getComputedStyle(e) }))

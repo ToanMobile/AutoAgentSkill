@@ -5,6 +5,8 @@ Usage: next_step.py --root ROOT --slug SLUG [--skill DIR]
        next_step.py run --root ROOT --slug SLUG [--max 540] [--test CMD --source FILE:LINE|standard|.aas/config:N
                         [--role ROLE]] [--dependants CMD] [--setup CMD|none]
        next_step.py do journal  --root ROOT --slug SLUG <kind> <text>
+       next_step.py do spec     --root ROOT --slug SLUG --json FILE [--dry-run]
+       next_step.py do pieces   --root ROOT --slug SLUG
        next_step.py do ro-state --root ROOT --slug SLUG [--verdict <k>]
        next_step.py do bundle   --root ROOT --slug SLUG --agent claude|grok|antigravity
                                 --station plan|review|adjudication|rebuttal|images|t3|vote-Q<n>|merge
@@ -20,15 +22,22 @@ adopted PR's land-*.evidence/pr-<n>.json, a subtask's root journal, the run regi
 It prints one JSON object: {"state", "station", "tier", "land", "checklist" (the tier's step of
 references/checklists.md), "independence" ({level, preflight, counted, why, config_line, merge_eligible}),
 "facts" (paths, head, base sha, fingerprint, PR, budget …), "done", "next": [{"why", "cmd", "text"}],
-"waiting" (runs to collect, open needs_human lines)}. `next` holds the current station's steps in order; each
+"waiting" (runs to collect, open needs_human lines), "read" (["<file>§<heading>", …]: the sections of SKILL.md and
+the references this station's steps follow)}. `next` holds the current station's steps in order; each
 `cmd` is the reference text's command (`text` names it) with $SKILL, $ROOT, $WT, $EV, $G, $LOCK, $RUNS, $BASE
 and $W and the <placeholders> filled where the files hold the value; what they do not hold stays as written.
 A journal line's `cmd` appends it with the time; `cmd` null is the agent's work (code, a plan, a report). The
 station text of SKILL.md and the references stays the rule: this is a map of it.
 
-run       executes, in order, the printed steps that are local and mechanical (marked in the code: no gh, no
-          push, no reviewer or LLM call, nothing left to fill), journal lines through do journal's checks, and
-          reads the files again after a journal line, the receipt or the mutants. It stops at the first step that
+run       executes, in order, every printed step marked mechanical in the code (nothing left to fill, no judgement):
+          journal lines through do journal's checks, the local commands, the reviewer and challenger calls through
+          the preflight wrap exactly as printed (both seats started before either wait), the forge reads, push-check
+          then the push and the PR, the evidence push, done_check, and the merge only on done-check.json's merge_ok;
+          at station 4 the gate commands, the oracle and the mutants start together (each `start --reuse`), then
+          each is collected (with --deps-from the oracle and the mutants start once the gate is collected; with a
+          device or a database one after the other);
+          it reads the files again after a journal line, the receipt, the mutants or a step whose values come from
+          what just ran. It stops at the first step that
           is the agent's (`agent step: <why>`, exit 0), a non-zero exit (`exit <n>: <why>`, exit 1; a run the
           receipt judges goes on), a refused line (`refused: …`, exit 1), a needs_human stop (its line, exit 3),
           or when --max seconds are spent (`time: …`, exit 75: call it again; nothing is started twice, a written
@@ -47,11 +56,18 @@ do        one step the text prescribes, with all its checks; prints one JSON obj
             scope=, bugfix=, a `decision:` without its class and four machine fields (or a big one before its
             `vote_self:`), an `unblocked:` naming no N<k> or resuming no stop, an `expand_task:` slug of no done
             task, a lock that is not this session's, and any line while a call is in flight.
+  spec      builds the derived: lines and the spec: line (SKILL.md station 0) from the JSON the agent wrote
+            ($EV/spec.json: work, kind, priority, scope, base?, bugfix, continuous_deploy, request_refs?, nfr?, acs,
+            not_covered?, non_goals?, from?) and the .aas/config pairs, and appends each through journal's checks.
+  pieces    writes pieces 1 to 8 of the tier into $EV/bundle/ (handover.md, Evidence bundle); no journal line.
   ro-state  writes $W/io/ro_state.sh, reviewers.md step 4's listing with the real paths, and prints the before
             and after commands.
   bundle    checks the prompt build_prompt.py wrote (its blocks, spills, checkout, unused run directory, a callable
             and confined agent; --low refused), copies it into the checkout as $P and prints the exact start and
             wait commands, the nonce and, for a review, the check command.
+
+Every invocation appends one line to $ROOT/.aas/tasks/<slug>.metrics.jsonl: {t, station, mode, executed,
+agent_steps, journal_auto, read, read_bytes, secs}.
 
 Exit codes: 0 printed; 2 bad arguments or a `do`/`run` refusal; run: also 1, 3, 75 (above).
 """
@@ -113,6 +129,12 @@ WAIT_SCAN = ('python3 "$SKILL/scripts/run_logged.py" wait "$G/scan-{name}" --max
 
 
 TIERS = ("XS", "S", "M", "L")
+MANIFESTS = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "pyproject.toml",
+             "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "setup.py", "setup.cfg", "Cargo.toml", "Cargo.lock",
+             "go.mod", "go.sum", "Gemfile", "Gemfile.lock", "build.gradle", "build.gradle.kts", "settings.gradle",
+             "settings.gradle.kts", "pom.xml", "libs.versions.toml", "Podfile", "Podfile.lock", "Package.swift",
+             "Package.resolved", "pubspec.yaml", "pubspec.lock", "composer.json", "composer.lock", "mix.exs",
+             "Cartfile", "deno.json", "environment.yml", "conanfile.txt", "vcpkg.json", "packages.config"}
 REF_FIELD = re.compile(r"(?<![\w.-])request_ref=([^\s|;,]*)[,;]?(?:\s+sha256=([0-9a-fA-F]{64})\b)?")
 
 
@@ -179,12 +201,14 @@ VISIBILITY_READ = ('python3 "$SKILL/scripts/run_logged.py" run --timeout 120 --t
 # handover.md "The evidence branch" for tier XS's $EV/bundle (receipt, oracle, mutants, checks):
 # a commit of a temporary index, the previous evidence commit as parent, never forced; prints the commit.
 XS_EVIDENCE_PUSH = (
-    'I=$(mktemp -d "${TMPDIR:-/tmp}/aas-evidence.XXXXXX")\n'
+    '( I=$(mktemp -d "${TMPDIR:-/tmp}/aas-evidence.XXXXXX") && echo "evidence tmp $I"\n'
     'P=$(git -C "$ROOT" ls-remote origin refs/heads/aas-evidence/<slug> | cut -f1)\n'
     'GIT_INDEX_FILE="$I/index" git -C "$ROOT" --work-tree="$EV/bundle" add -A -f .\n'
     'T=$(GIT_INDEX_FILE="$I/index" git -C "$ROOT" write-tree)\n'
     'C=$(git -C "$ROOT" commit-tree "$T" ${P:+-p} ${P:+"$P"} -m "evidence for task/<slug> at <head sha> [skip ci]")\n'
-    'git -C "$ROOT" push origin "${C}:refs/heads/aas-evidence/<slug>" && echo "evidence commit $C"')
+    'echo "evidence of task/<slug> at <head sha> "\n'
+    'git -C "$ROOT" push origin "${C}:refs/heads/aas-evidence/<slug>" && echo "evidence commit $C" ) '
+    '> "$EV/evidence-push.txt" 2>&1; s=$?; cat "$EV/evidence-push.txt"; (exit $s)')
 
 
 def split_parent(tasks, slug):
@@ -294,6 +318,37 @@ def git(cwd, *args):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def tree_of(wt):
+    """run_logged.py's TREE of the worktree `wt`: `git write-tree` of a temporary copy of its index after `git add -A`
+    (tracked and untracked files, never ignored ones); None when it cannot be computed."""
+    import tempfile
+    if not wt or not os.path.isdir(wt):
+        return None
+    index = git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    top = git(wt, "rev-parse", "--show-toplevel")
+    if not index or not top:
+        return None
+    handle, tmp = tempfile.mkstemp(prefix="next_step-index.")
+    os.close(handle)
+    try:
+        if os.path.isfile(index):
+            shutil.copyfile(index, tmp)
+        else:
+            os.remove(tmp)
+        env = dict(os.environ, GIT_INDEX_FILE=tmp)
+        add = subprocess.run(["git", "-C", top, "add", "-A"], capture_output=True, text=True, env=env, timeout=120)
+        if add.returncode:
+            return None
+        done = subprocess.run(["git", "-C", top, "write-tree"], capture_output=True, text=True, env=env, timeout=120)
+        return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        for path in (tmp, tmp + ".lock"):
+            if os.path.isfile(path):
+                os.remove(path)
+
+
 def sha256(path):
     try:
         with open(path, "rb") as handle:
@@ -334,6 +389,7 @@ class Task:
         self.marks, self.jlines, self.opts = {}, {}, {}
         self.state = self.spec = self.base = self.kind = self.author = self.head = self.short = None
         self.base_sha = self.fingerprint = self.g = self.receipt = self.w = None
+        self.held = None                        # collect steps held so the gate's starts run together
         self.docs_only = False
         self.number, self.head_branch, self.pr_head, self.adopted = None, f"task/{slug}", None, None
         # reviewers.md, Changing the author: after the k-th `unblocked: takeover by <agent> — approved by <human>`
@@ -368,10 +424,12 @@ class Task:
         self.next.append({"why": why, "cmd": cmd, "text": text})
 
     def mark(self, **how):
-        """`run` may execute the newest step: a local command or journal line with nothing left to fill. how: done
-        (a path: skip when it exists), check (output → problem or None), ok (exit codes that pass), judged (the
-        receipt reads the run's exit: go on), oracle (an oracle wait), mutant (skip after a failed oracle), stop
-        (stop after it: a needs_human stop), again (read the files again after it)."""
+        """`run` may execute the newest step: a command or journal line with nothing left to fill. how: done (a
+        path: skip when it exists), check (output → problem or None), ok (exit codes that pass), judged (the check
+        or receipt reads the run's exit: go on), oracle (an oracle wait), mutant (skip after a failed oracle), stop
+        (stop after it: a needs_human stop), stop_on (an exit code that is a needs_human stop), again (read the
+        files again after it), fn (done in-process instead: returns the journal lines to append), after (called
+        once those lines are written), note (a remark: nothing to run)."""
         self.__dict__.setdefault("marks", {})[id(self.next[-1])] = how
 
     # ---- filling the text's commands ------------------------------------------------------------
@@ -774,6 +832,7 @@ class Task:
                 self.station = 2
                 self.done.append("plan approved")
                 self.step("the plan is approved: go to station 2", self.J("state: ready → running — plan approved"))
+                self.mark()
                 self.station2()
             return
         if state == "running":
@@ -829,10 +888,11 @@ class Task:
         return len(starts) > 1 and all(p in ("session", "exited", "unblocked", "preflight", "reviewer_down",
                                               "reviewer_up", "steer", "tmp") for p, _ in self.lines[starts[-1] + 1:])
 
-    def green_on_head(self):
+    def green_on_head(self, tree=None):
         """Every red→green test of the plan has a run_logged log on this HEAD that ran exactly its cmd, exited 0
         and printed its name: a `run` log in $EV (`run_logged: head=`, `cmd=`, `… exit=0` lines) or a started run
-        the register lists (its head, cmd and exit files)."""
+        the register lists (its head, cmd and exit files). With `tree`, that run's TREE (`run_logged: tree=`, or
+        <run>/tree) must be `tree` too: it ran on these very file contents."""
         def norm(cmd):
             try:
                 return shlex.join(shlex.split(cmd))
@@ -843,11 +903,16 @@ class Task:
             text = read(path) or ""
             head = re.search(r"(?m)^run_logged: head=(\S+)", text)
             cmd = re.search(r"(?m)^run_logged: cmd=(.*)$", text)
+            ran_on = re.search(r"(?m)^run_logged: tree=(\S+)", text)
+            if tree and not (ran_on and ran_on.group(1) == tree):
+                continue
             if head and cmd and head.group(1) == self.head and re.search(r"(?m)^run_logged: start=\S+ elapsed=\d+ exit=0$",
                                                                          text):
                 seen.append((norm(cmd.group(1)), text))
         for raw in (read(self.runs) or "").splitlines():
             work = " ".join(raw.split(" ")[1:-1])
+            if tree and (read(os.path.join(work, "tree")) or "").strip() != tree:
+                continue
             if (read(os.path.join(work, "head")) or "").strip() == self.head and \
                     (read(os.path.join(work, "exit")) or "").strip() == "0":
                 seen.append((norm(read(os.path.join(work, "cmd")) or ""), read(os.path.join(work, "out.log")) or ""))
@@ -879,16 +944,17 @@ class Task:
                 return
         if not paths:
             return
-        if self.state == "running" and self.green_on_head():
-            self.step("resume: the worktree is dirty and a run_logged log on this HEAD shows every red→green test of "
-                      "the plan green: commit those paths (SKILL.md, Resuming step 5)",
+        tree = tree_of(self.wt)
+        if self.state == "running" and tree and self.green_on_head(tree):
+            self.step("resume: the worktree is dirty and a run_logged log on this HEAD and on this very tree shows "
+                      "every red→green test of the plan green: commit those paths (SKILL.md, Resuming step 5)",
                       f"cd {q(self.wt)} && git add -A -- {' '.join(q(p) for p in paths)} && git commit -m "
                       f"{q('resume: the last session work')} -m {q('Task: ' + self.slug)}")
             self.mark()
             return
         name = f"aas {self.slug} resume {self.short}"
         self.step("resume: the worktree is dirty and " + ("not every red→green test of the plan is green on this HEAD "
-                  "in a run_logged log" if self.state == "running" else f"the state is {self.state}, where a dirty "
+                  "and this tree in a run_logged log" if self.state == "running" else f"the state is {self.state}, where a dirty "
                   "tree is never committed") + ": stash it, never drop it (SKILL.md, Resuming step 5)",
                   f"cd {q(self.wt)} && git stash push -u -m {q(name)}")
         self.mark()
@@ -921,6 +987,9 @@ class Task:
             return False
         if not self.handover_for_head() or self.merged_pr():
             return False
+        if self.lines_after_handover() and not (self.dc_after_journal() and self.handover_stands(self.done_check
+                                                                                                 or {})):
+            return False                        # a human answered after the handover: done_check reads it again
         try:
             import lock
             record, unreadable = lock.read_lock(self.lock)
@@ -1015,36 +1084,47 @@ class Task:
     def station0(self):
         if not self.newest("request")[1] and self.exists:
             self.step("write the request verbatim", self.J("request: <the user's request, verbatim>"))
-        if os.path.isfile(os.path.join(self.ev, "preflight.json")):
+        pre = load_json(os.path.join(self.ev, "preflight.json"))
+        if pre is not None:
             self.done.append("preflight.json")
+            journal = {t for _, t in self.lines}
+            digest = config_digest(pre)
+            for line in (pre.get("journal") if isinstance(pre, dict) else None) or []:
+                kind, _, text = str(line).partition(": ")
+                if kind == "preflight" and digest and re.match(r"\S+ confined=", text) and " config=" not in text:
+                    text += f" config={digest}"         # the .aas/config pins this preflight ran under
+                if kind in ("preflight", "reviewer_down") and text and text not in journal:
+                    self.step(f"preflight's `{kind}:` line, as it printed it", self.J(f"{kind}: {text}"))
+                    self.mark()
         else:
             if not os.path.isdir(self.ev):
                 # The evidence directory stands before preflight, so a failed preflight still leaves its place.
                 self.step("make the evidence directory $EV", self.fill('mkdir -p "$EV"'), None)
+                self.mark(done=self.ev)
             earlier = sorted((p for p in glob.glob(os.path.join(glob.escape(os.path.join(self.root, ".aas", "tasks")),
                                                                 "*.evidence", "preflight.json"))
                               if os.path.realpath(os.path.dirname(p)) != os.path.realpath(self.ev)),
                              key=os.path.getmtime)
+            author = {"<your agent>": FILE_AGENT.get(self.author, self.author)} if self.author else None
+            base = self.preflight_base()
             if earlier:                         # reviewers.md, Preflight: --reuse the newest of this repo's tasks
                 self.step("preflight: sandbox, agents, seats, reusing the newest earlier preflight.json of this repo "
                           "(its results count only from this host, under 24 hours, same versions and policy); then "
-                          "one `preflight:` journal line per agent",
+                          "one `preflight:` journal line per agent (exit 3: its needs_human: line, a stop)",
                           self.fill('python3 "$SKILL/scripts/preflight.py" check --root "$ROOT" --author <your agent> '
-                                    '--out "$EV/preflight.json" --reuse ' + q(earlier[-1])), None)
+                                    '--out "$EV/preflight.json"' + base + ' --reuse ' + q(earlier[-1]), author), None)
             else:
-                self.cmd("preflight: sandbox, agents, seats; then one `preflight:` journal line per agent",
+                self.cmd("preflight: sandbox, agents, seats; then one `preflight:` journal line per agent (exit 3: its "
+                         "needs_human: line, a stop)",
                          'python3 "$SKILL/scripts/preflight.py" check --root "$ROOT" --author <your agent> '
-                         '--out "$EV/preflight.json"', "reviewers.md, Preflight")
+                         '--out "$EV/preflight.json"' + base, "reviewers.md, Preflight", author)
+            self.mark(stop_on=3, again=True)
         for agent in AGENTS:
             reason = self.excluded(agent)
             if reason and not any(t.split()[:1] == [FILE_AGENT[agent]] and reason in t for _, t in self.all("reviewer_down")):
                 self.step(f"{FILE_AGENT[agent]} is excluded by .aas/config: never called nor seated (SKILL.md, \"Source "
                           "leaves the machine\")", self.J(f"reviewer_down: {FILE_AGENT[agent]} — {reason}"))
-        derived = {t.split()[0] for _, t in self.all("derived") if t.split()}
-        for field in ("scope", "priority", "kind", "base"):
-            if field not in derived:
-                self.step(f"derive {field} (SKILL.md station 0)", self.J(f"derived: {field} = <value> — from "
-                                                                          "\"<source sentence>\" | default"))
+                self.mark()
         slow = self.slow_test_run()
         if slow and not any(re.match(r"set gate_total_minutes:", t) for _, t in self.all("needs_human")):
             # A suite near the cap is killed at the gate (a direct exit to needs_human);
@@ -1057,19 +1137,60 @@ class Task:
                       "`set gate_total_minutes:` line)",
                       self.J(f"needs_human: set gate_total_minutes: {want} in .aas/config — the test command took "
                              f"{took} of {limit} minutes ({run}), over 80%"))
-        if not os.path.isfile(os.path.join(self.ev, "memory-selected.txt")):
+            self.mark()
+        spec_json = os.path.join(self.ev, "spec.json")
+        data = load_json(spec_json)
+        if not isinstance(data, dict):
+            self.step("fix the spec (SKILL.md station 0): write $EV/spec.json, one JSON object — work, kind, priority, "
+                      "scope (list of paths), base (omit: the repo's default), bugfix (true|false), continuous_deploy "
+                      "(`yes (<file>)` | `no (<workflow file>|none)`), request_refs ([{file, sha256}] for each cited "
+                      "document saved as $EV/request-ref-<id>.txt), nfr, acs ([{text, trace}], an AC-NFR-<AREA> as "
+                      "{id, text, trace|derived}), not_covered ([{sentence, why}]), non_goals, from ({scope|priority|"
+                      "kind|base: the source sentence}; a field it leaves out is `default`), ci (the station-6 `CI:` "
+                      "line text: `<job> runs <command> (<workflow file on base>:<line>)` | `none — <reason>`); a bug "
+                      "fix also saves the failing command and its output as $EV/repro.txt (or writes `repro: not run "
+                      "— <reason>`). `next_step.py do spec` writes the derived: and spec: lines from it, the config "
+                      "pairs included", None)
+            if not os.path.isfile(self.draft):
+                self.step("then the plan contract (plan.md §2) as the draft $ROOT/.aas/tasks/<slug>.plan.draft.md, "
+                          "for the ACs above", None)
+            return
+        scope = data.get("scope") if isinstance(data.get("scope"), list) else str(data.get("scope") or "").split(",")
+        scope = [str(p).strip() for p in scope if str(p).strip()]
+        if data.get("bugfix") in (True, "y", "yes") and not os.path.isfile(os.path.join(self.ev, "repro.txt")) \
+                and not self.all("repro"):
+            self.step("a bug fix: save the failing command and its output as $EV/repro.txt before the spec: line (or "
+                      "write `repro: not run — <reason>`; SKILL.md station 0)", None)
+        if not os.path.isfile(os.path.join(self.ev, "memory-selected.txt")) and scope:
             self.cmd("read repo memory for the scope, one --scope per scope path; save the output",
-                     'python3 "$SKILL/scripts/memory.py" select "$ROOT/.aas/memory.md" --scope <scope path> '
-                     '> "$EV/memory-selected.txt"', "handover.md, Repo memory (Read)")
-        self.step("a bug: save the failing command and its output as $EV/repro.txt (or `repro: not run — <reason>`); "
-                  "a cited issue or document: $EV/request-ref-<id>.txt with its sha256 on the spec line", None)
-        self.step("fix the spec (SKILL.md station 0, the format of the spec: line): bugfix=y for a bug fix, else n "
-                  "(done_check.py holds bugfix=n as an item when the request names a bug and no decision: line "
-                  "answers it); request_ref=<file> sha256=<hash> for each cited document",
-                  self.J("spec: <the work> kind=<k> priority=P<n> scope=<path> base=<branch> author=<agent> "
-                         "bugfix=<y|n> <config pairs> continuous_deploy=<yes|no> (<file>|none) "
-                         "[request_ref=<file> sha256=<hash>] AC-1: <text> | trace: \"<sentence>\" "
-                         "not covered: \"<sentence>\" — <why> non-goals: <…>"))
+                     'python3 "$SKILL/scripts/memory.py" select "$ROOT/.aas/memory.md" '
+                     + " ".join("--scope " + q(p) for p in scope) + ' > "$EV/memory-selected.txt"',
+                     "handover.md, Repo memory (Read)")
+            self.mark(done=os.path.join(self.ev, "memory-selected.txt"))
+        self.step("write the derived: lines and the spec: line from $EV/spec.json (next_step.py do spec: the config "
+                  "pairs from .aas/config, every line through do journal's checks)",
+                  self.fill('python3 -B "$SKILL/scripts/next_step.py" do spec --root "$ROOT" --slug <slug> --json '
+                            '"$EV/spec.json"'), None)
+        self.mark(fn=lambda: self.spec_from(spec_json))
+
+    def spec_from(self, path):
+        """`run`'s do spec: the derived: lines still missing, then the spec: line (spec_lines)."""
+        derived, spec = spec_lines(self, load_json(path))
+        return derived + [spec]
+
+    def preflight_base(self):
+        """` --base <sha>` for preflight.py check (its relax-key pins compare .aas/config with that commit): the
+        derived or default base as origin knows it; "" when it does not resolve or preflight takes no --base."""
+        try:
+            if '"--base"' not in (read(os.path.join(self.skill, "scripts", "preflight.py")) or ""):
+                return ""
+        except OSError:
+            return ""
+        found = [t for _, t in self.all("derived") if t.startswith("base = ")]
+        branch = found[-1].split()[2] if found else (self.base or default_base(self.root))
+        sha = git(self.root, "rev-parse", "--verify", "-q", f"origin/{branch}^{{commit}}") or \
+            git(self.root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")
+        return f" --base {sha}" if sha else ""
 
     def slow_test_run(self):
         """(run, minutes, gate_total_minutes) when the newest run of some test command of
@@ -1203,6 +1324,26 @@ class Task:
             words = json.dumps(raw, ensure_ascii=False).upper()
             return set(re.findall(r"[A-Z]+", words))
 
+    def call_effort(self):
+        """reviewers.md, effort by risk: high on tier L or M, or when the plan's areas include SEC, DATA or AUTH;
+        medium on XS and S without them. Never low."""
+        try:                                    # check_plan.effort_needed: the one rule its check enforces
+            needed = __import__("check_plan").effort_needed
+        except (ImportError, AttributeError):
+            needed = None
+        if self.tier not in ("XS", "S"):
+            return "high"
+        kept = self.plan_json
+        if not isinstance(kept, dict):          # station 1: the challengers read the draft's areas
+            self.plan_json = self.plan_contract(self.draft)
+        try:
+            if needed is not None and isinstance(self.plan_json, dict):
+                return needed(self.plan_json, self.tier)
+            areas = self.active_areas()
+        finally:
+            self.plan_json = kept
+        return "high" if areas & EFFORT_AREAS else "medium"
+
     def plan_repo_args(self):
         """The --repo and --base of the station-1 selfcheck and check, written out so both read the
         same tree: the main checkout (the root above the journal, check_plan.py's default) and the ref check_plan.py
@@ -1233,6 +1374,7 @@ class Task:
                      '--journal "$ROOT/.aas/tasks/<slug>.md"' + self.plan_repo_args()
                      + ' > "$EV/plan-selfcheck-w<wave>-r<round>.json"',
                      "plan.md §4", {"<wave>": wave, "<round>": rnd})
+            self.mark(ok=(0, 1), again=True)        # 1: a FAIL, read next
             return
         failed = {f.get("item") for f in sc.get("failed_checks", []) if isinstance(f, dict)}
         if sc.get("diff_too_large") or "diff_too_large" in failed:
@@ -1284,7 +1426,16 @@ class Task:
         self.cmd("make the call directory $W; write its real path as `tmp: <path>` (later commands use it)",
                  'W=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aas-<slug>.XXXXXX")" && pwd -P)\n'
                  'mkdir -p "$W/a" "$W/b" "$W/io"\necho "$W"', "reviewers.md, Preparing a call")
+        self.mark(fn=self.make_call_dir)
         self.step("record it", self.J("tmp: <the path it printed>"))
+
+    def make_call_dir(self):
+        """`run`'s call directory: the command above done in-process; its `tmp:` line."""
+        import tempfile
+        w = os.path.realpath(tempfile.mkdtemp(prefix=f"aas-{self.slug}.", dir=os.environ.get("TMPDIR") or "/tmp"))
+        for sub in ("a", "b", "io"):
+            os.makedirs(os.path.join(w, sub), exist_ok=True)
+        return [f"tmp: {w}"]
 
     def checkout(self, seat, head):
         """The commands of one agent's checkout (reviewers.md, Preparing a call); head: also the head copy."""
@@ -1298,12 +1449,30 @@ class Task:
                       'git -C "$W/a/base/.aas/head" checkout -q <head sha> '
                       '--pathspec-from-file="$W/io/checkout-paths.txt"']
         body = "\n".join(lines).replace("$W/a/", f"$W/{seat}/")
-        self.cleanup_checkouts(f"seat {seat}'s checkout path is taken by an earlier call: remove it first "
-                               "(reviewers.md, After each call)", [seat])
         base = (self.receipt or {}).get("base") if head else (
             self.base_sha or (git(self.root, "rev-parse", f"origin/{self.base}") if self.base else None))
+        if self.checkout_ready(seat, base, self.diff_head() if head else None):
+            self.done.append(f"seat {seat}'s checkout of {str(base)[:7]}" + (" with the head copy" if head else ""))
+            return
+        self.cleanup_checkouts(f"seat {seat}'s checkout path is taken by an earlier call: remove it first "
+                               "(reviewers.md, After each call)", [seat])
         self.cmd(f"the checkout of seat {seat}: a clean copy of the base" + (" with the head copy" if head else ""),
                  body, "reviewers.md, Preparing a call", {"<base sha>": base, "<head sha>": self.diff_head()})
+        self.mark()
+
+    def checkout_ready(self, seat, base, head):
+        """Seat's checkout stands as this call needs it: its file list, the base at `base`, and a head copy at `head`
+        exactly when `head` is given (none otherwise); a checkout made for another call differs in one of these."""
+        if not (self.w and base):
+            return False
+        where = os.path.join(self.w, seat, "base")
+        copy = os.path.join(where, ".aas", "head")
+        if not os.path.isfile(os.path.join(where, ".aas", "files.txt")) or not same_commit(
+                git(where, "rev-parse", "HEAD"), base):
+            return False
+        if head is None:
+            return not os.path.exists(copy)
+        return os.path.isdir(copy) and same_commit(git(copy, "rev-parse", "HEAD"), head)
 
     def review_budget(self):
         """review.md §4: 12 reads or searches plus 4 per changed file of the reviewers' diff (receipt base..head), at
@@ -1394,15 +1563,23 @@ class Task:
                   "do ro-state; it refuses while a call is in flight)",
                   self.fill('python3 -B "$SKILL/scripts/next_step.py" do ro-state --root "$ROOT" --slug <slug>'
                             + (f" --verdict {verdict.group(1)}" if verdict else "")), None)
+        self.mark()
         self.cmd(f"the read-only listing before the {names} call" + ("s" if len(calls) > 1 else ""),
                  'sh "$W/io/ro_state.sh" > "$W/io/ro-before.txt" 2>&1', "reviewers.md, step 4")
+        self.mark()
         for agent, seat, suffix in calls:
             name = FILE_AGENT[agent]
             run = {"<station>-<agent A>": f"{station}-{name}{suffix}", "<station>": station, "<agent A>": name}
-            self.cmd(f"start {name} from its checkout, confined by preflight.py wrap, with its command of `The call "
-                     "commands` ($P: its prompt copy in the checkout)"
-                     + ("; start every agent before collecting any" if len(calls) > 1 else ""),
-                     'cd "$W/a/base" && python3 "$SKILL/scripts/run_logged.py" start "$W/io/<station>-<agent A>" '
+            why = (f"start {name} from its checkout, confined by preflight.py wrap, with its command of `The call "
+                   "commands` ($P: its prompt copy in the checkout)"
+                   + ("; start every agent before collecting any" if len(calls) > 1 else ""))
+            bundle = load_json(os.path.join(self.w or "", "io", f"{station}-{name}{suffix}.bundle.json"))
+            if isinstance(bundle, dict) and bundle.get("start"):
+                # do bundle's own start command, as it printed it (the agent's command and its effort written in)
+                self.step(why, bundle["start"], "reviewers.md, step 5")
+                self.mark(done=bundle.get("run_dir"))
+                continue
+            self.cmd(why, 'cd "$W/a/base" && python3 "$SKILL/scripts/run_logged.py" start "$W/io/<station>-<agent A>" '
                      '--err "$W/io/<station>-<agent A>.err" --register "$RUNS" -- python3 "$SKILL/scripts/preflight.py" '
                      'wrap --preflight "$EV/preflight.json" --agent <agent A> --dir "$W/a" -- '
                      '<the agent\'s command from the next section>'.replace("$W/a", f"$W/{seat}"),
@@ -1414,10 +1591,12 @@ class Task:
                      + (" (alternate between the runs, one wait per tool call)" if len(calls) > 1 else ""),
                      'python3 "$SKILL/scripts/run_logged.py" wait "$W/io/<station>-<agent A>" --max 540 --total 900 '
                      '--idle 960 --touch "$LOCK"', "reviewers.md, step 5", run)
+            self.mark(judged=True)              # the check reads the answer and the run's exit (TRANSPORT)
         self.cmd("the read-only listing after " + ("them" if len(calls) > 1 else "it")
                  + "; exit 0 and no output: nothing changed",
                  'sh "$W/io/ro_state.sh" > "$W/io/ro-after.txt" 2>&1\n'
                  'diff "$W/io/ro-before.txt" "$W/io/ro-after.txt"', "reviewers.md, After each call")
+        self.mark(again=True)
 
     def bundle_step(self, name, station, seat=None, suffix="", k=None, no_tools=False):
         """next_step.py do bundle: check the prompt and its spilled blocks against the seat's checkout, copy it as $P
@@ -1429,6 +1608,8 @@ class Task:
                   self.fill(f'python3 -B "$SKILL/scripts/next_step.py" do bundle --root "$ROOT" --slug <slug> '
                             f'--agent {name} --station {station}{where}' + (f" --suffix {suffix}" if suffix else "")
                             + (" --no-tools" if no_tools else "")), None)
+        stem = f"merge-r{k}-{name}" if k else f"{station}-{name}"
+        self.mark(done=os.path.join(self.w, "io", f"{stem}{suffix}.bundle.json") if self.w else None, again=True)
 
     def call_dirs(self):
         """Every call directory a `tmp:` line names (aas-<slug>.*), oldest first, the current $W last."""
@@ -1459,6 +1640,7 @@ class Task:
             return False
         self.step(why, "\n".join([f"git -C {q(self.root)} worktree remove --force {q(p)}" for p in paths]
                                  + [f"git -C {q(self.root)} worktree prune"]), None)
+        self.mark()
         return True
 
     def decisions_text(self):
@@ -1472,14 +1654,17 @@ class Task:
         self.cmd("the REQUEST block, built from the journal (request:, steer:, unblocked: lines)",
                  'python3 "$SKILL/scripts/build_prompt.py" request-block --journal "$ROOT/.aas/tasks/<slug>.md" > '
                  '"$W/io/request.txt"', "reviewers.md step 1")
+        self.mark()
         self.cmd("the SPEC block: the newest spec: line",
                  'python3 "$SKILL/scripts/build_prompt.py" spec-block --journal "$ROOT/.aas/tasks/<slug>.md" > '
                  '"$W/io/spec.txt"', "reviewers.md step 1")
+        self.mark()
         # check_review.py and done_check.py bind DECISIONS to build_prompt.decisions_block of the journal.
         self.step("the DECISIONS block, built from the journal's decision: lines (never typed): "
                   + self.decisions_text(),
                   self.fill('python3 "$SKILL/scripts/build_prompt.py" decisions-block --journal '
                             '"$ROOT/.aas/tasks/<slug>.md" > "$W/io/decisions.txt"'), None)
+        self.mark()
 
     def challenge(self, wave, rnd, agents, sc):
         tag = f"w{wave}-r{rnd}"
@@ -1490,11 +1675,13 @@ class Task:
                 self.step("copy the draft the challengers saw (plan.md §7)",
                           self.fill('cp "$ROOT/.aas/tasks/<slug>.plan.draft.md" "$EV/plan-draft-w<wave>-r<round>.md"',
                                     {"<wave>": wave, "<round>": rnd}), None)
+                self.mark(done=os.path.join(self.ev, f"plan-draft-{tag}.md"))
             line = merged.get("plan_round_line")
             if line and not any(t.strip() == str(line).replace("plan_round:", "").strip() for _, t in
                                 self.all("plan_round")):
                 self.step("write the round's plan_round line verbatim",
                           self.J(str(line) if str(line).startswith("plan_round:") else f"plan_round: {line}"))
+                self.mark()
             if merged.get("result") == "NEEDS_DECISION":
                 self.step("a choice is needed: vote blind (SKILL.md, How to vote), write `decision:`, put it in the "
                           "plan, then run one more round", None)
@@ -1506,7 +1693,8 @@ class Task:
             self.step("no challenger can be called: reviewers.md, When an agent cannot be called "
                       "(blocked, reason infra, when no seat is left)", None)
             return
-        budget = sc.get("read_budget_round1") if rnd == 1 else None
+        budget = sc.get("read_budget_round1") if rnd == 1 else \
+            (load_json(os.path.join(self.ev, f"plan-round-w{wave}-r{rnd - 1}.json")) or {}).get("read_budget_next_round")
         seats = list(zip(agents[:2], "ab"))
         ph = {"<wave>": wave, "<round>": rnd, "<round-1>": rnd - 1}
         todo = [(a, s) for a, s in seats if not os.path.isfile(
@@ -1528,13 +1716,23 @@ class Task:
                 used[a] = {"_sfx": "-retry"}
             elif isinstance(first, dict):
                 self.done.append(f"plan-check-{tag}-{name}.json {first.get('verdict')}")
+
         if todo or retry:
             self.call_dir()
         calls = [(a, s) for a, s in todo if not os.path.isfile(os.path.join(self.ev, f"plan-{tag}-{FILE_AGENT[a]}.out"))]
         if calls:
             self.request_spec_blocks()
+            prev = os.path.join(self.ev, f"plan-round-w{wave}-r{rnd - 1}.json") if rnd > 1 else None
+            listing = ("import json,sys\nd=json.load(open(sys.argv[1]))\nfor i in d.get(sys.argv[2]) or []:\n"
+                       " print('- '+(json.dumps(i,ensure_ascii=False) if isinstance(i,dict) else str(i)))")
             self.step("write the block PLAN (the draft, failed_checks, open issues) under $W/io/ (reviewers.md step 1, "
-                      "the block table); DECISIONS is the decisions-block output above: " + self.decisions_text(), None)
+                      "the block table); DECISIONS is the decisions-block output above: " + self.decisions_text(),
+                      self.fill('{ cat "$ROOT/.aas/tasks/<slug>.plan.draft.md"; printf \'\\n## failed_checks\\n\'; '
+                                f'python3 -c {q(listing)} "$EV/plan-selfcheck-w<wave>-r<round>.json" failed_checks; '
+                                "printf '\\n## open issues of the previous round\\n'; "
+                                + (f'python3 -c {q(listing)} {q(prev)} open_issues; ' if prev else "echo none; ")
+                                + '} > "$W/io/plan.txt"', ph), None)
+            self.mark()
         for agent, seat in calls:
             name = FILE_AGENT[agent]
             self.checkout(seat, head=False)
@@ -1547,6 +1745,7 @@ class Task:
                           f'--block DECISIONS="$W/io/decisions.txt" --block PLAN="$W/io/plan.txt" --spill-dir "$W/{seat}/base/.aas/blocks" --out '
                           f'"$W/io/plan-{name}.prompt.md" && cp "$W/io/plan-{name}.prompt.md" '
                           f'"$W/{seat}/base/.aas/plan-{name}.prompt.md"', "plan"), ph), None)
+            self.mark()
             self.bundle_step(name, "plan", seat)
         self.run_calls("plan", [(a, s, "") for a, s in calls])
         for agent, seat in todo:
@@ -1554,11 +1753,18 @@ class Task:
             if (agent, seat) in calls:
                 self.step(f"copy {name}'s answer untouched",
                           self.fill(f'cp "$W/io/plan-{name}/out.log" "$EV/plan-w<wave>-r<round>-{name}.out"', ph), None)
+                self.mark(done=os.path.join(self.ev, f"plan-{tag}-{name}.out"))
             self.plan_check(name, rnd, ph)
-        for agent, seat in todo:                # every check before a new journal line (plan.md §5)
+        for agent, seat in seats:               # every check before a new journal line (plan.md §5)
             name = FILE_AGENT[agent]
-            self.call_line("challenge", name, "<CONVERGED|REVISE|NEEDS_DECISION|MALFORMED|TRANSPORT of the check>",
-                           os.path.join(self.ev, f"plan-w{wave}-r{rnd}-{name}.out"), f"plan-{name}")
+            if (agent, seat) in todo or os.path.isfile(os.path.join(self.ev, f"plan-check-{tag}-{name}.json")):
+                self.call_line("challenge", name, "<CONVERGED|REVISE|NEEDS_DECISION|MALFORMED|TRANSPORT of the check>",
+                               os.path.join(self.ev, f"plan-w{wave}-r{rnd}-{name}.out"), f"plan-{name}",
+                               os.path.join(self.ev, f"plan-check-{tag}-{name}.json"))
+            if os.path.isfile(os.path.join(self.ev, f"plan-check-{tag}-{name}-retry.json")):
+                self.call_line("challenge", name, "<CONVERGED|REVISE|NEEDS_DECISION|MALFORMED|TRANSPORT of the check>",
+                               os.path.join(self.ev, f"plan-w{wave}-r{rnd}-{name}-retry.out"), f"plan-{name}-retry",
+                               os.path.join(self.ev, f"plan-check-{tag}-{name}-retry.json"))
         for agent, seat, verdict in retry:
             name = FILE_AGENT[agent]
             self.step(f"{name}'s answer is {verdict}: ask once more (plan.md §5; reviewers.md, When an agent cannot be "
@@ -1570,9 +1776,11 @@ class Task:
                 self.step(f"copy {name}'s second answer untouched beside the first",
                           self.fill(f'cp "$W/io/plan-{name}-retry/out.log" '
                                     f'"$EV/plan-w<wave>-r<round>-{name}-retry.out"', ph), None)
+                self.mark(done=os.path.join(self.ev, f"plan-{tag}-{name}-retry.out"))
             self.plan_check(name, rnd, ph, "-retry")
             self.call_line("challenge", name, "<CONVERGED|REVISE|NEEDS_DECISION|MALFORMED|TRANSPORT of the check>",
-                           os.path.join(self.ev, f"plan-w{wave}-r{rnd}-{name}-retry.out"), f"plan-{name}-retry")
+                           os.path.join(self.ev, f"plan-w{wave}-r{rnd}-{name}-retry.out"), f"plan-{name}-retry",
+                           os.path.join(self.ev, f"plan-check-{tag}-{name}-retry.json"))
         gone = [FILE_AGENT[a] for a, data in used.items() if data.get("verdict") == "TRANSPORT"]
         if gone:
             self.step(f"{', '.join(gone)} gave no answer twice (TRANSPORT): the seat is empty — reviewers.md, When an "
@@ -1589,9 +1797,11 @@ class Task:
                                                                 "reason)"), merge, "plan.md §6",
                  dict(ph, **{"<agent a>": names[0], "<agent b>": names[1] if len(names) > 1 else None,
                              "<reason>": self.empty_reason([a for a, _ in seats])}))
+        self.mark(again=True)
         self.step("copy the draft the challengers saw (plan.md §7: the next round's plan diff is diff -u of the two "
                   "newest copies)", self.fill('cp "$ROOT/.aas/tasks/<slug>.plan.draft.md" '
                                               '"$EV/plan-draft-w<wave>-r<round>.md"', ph), None)
+        self.mark(done=os.path.join(self.ev, f"plan-draft-{tag}.md"))
 
     def plan_check(self, name, rnd, ph, sfx=""):
         """plan.md §5: check one challenger answer (sfx `-retry`: the second answer of a MALFORMED or TRANSPORT seat,
@@ -1606,6 +1816,7 @@ class Task:
                  + ' > "$EV/plan-check-w<wave>-r<round>-<agent>.json"', "plan.md §5",
                  dict(ph, **{"<agent>": name + sfx, "<its run_logged.py run directory>":
                              f"{self.w}/io/plan-{name}{sfx}" if self.w else None}))
+        self.mark(ok=(0, 1), again=True)        # 1: MALFORMED or TRANSPORT, asked once more below
 
     def empty_reason(self, seated):
         """The policy reason of the one empty seat (its reviewer_down: line's text, which check_plan merge --single
@@ -1614,18 +1825,26 @@ class Task:
         return self.policy_reason(empty[0]) if len(empty) == 1 else None
 
     def approve(self, why):
-        self.step(f"save the converged contract as the plan ({why}); plan.md §8",
-                  f"cp {q(self.draft)} {q(self.plan)}", None)
+        same = os.path.isfile(self.plan) and read(self.plan) == read(self.draft)
+        if not same:
+            self.step(f"save the converged contract as the plan ({why}); plan.md §8",
+                      f"cp {q(self.draft)} {q(self.plan)}", None)
+            self.mark()
         # The summary is the plan's own `summary` (one line), never the literal `<summary>`.
         summary = " ".join(str((self.plan_contract(self.draft) or {}).get("summary") or "").split())[:160]
-        self.step("write plan_approved with the plan's sha256" + ("" if summary else "; <summary>: one line of what "
-                                                                   "the plan does"),
-                  f"printf '%s plan_approved: %s sha256=%s\\n' \"$(date -u +%Y-%m-%dT%H:%MZ)\" "
-                  f"{q(summary or '<summary>')} "
-                  f"\"$(shasum -a 256 {q(self.plan)} | cut -d' ' -f1)\" >> {q(self.journal_path)}")
+        why = "write plan_approved with the plan's sha256" + ("" if summary else "; <summary>: one line of what the "
+                                                              "plan does")
+        if same and summary:                    # the saved plan's own sha256, written in
+            self.step(why, self.J(f"plan_approved: {summary} sha256={sha256(self.plan)}"))
+            self.mark(again=True)
+        else:
+            self.step(why, f"printf '%s plan_approved: %s sha256=%s\\n' \"$(date -u +%Y-%m-%dT%H:%MZ)\" "
+                           f"{q(summary or '<summary>')} "
+                           f"\"$(shasum -a 256 {q(self.plan)} | cut -d' ' -f1)\" >> {q(self.journal_path)}")
         self.cmd("check the approval (exit 0: approved)",
                  'python3 "$SKILL/scripts/check_plan.py" verify-approved --journal "$ROOT/.aas/tasks/<slug>.md" --plan '
                  '"$ROOT/.aas/tasks/<slug>.plan.md"', "plan.md §8")
+        self.mark()
 
     # ---- stations 2 and 3 ---------------------------------------------------------------------
     def station2(self):
@@ -1658,13 +1877,25 @@ class Task:
                      'git fetch origin\ngit worktree add "$WT" -b task/<slug> origin/<base>\n'
                      'python3 -B "$SKILL/scripts/worktree_files.py" copy "$ROOT" "$WT"', "SKILL.md station 2",
                      {"<slug>": self.slug + self.attempt} if self.attempt else None, cd=self.root)
+            self.mark(again=True)
             if self.attempt:
                 self.done.append(f"a change of author: a clean branch {self.head_branch} off the base, no code of the "
                                  "old branch (reviewers.md, Changing the author)")
+        manifests = self.manifests()
+        if os.path.isdir(self.wt) and not manifests:
+            self.done.append("no dependency manifest in the worktree: nothing to install (SKILL.md station 2)")
+            return
         self.step("install the dependencies in the worktree: the stack's frozen command that runs no package scripts, "
-                  "through run_logged.py run --clean-env (SKILL.md station 2; the form of gate.md step 8)",
+                  "through run_logged.py run --clean-env (SKILL.md station 2; the form of gate.md step 8)"
+                  + (f" — manifests: {', '.join(manifests[:6])}" if manifests else ""),
                   self.fill('(cd "$WT" && python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 --clean-env --touch '
                             '"$LOCK" -- <the frozen install of SKILL.md station 2>)'), None)
+
+    def manifests(self):
+        """The tracked dependency manifests and lockfiles of the worktree (SKILL.md station 2's install reads them)."""
+        names = (git(self.wt, "ls-files") or "") if os.path.isdir(self.wt) else ""
+        return [p for p in names.splitlines() if os.path.basename(p) in MANIFESTS
+                or re.fullmatch(r"requirements[\w.-]*\.txt", os.path.basename(p))]
 
     def untrusted_code_steps(self):
         """An adopted PR whose author is neither the gh user nor a bot of `trusted_authors:`
@@ -1814,33 +2045,97 @@ class Task:
             if not any(t.split()[:2] == ["adopted", self.head] for _, t in self.all("red_seen")):
                 self.step("an adopted PR's commits stand for station 3 (handover.md, Landing open PRs); after a new "
                           "commit write the line again with the new head", self.J(f"red_seen: adopted {self.head}"))
+                self.mark()
             else:
                 self.done.append(f"red_seen adopted {self.head}")
-        else:
-            seen = {t.split()[0] for _, t in self.all("red_seen") if t.split()}
-            for test in self.red_tests():
-                name = str(test["name"])
-                safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-                if name in seen:
-                    self.done.append(f"red_seen {name}")
-                    continue
-                self.step(f"write the red test {name}, run the plan entry's cmd exactly, at the commit red_seen: will "
-                          f"name, and see it red for the planned reason ({test.get('red_signal')}); SKILL.md station 3",
-                          f"cd {q(self.wt)} && python3 {q(os.path.join(self.skill, 'scripts', 'run_logged.py'))} run "
-                          f"--clean-env --touch {q(self.lock)} -- {test.get('cmd') or '<cmd>'} > "
-                          f"{q(os.path.join(self.ev, f'red-{safe}.log'))} 2>&1", None)
-                self.step("record it before the first production commit",
-                          self.J(f"red_seen: {name} <git rev-parse HEAD at that run> exit <n>"))
-        self.step("make the smallest fix, see each red test green, commit explicit paths with `Task: "
-                  f"{self.slug}`, write root_cause: for a bug", None)
-        for test in self.red_tests() if self.adopted is None else []:
+            self.step("make the smallest fix, see each red test green, commit explicit paths with `Task: "
+                      f"{self.slug}`, write root_cause: for a bug", None)
+            self.step("go to the gate", self.J("state: running → gating — <head sha> committed"))
+            return
+        # Only this wave's red runs count (gate_receipt.py reads red_seen: after the newest plan_approved: too).
+        seen = {t.split()[0] for _, _, t in self.after(i, "red_seen") if t.split()}
+        since = self.line_time(i)
+        red = []
+        for test in self.red_tests():
+            name = str(test["name"])
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+            if name in seen:
+                self.done.append(f"red_seen {name}")
+                continue
+            got = self.red_log(test, safe, since)
+            if got:                             # the red run is logged: its line is written from the log
+                self.step(f"record {name}'s red run before the first production commit (from "
+                          f"$EV/red-{safe}.log: its head and exit)", self.J(f"red_seen: {name} {got[0]} exit {got[1]}"))
+                self.mark()
+                continue
+            red.append(name)
+            self.step(f"write the red test {name}, run the plan entry's cmd exactly, at the commit red_seen: will "
+                      f"name, and see it red for the planned reason ({test.get('red_signal')}); SKILL.md station 3 "
+                      "(`run` writes its red_seen: line from this log)",
+                      f"cd {q(self.wt)} && python3 {q(os.path.join(self.skill, 'scripts', 'run_logged.py'))} run "
+                      f"--clean-env --touch {q(self.lock)} -- {test.get('cmd') or '<cmd>'} > "
+                      f"{q(os.path.join(self.ev, f'red-{safe}.log'))} 2>&1", None)
+        fixed = not red and self.head and self.base_sha and self.head != self.base_sha and not self.dirty()
+        bug = self.pairs.get("bugfix") == "y" and not self.after(i, "root_cause")
+        if not fixed or bug:
+            self.step("make the smallest fix, see each red test green, commit explicit paths with `Task: "
+                      f"{self.slug}`" + (", write root_cause: (a bug fix)" if self.pairs.get("bugfix") == "y" else "")
+                      + "; `run` then logs each red→green test green and goes to the gate", None)
+            return
+        self.done.append(f"fix committed on {self.short}")
+        for test in self.red_tests():
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(test["name"]))
             self.step(f"see {test['name']} green, logged: a resume commits a dirty tree only when such logs on its "
                       "HEAD show every red→green test green (SKILL.md, Resuming step 5)",
                       f"cd {q(self.wt)} && python3 {q(os.path.join(self.skill, 'scripts', 'run_logged.py'))} run "
                       f"--clean-env --touch {q(self.lock)} -- {test.get('cmd') or '<cmd>'} > "
                       f"{q(os.path.join(self.ev, f'green-{safe}.log'))} 2>&1", None)
-        self.step("go to the gate", self.J("state: running → gating — <head sha> committed"))
+            self.mark()
+        self.step("go to the gate", self.J(f"state: running → gating — {self.head} committed"))
+        self.mark()
+
+    def line_time(self, index):
+        """The epoch of the journal entry at `index` (its minute stamp), or 0."""
+        text = _journal.read_journal(self.journal_path) or ""
+        lines = _journal.lines_of(text)
+        k = -1
+        for at, prefix, _ in _journal.journal_entries(text, with_index=True):
+            if not _journal.known(prefix):
+                continue
+            k += 1
+            if k == index:
+                found = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)", lines[at])
+                if found:
+                    import calendar
+                    return calendar.timegm(time.strptime(found.group(1), "%Y-%m-%dT%H:%M"))
+        return 0
+
+    def red_log(self, test, safe, since):
+        """(head, exit) of $EV/red-<test>.log when it is a run_logged.py run log of the plan entry's cmd written
+        since the newest plan_approved: line, at a head in this worktree, with a non-zero exit; else None."""
+        path = os.path.join(self.ev, f"red-{safe}.log")
+        if not os.path.isfile(path) or os.path.getmtime(path) < since:
+            return None
+        text = read(path) or ""
+        heads = re.findall(r"^run_logged: head=([0-9a-f]{7,40})\b", text, re.M)
+        cmds = re.findall(r"^run_logged: cmd=(.*)$", text, re.M)
+        codes = re.findall(r"^run_logged: start=\S+ elapsed=\d+ exit=(-?\d+)\s*$", text, re.M)
+        if not (heads and cmds and codes) or int(codes[-1]) == 0:
+            return None
+        try:
+            import gate_receipt
+            argv = gate_receipt.command_argv
+        except Exception:                       # noqa: BLE001
+            argv = str.split
+        cmd = re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), cmds[-1])
+        if argv(cmd) != argv(str(test.get("cmd") or "")) or git(self.wt, "cat-file", "-e", heads[-1] + "^{commit}") is None:
+            return None
+        return heads[-1], int(codes[-1])
+
+    def dirty(self):
+        """The task worktree has a change git status shows (an untracked file included)."""
+        out = git(self.wt, "status", "--porcelain") if os.path.isdir(self.wt) else None
+        return out is None or bool(out.strip())
 
     # ---- stations 4 and 5 ---------------------------------------------------------------------
     def gate_passed(self):
@@ -2078,15 +2373,42 @@ class Task:
         return out
 
     def run_pair(self, why, name, command, text, wait_args, start_flags="", **how):
-        """The start of one run directory $G/<name> (filled, the command written as given) and its collect step;
-        both marked for `run` (the collect step judged: the receipt reads the run's exit)."""
-        start = self.fill(f'python3 "$SKILL/scripts/run_logged.py" start "$G/{name}" --register "$RUNS"{start_flags} '
-                          '--clean-env --') + " " + command
+        """The start of one run directory $G/<name> (filled, the command written as given, --reuse: a finished run
+        of the register with the same command, head, tree and environment is copied, nothing runs) and its collect
+        step; both marked for `run` (the collect step judged: the receipt reads the run's exit). While
+        self.held is a list the collect step waits there, so the starts before flush_waits() run together."""
+        start = self.fill(f'python3 "$SKILL/scripts/run_logged.py" start "$G/{name}" --register "$RUNS" --reuse'
+                          f'{start_flags} --clean-env --') + " " + command
+        rundir = os.path.join(self.g, name) if self.g else None
         self.step(why, f"cd {q(self.wt)} && " + start, text)
-        self.mark(done=os.path.join(self.g, name) if self.g else None, **dict(how, again=False))
-        self.cmd("collect it: repeat while it exits 75", f'python3 "$SKILL/scripts/run_logged.py" wait "$G/{name}" '
-                 + wait_args + ' --touch "$LOCK"', text)
-        self.mark(judged=True, **how)
+        self.mark(done=rundir, **dict(how, again=False))
+
+        def collect():
+            self.cmd("collect it: repeat while it exits 75", f'python3 "$SKILL/scripts/run_logged.py" wait "$G/{name}" ' + wait_args + ' --touch "$LOCK"', text)
+            self.mark(judged=True, rundir=rundir, **how)
+        if self.held is not None:
+            self.held.append(collect)
+        else:
+            collect()
+
+    def flush_waits(self):
+        """The collect steps held since the starts, in the order of the starts; then no more holding."""
+        held, self.held = self.held or [], None
+        for collect in held:
+            collect()
+
+    def concurrent_gate(self, deps):
+        """gate.md step 7 and 8 started together: "both" (the gate commands, the oracle and the mutants), "after-gate"
+        (with --deps-from the oracle worktrees link $WT's dependency dirs, so they start once the gate commands are
+        collected) or "serial" (a device or a database: a .maestro test in the plan or ORACLE.json, a device runner, or
+        the DATA area). The receipt counts the mutants only with red_green=proven, whenever they started."""
+        texts = [json.dumps((self.plan_json or {}).get("red_green_tests") or [])]
+        if self.g:
+            texts.append(read(os.path.join(self.g, "ORACLE.json")) or "")
+        if "DATA" in self.active_areas() or re.search(r"\.maestro|\bmaestro\b|\badb\b|\bsimctl\b|emulator",
+                                                      " ".join(texts)):
+            return "serial"
+        return "after-gate" if deps else "both"
 
     def area_logs_missing(self, areas):
         """The areas with no $EV/prod-<AREA>-<n>.log newer than this gate's static.txt (gate_receipt.py ignores an
@@ -2108,6 +2430,38 @@ class Task:
         acs = {str(t.get("ac_ref")) for t in self.red_tests()}
         return not per_file or any(not per_ac.get(a) for a in acs) or any(
             not isinstance(v, dict) or not v.get("killed") for v in per_file.values())
+
+    def dep_steps(self):
+        """gate.md step 7, Dependency audit: the DEP runs of gate_receipt.dep_commands for the manifests and
+        lockfiles the diff changes, each a run_logged.py run --clean-env on HEAD in the worktree (step 10's form)
+        into $EV/<log>, or the file it names written with its text; after this gate's static.txt (an older log is
+        ignored), so a log newer than static.txt is not made again."""
+        if not (self.wt and self.base_sha and os.path.isdir(self.wt)):
+            return
+        try:
+            dep_commands = __import__("gate_receipt").dep_commands
+        except (ImportError, AttributeError):
+            return
+        paths = (git(self.wt, "diff", "--name-only", self.base_sha, "HEAD") or "").splitlines()
+        static = os.path.join(self.g or "", "static.txt")
+        for entry in dep_commands(self.wt, paths) if paths else []:
+            log = os.path.join(self.ev, entry["log"])
+            if self.g and os.path.isfile(log) and os.path.isfile(static) and \
+                    os.path.getmtime(log) > os.path.getmtime(static):
+                self.done.append(f"{entry['log']} (this gate)")
+                continue
+            if entry.get("argv"):
+                where = q(os.path.join(self.wt, entry.get("cwd") or ""))
+                self.step(f"step 7: {entry.get('text')} (gate.md, Dependency audit; exit 127: no tool, a reason that "
+                          "waits for a human)",
+                          f"cd {where} && " + self.fill('python3 "$SKILL/scripts/run_logged.py" run --timeout 1800 '
+                                                         '--idle 1200 --clean-env --touch "$LOCK" -- ')
+                          + " ".join(q(a) for a in entry["argv"]) + f" > {q(log)} 2>&1", None)
+                self.mark(judged=True)          # the receipt reads the log, its exit included
+            else:
+                text = str(entry.get("text") or "")
+                self.step(f"step 7: {entry['log']}: {text}", f"printf '%s\\n' {q(text)} > {q(log)}", None)
+                self.mark()
 
     def station4(self):
         if self.receipt and self.receipt.get("result"):
@@ -2159,6 +2513,7 @@ class Task:
                  + ' --journal "$ROOT/.aas/tasks/<slug>.md" > "$G/static.txt"; '
                  'echo "exit $?" >> "$G/static.txt"', "gate.md step 3", cd=True)
         self.mark(done=os.path.join(self.g, "static.txt") if self.g else None)
+        self.dep_steps()
         missing = self.area_logs_missing(areas) if areas and (self.all("gate") or self.all("audit_rework")) else []
         if missing:
             # gate_receipt.py ignores a prod-<AREA>-<n>.log older than this gate's static.txt (the receipt lists it as
@@ -2200,6 +2555,9 @@ class Task:
             self.mark(note=True)
         # gate.md step 8, "Guards are shown to run": kind refactor or config, and an adopted PR not of kind behaviour.
         guard = needs_guards(self.kind, self.adopted is not None, self.docs_only)
+        together = self.concurrent_gate(self.deps_from())
+        if together != "serial":
+            self.held = []                      # every start first, then the collect steps (flush_waits)
         if self.tier != "S" and mode == "scoped":
             # gate.md step 7, "What tests of the changed area means": the dependant set runs as $G/dependants unless
             # the test command computes it itself; a scoped receipt without it is UNVERIFIED.
@@ -2211,10 +2569,15 @@ class Task:
                 self.run_pair(why, "dependants", given["dependants"], None, "--max 540 --total 3600 --idle 1200")
             else:
                 self.step(why, self.fill('(cd "$WT" && python3 "$SKILL/scripts/run_logged.py" start "$G/dependants" '
-                                         '--register "$RUNS" --clean-env -- <the stack\'s dependants command>)'), None)
-                self.step("collect it: repeat while it exits 75",
-                          self.fill('python3 "$SKILL/scripts/run_logged.py" wait "$G/dependants" --max 540 --total '
-                                    '3600 --idle 1200 --touch "$LOCK"'), None)
+                                         '--register "$RUNS" --reuse --clean-env -- <the stack\'s dependants '
+                                         'command>)'), None)
+                collect = lambda: self.step("collect it: repeat while it exits 75", self.fill(  # noqa: E731
+                    'python3 "$SKILL/scripts/run_logged.py" wait "$G/dependants" --max 540 --total 3600 --idle 1200 '
+                    '--touch "$LOCK"'), None)
+                if self.held is not None:
+                    self.held.append(collect)
+                else:
+                    collect()
             guards = {t["name"] for t in self.guard_tests()}
             files = sorted({str(t.get("test_path")) for t in (self.plan_json or {}).get("red_green_tests") or []
                             if isinstance(t, dict) and t.get("name") in guards and t.get("test_path")})
@@ -2251,11 +2614,18 @@ class Task:
                 self.run_pair(why, f"cmd-{n}", command, "gate.md step 7", f"--max 540 --total {total} --idle 1200",
                               f" --role {q(role)} --source {q(source)}")
             if not given.get("cmds"):
-                self.cmd(why, 'python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-1" --register "$RUNS" --role <role> '
-                         '--source <FILE:LINE> --clean-env -- <command…>', "gate.md step 7", cd=True)
-                self.cmd("collect it: repeat while it exits 75",
-                         'python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-1" --max 540 --total ' + str(total) +
-                         ' --idle 1200 --touch "$LOCK"', "gate.md step 7")
+                self.cmd(why, 'python3 "$SKILL/scripts/run_logged.py" start "$G/cmd-1" --register "$RUNS" --reuse '
+                         '--role <role> --source <FILE:LINE> --clean-env -- <command…>', "gate.md step 7", cd=True)
+                collect = lambda: self.cmd(  # noqa: E731
+                    "collect it: repeat while it exits 75", 'python3 "$SKILL/scripts/run_logged.py" wait  "$G/cmd-1" '
+                    '--max 540 --total ' + str(total) + ' --idle 1200 --touch "$LOCK"', "gate.md step 7")
+                if self.held is not None:
+                    self.held.append(collect)
+                else:
+                    collect()
+        if together == "after-gate":
+            self.flush_waits()                  # --deps-from: the gate commands are collected first
+            self.held = []
         if self.tier != "S" or guard:
             setup = given.get("setup")
             self.cmd("step 8: ORACLE.json from the approved plan (--setup: the frozen install of station 2)",
@@ -2270,9 +2640,16 @@ class Task:
         deps = self.deps_from()
         if self.tier != "S" and self.kind not in ("refactor", "config"):
             compile_red = "warn" if self.config.get("oracle_compile_red") == "warn" else "block"
+            # --rerun flaky only when this gate's mutation-auto of this head has a non-empty baseline_green, the
+            # second green HEAD run the receipt then matches; otherwise the default second run (always)
+            mutated = load_json(os.path.join(self.ev, "mutation-auto.json"))
+            rerun = " --rerun flaky" if (
+                (guard or self.tier == "L" or (self.tier in ("M", "XS") and self.kind == "behaviour"))
+                and isinstance(mutated, dict) and same_commit(mutated.get("head"), self.head)
+                and mutated.get("baseline_green")) else ""
             self.run_pair("step 8: the oracle", "oracle", self.fill(
                 'python3 "$SKILL/scripts/oracle.py" "$BASE" --spec "$G/ORACLE.json" --compile-red ' + compile_red
-                + deps), "gate.md step 8", "--max 540 --total 3600 --idle 900", oracle=True)
+                + rerun + deps), "gate.md step 8", "--max 540 --total 3600 --idle 900", oracle=True)
         if guard:
             guards = self.guard_tests()
             self.step("step 8: $G/guard-tests.json, the plan's guard and existing_unchanged tests as {name, cmd} with "
@@ -2300,6 +2677,7 @@ class Task:
                           self.fill('python3 "$SKILL/scripts/oracle.py" mutate --auto --base "$BASE" --spec '
                                     '"$G/ORACLE.json" --out "$EV/mutation-auto.json"' + deps), "gate.md step 8",
                           "--max 540 --total 3600 --idle 900", mutant=True, again=True)
+            self.flush_waits()
             self.step("step 8, only for an AC that killed no auto mutant, a changed production file with no mutant, "
                       "or a return value with no killed return mutant: write one mutation of a line this task added "
                       "or changed as $EV/mutation-AC-<n>.diff (git diff against HEAD) and run it, then its wait "
@@ -2309,6 +2687,7 @@ class Task:
                                 '"$G/ORACLE.json" --ac AC-<n> --patch "$EV/mutation-AC-<n>.diff"' + deps), "gate.md step 8")
             if not self.ac_patch_needed():
                 self.mark(note=True)
+        self.flush_waits()                      # every run collected before the receipt
         proof = self.tier != "S" and "UI" not in self.active_areas()
         self.cmd(f"step 10: the receipt ({mode} mode); the same --gate-file list as step 4; --source only "
                  "for a run directory that does not record its own (run_logged.py start --source, step 7), else "
@@ -2408,7 +2787,8 @@ class Task:
         self.done.append(f"gate {self.receipt['result']} on {self.short}")
         self.receipt_steps()
         mech = load_json(os.path.join(self.ev, "mech-score.json"))
-        if mech is None:
+        light = self.tier in ("XS", "S")        # review.md §9: `effective` is read on M and L only (no mech score)
+        if mech is None and not light:
             self.cmd("the mechanical score", 'python3 "$SKILL/scripts/mech_score.py" --static "$G/static.txt" '
                      '--receipt "$G/receipt.txt" > "$EV/mech-score.json"; echo "exit $?"', "review.md §2")
             self.mark()
@@ -2430,18 +2810,32 @@ class Task:
             if result in PASSING:
                 self.step("the review passed on this diff: open the PR (station 6)",
                           self.J("state: gating → review — review " + result))
+                self.mark()
+            elif result == "REWORK" and any(str(n).startswith("spec drift after the one re-plan")
+                                            for n in merged.get("needs_human") or []):
+                # review.md §11: SPEC-DRIFT again after the one re-plan is a question for a human, not a re-plan
+                self.step("SPEC-DRIFT again after the one re-plan: its needs_human: line above is the question; stop "
+                          "(review.md §11; station 0 resumes with the answer)",
+                          self.J("state: gating → blocked — needs_human"))
+                self.mark(stop="needs_human: spec drift after the one re-plan (review-merged.json)")
             elif result == "REWORK":
                 wave, rnd = self.review_round()
                 copy = f"$EV/review-merged-w{wave}-r{rnd}.json"
                 self.step("keep this round's result: the next round's --previous (review.md §10)",
                           self.fill(f'cp "$EV/review-merged.json" "{copy}"'), None)
                 self.mark(done=self.fill(copy))
-                self.step("number the findings sent to rework as this prints them, this round's file last (review.md "
-                          "§11)", self.fill('python3 "$SKILL/scripts/check_review.py" prior-findings'
-                                            + self.previous_args(self.previous_files() + [copy])), None)
-                self.step("write them", self.J("audit_rework: F<n> <P0|P1|P2> <category> <path:line> <problem> …"))
+                last_review = max([i for i, _ in self.all("review")] or [-1])
+                if self.after(last_review, "audit_rework"):
+                    self.done.append("audit_rework: lines of this round")
+                else:
+                    self.step("number the findings sent to rework as this prints them, this round's file last "
+                              "(review.md §11)", self.fill('python3 "$SKILL/scripts/check_review.py" prior-findings'
+                                                           + self.previous_args(self.previous_files() + [copy])), None)
+                    self.mark()
+                    self.step("write them", self.J("audit_rework: F<n> <P0|P1|P2> <category> <path:line> <problem> …"))
                 self.step("rework (review.md §11): fix, commit, gate again",
                           self.J("state: gating → running — review REWORK"))
+                self.mark()
             else:
                 self.step(f"merged result `{result}`: {merged.get('note') or 'review.md §10'}"
                           + ("; the merge after it takes --adjudication-prompt and --rebuttal-prompt, the prompts "
@@ -2464,11 +2858,13 @@ class Task:
                 self.step(f"seat b is empty ({label}: {why or 'down'}): a stand-in, a fresh session of your own CLI, "
                           "sits there (reviewers.md, The stand-in): both seats must PASS, the report carries "
                           "`same_account — no independent auditor yet`, never auto-merged", None)
+                self.mark(note=True)            # the steps below seat it
             elif why:
                 alone = why
                 self.step(f"seat b is empty by policy ({label}: {why}) and no stand-in may sit: the review runs with "
                           "one independent reviewer (reviewers.md, One independent reviewer); its PASS opens the PR "
                           "with `needs_human: review the diff — only <agent> reviewed it (<reason>)`", None)
+                self.mark(note=True)            # the merge writes that needs_human: entry (merged_lines)
             elif other is None:
                 self.step("seat b cannot be filled: every provider but one wrote this task (done_check.py's author "
                           "set) and no stand-in may sit; reviewers.md, Who may be called: stop and say so",
@@ -2490,8 +2886,14 @@ class Task:
             # written after a seat's call makes the seat stale and the review runs again).
             self.step("a bug fix (bugfix=y): write the underlying cause before any review call (SKILL.md journal "
                       "table; review.md ROOT-CAUSE)", self.J("root_cause: <the underlying cause>"))
-        self.step("compare the diff with the plan's files_to_change and scope (review.md §2); save the plan's "
-                  "changed_signatures as $EV/signatures.txt (review.md §3)", None)
+        outside = self.files_outside_plan()
+        if outside == []:
+            self.done.append("every file of the diff is in the plan's files_to_change: no SCOPE-HARD item (review.md §2)")
+        else:
+            self.step("compare the diff with the plan's files_to_change and scope (review.md §2)"
+                      + (f": not in the plan — {', '.join(outside[:8])}" if outside else "") + "; a SCOPE-HARD item "
+                      "goes back to rework at once, without a reviewer", None)
+        self.signatures_step()
         self.call_dir()
         if (self.receipt or {}).get("trial_of"):
             self.cmd("the numbered diff of the trial merge the receipt gated: its base and head (check_review.py "
@@ -2500,6 +2902,7 @@ class Task:
         else:
             self.cmd("the numbered diff", 'git -C "$WT" diff <base sha from the gate receipt> HEAD | python3 '
                      '"$SKILL/scripts/numbered_diff.py" > "$W/io/diff.txt"', "reviewers.md step 2")
+        self.mark()
         ph = {"<wave>": wave, "<round>": rnd,
               "<the `mechanical` field of mech-score.json>": (mech or {}).get("mechanical")}
         # PLAN is the saved plan file, unchanged (review.md §3: check_review.py binds it to --plan byte for byte).
@@ -2510,7 +2913,8 @@ class Task:
                  '--block DECISIONS="$W/io/decisions.txt" --block PLAN="$ROOT/.aas/tasks/<slug>.plan.md" '
                  '--block PLAN_LISTS="$W/io/plan-lists.txt" --block RECEIPT="$W/io/receipt.txt" --block DIFF="$W/io/diff.txt" --spill-dir "$W/a/base/.aas/blocks" '
                  '--out "$W/io/review-grok.prompt.md"')
-        check_tpl = CHECK_TPL
+        check_tpl = CHECK_TPL.replace(" --mechanical <the `mechanical` field of mech-score.json>", "") if light \
+            else CHECK_TPL
         # From review round 2 on (review.md §8): the PRIOR_FINDINGS block, one --previous per rework, --prior-findings.
         prior = self.previous_files() if rnd > 1 else []                # a round from a request change has none
         sfx = f"-r{rnd}" if rnd > 1 else ""     # later rounds: their own run directories and prompts, nothing overwritten
@@ -2528,7 +2932,7 @@ class Task:
             name = FILE_AGENT[agent]
             check = os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.check.json")
             cph = dict(ph, **{"<agent>": name, "<base sha>": (self.receipt or {}).get("base"),
-                              "<head sha>": self.diff_head()})
+                              "<head sha>": self.diff_head(), "<model>": "default"})
             stand = " --stand-in" if agent == standin else ""
             if os.path.isfile(check) and (load_json(check) or {}).get("verdict") is None:
                 # check_review.py exit 2 (`"verdict": null` and its errors): no verdict, never merged.
@@ -2538,9 +2942,13 @@ class Task:
                 continue
             if os.path.isfile(check):
                 self.done.append(os.path.basename(check))
+                self.call_line("review", name, "<the check verdict>", os.path.join(
+                    self.ev, f"review-w{wave}-r{rnd}-{name}.out"), f"review-{name}{sfx}", check)
                 retry = check.replace(".check.json", "-retry.check.json")
                 if os.path.isfile(retry):
                     self.done.append(os.path.basename(retry))
+                    self.call_line("review", name, "<the check verdict>", os.path.join(
+                        self.ev, f"review-w{wave}-r{rnd}-{name}-retry.out"), f"review-{name}{sfx}-retry", retry)
                     checks.append(name + "-retry")
                 elif str((load_json(check) or {}).get("verdict")) == "INCONCLUSIVE":
                     self.reask(name, agent, seat, build, check_tpl.format(stand=stand, prior=prior_flags + refs), cph,
@@ -2563,13 +2971,17 @@ class Task:
                      'python3 "$SKILL/scripts/check_review.py" plan-lists --plan "$ROOT/.aas/tasks/<slug>.plan.md" '
                      '--diff "$W/io/diff.txt" --signatures "$EV/signatures.txt" --derived-signatures '
                      '"$EV/signatures-derived.txt" > "$W/io/plan-lists.txt"', "reviewers.md step 1")
-            self.step("write the block RECEIPT (it starts with $G/receipt.txt unchanged) under $W/io/ (reviewers.md "
-                      "step 1, the table); DECISIONS is the decisions-block output above: " + self.decisions_text()
-                      + "; PLAN is the plan file itself, "
+            self.mark(again=True)               # exit 2 with diff_too_large: T4, read next
+            self.step("the block RECEIPT under $W/io/ (reviewers.md step 1, the table): $G/receipt.txt unchanged, then "
+                      "ORACLE.json and oracle.txt each under a line with its name, every red_signal_amended: line, each "
+                      "applied $EV/mutation-AC-<n>.diff with its receipt mutation: line; DECISIONS is the "
+                      "decisions-block output above: " + self.decisions_text() + "; PLAN is the plan file itself, "
                       "unchanged; the read budget is review.md §4's, 12 plus 4 per changed file, at most 60: "
                       + (f"{budget} for this diff" if budget else "count the diff's files") + ". build_prompt.py refuses a review without REQUEST, SPEC, "
                       "PLAN, RECEIPT and DIFF" + (": tier XS too" if self.tier == "XS" else "")
-                      + ("; REQUEST_REF: the spec's request_ref= file(s), unchanged" if refs else ""), None)
+                      + ("; REQUEST_REF: the spec's request_ref= file(s), unchanged" if refs else ""),
+                      self.receipt_block_cmd(), None)
+            self.mark()
             if self.area_evidence_files():
                 # The AREA_EVIDENCE block of every prod-<AREA>-*.log the receipt lists, built, never
                 # typed (a PROD-* answer may cite only a file this block sent).
@@ -2577,11 +2989,13 @@ class Task:
                           "its name, command, exit code and last 100 lines numbered from 1 (reviewers.md step 1)",
                           self.fill('python3 "$SKILL/scripts/build_prompt.py" area-evidence-block --receipt '
                                     '"$G/receipt.txt" --ev "$EV" > "$W/io/area-evidence.txt"'), None)
+                self.mark()
         if calls and prior:
             self.step(f"review round {rnd}: the PRIOR_FINDINGS block, printed by check_review.py from each rework's "
                       "result file, never typed (review.md §3)", self.fill(
                           'python3 "$SKILL/scripts/check_review.py" prior-findings' + self.previous_args(prior)
                           + ' > "$W/io/prior-findings.txt"'), None)
+            self.mark()
         for agent, seat, name in calls:
             self.checkout(seat, head=True)
             agent_build = self.with_blocks(build.replace("grok", name).replace("$W/a/", f"$W/{seat}/"), "review")
@@ -2591,9 +3005,11 @@ class Task:
                 self.step(f"build {name}'s prompt (review round {rnd}: the prompt {name}{sfx}"
                           + (", with the PRIOR_FINDINGS block" if prior else "") + ")",
                           self.fill(agent_build), None)
+            self.mark()
             self.step("copy it into its checkout: this is $P (reviewers.md step 3)",
                       self.fill(f'cp "$W/io/review-{name}{sfx}.prompt.md" '
                                 f'"$W/{seat}/base/.aas/review-{name}{sfx}.prompt.md"'), None)
+            self.mark()
             self.bundle_step(name, "review", seat, suffix=sfx)
         self.run_calls("review", [(a, s, sfx) for a, s, _ in calls])
         for agent, seat, name, cph, stand in todo:
@@ -2601,6 +3017,7 @@ class Task:
                 self.step(f"copy {name}'s answer untouched",
                           self.fill(f'cp "$W/io/review-{name}{sfx}/out.log" "$EV/review-w<wave>-r<round>-{name}.out"',
                                     ph), None)
+                self.mark(done=os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.out"))
             if not prior and not sfx:
                 self.cmd(f"check {name}'s answer", check_tpl.format(stand=stand, prior=refs), "review.md §8", cph)
             else:                               # review.md §8 gives the round-2 flags in words: `text` is null
@@ -2608,8 +3025,10 @@ class Task:
                           + ("; one --previous per audit_rework: line, --prior-findings" if prior else "")
                           + "; review.md §8)", self.fill(check_tpl.format(stand=stand, prior=prior_flags + refs), cph),
                           None)
+            self.mark(again=True)
             self.call_line("review", name, "<the check verdict>",
-                           os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.out"), f"review-{name}{sfx}")
+                           os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.out"), f"review-{name}{sfx}",
+                           os.path.join(self.ev, f"review-w{wave}-r{rnd}-{name}.check.json"))
         for name, error in failed:
             self.step(f"{name}'s check exited 2 ({error}): it has no verdict and is never merged. Fix what it names and "
                       "check again; when the prompt lacked a block the check needs (REQUEST_REF, AREA_EVIDENCE), the "
@@ -2646,8 +3065,59 @@ class Task:
                                         " (tier XS or S: --a only)" if len(checks) == 1 else ""), merge, "review.md §10",
                  {"<…>-<agent A>": f"review-w{wave}-r{rnd}-{checks[0]}",  # `<agent>-retry` after a re-ask
                   "<…>-<agent B>": f"review-w{wave}-r{rnd}-{checks[-1]}", "<head sha>": self.pr_head, "<reason>": alone})
+        self.mark(ok=(0, 1), again=True)
         self.step("write one review: line per reviewer",
                   self.J(f"review: <reviewer> <verdict> P0=<n> P1=<n> head={self.head} diff={self.bind_diff()}"))
+
+    def files_outside_plan(self):
+        """The files the reviewers' diff touches (both sides of a rename) that the plan's files_to_change does not
+        name, sorted ([] when every one is named); None when the diff or the plan cannot be read."""
+        base, head = (self.receipt or {}).get("base"), self.diff_head()
+        entries = (self.plan_json or {}).get("files_to_change") if isinstance(self.plan_json, dict) else None
+        names = git(self.wt, "diff", "--no-renames", "--name-only", base, head) if base and head and \
+            os.path.isdir(self.wt) else None
+        if names is None or not isinstance(entries, list):
+            return None
+        named = {e["path"].strip() for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)}
+        return sorted({n for n in names.splitlines() if n.strip()} - named)
+
+    def signatures_step(self):
+        """review.md §3: $EV/signatures.txt is the plan's changed_signatures, one per line (`none` for none)."""
+        value = (self.plan_json or {}).get("changed_signatures") if isinstance(self.plan_json, dict) else None
+        path = os.path.join(self.ev, "signatures.txt")
+        if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() and "\n" not in x for x in value):
+            self.step("save the plan's changed_signatures as $EV/signatures.txt, one per line (review.md §3)", None)
+            return
+        want = "".join(" ".join(x.split()) + "\n" for x in value) or "none\n"
+        if read(path) == want:
+            self.done.append("$EV/signatures.txt")
+            return
+        self.step("save the plan's changed_signatures as $EV/signatures.txt (review.md §3)",
+                  f"printf '%s\\n' {' '.join(q(line) for line in want.splitlines())} > {q(path)}", None)
+        self.mark()
+
+    def receipt_block_cmd(self):
+        """The command that writes the RECEIPT block (reviewers.md step 1, the table) from its files and lines."""
+        if not (self.g and self.w):
+            return None
+        parts = [f"cat {q(os.path.join(self.g, 'receipt.txt'))}"]
+        for name in ("ORACLE.json", "oracle.txt"):
+            path = os.path.join(self.g, name)
+            if os.path.isfile(path):
+                parts.append(f"echo {q('## ' + name)}; cat {q(path)}")
+        amended = [f"red_signal_amended: {t}" for _, t in self.all("red_signal_amended")]
+        if amended:
+            parts.append("printf '%s\\n' " + " ".join(q(a) for a in amended))
+        receipt = read(os.path.join(self.g, "receipt.txt")) or ""
+        for diff in sorted(glob.glob(os.path.join(glob.escape(self.ev), "mutation-AC-*.diff"))):
+            ac = re.match(r"mutation-(AC-[\w-]+)\.diff$", os.path.basename(diff)).group(1)
+            lines = [l for l in receipt.splitlines() if l.startswith("mutation:") and re.search(
+                r"\b" + re.escape(ac) + r"\b", l)]
+            if not lines:
+                continue                        # not applied by the gate: not part of the block
+            parts.append(f"echo {q('## ' + os.path.basename(diff))}; cat {q(diff)}; printf '%s\\n' "
+                         + " ".join(q(l) for l in lines))
+        return "{ " + "; ".join(parts) + "; } > " + q(os.path.join(self.w, "io", "receipt.txt"))
 
     def merged_current(self, merged, wave, rnd):
         """review-merged.json is of this review round (wave, rnd): every check file its argv
@@ -2738,6 +3208,7 @@ class Task:
             self.step(f"write {name}'s review: line (SKILL.md journal table; the values of review-merged.json)",
                       self.J(f"review: {name} {seat.get('verdict')} P0={seat.get('P0')} P1={seat.get('P1')} "
                              f"head={head} diff={diff}"))
+            self.mark()
         asked = {t for _, t in self.all("needs_human")}
         for item in merged.get("needs_human") or []:
             text = str(item).strip()
@@ -2745,6 +3216,7 @@ class Task:
                 text = text[len("needs_human: "):]
             if text and text not in asked:
                 self.step("write the needs_human: line the merge lists (review.md §10)", self.J(f"needs_human: {text}"))
+                self.mark()
 
     def previous_files(self):
         """review.md §8: the result file of each audit_rework: line since plan_approved, in order: the copy
@@ -2805,7 +3277,8 @@ class Task:
                   self.fill(retry, cph), None)
         self.call_line("review", name, "<the check verdict>",
                        os.path.join(self.ev, f"review-w{cph['<wave>']}-r{cph['<round>']}-{name}-retry.out"),
-                       f"review-{name}{again}")
+                       f"review-{name}{again}",
+                       os.path.join(self.ev, f"review-w{cph['<wave>']}-r{cph['<round>']}-{name}-retry.check.json"))
 
     # ---- stations 6, 7, 8 -----------------------------------------------------------------------
     def head_moved(self):
@@ -2826,8 +3299,10 @@ class Task:
             self.cmd("with approvers: read the session's gh user (done_check never counts its comments)",
                      'python3 "$SKILL/scripts/run_logged.py" start "$EV/gh-user.run" --err "$EV/gh-user.err" '
                      '--register "$RUNS" -- gh api user', text)
+            self.mark(done=os.path.join(self.ev, "gh-user.run"))
             self.cmd("collect it", 'python3 "$SKILL/scripts/run_logged.py" wait "$EV/gh-user.run" --max 120 '
                      '--touch "$LOCK"', text)
+            self.mark(judged=True)
 
     def forge(self, name, ext, timeout, gh, text):
         return ('python3 "$SKILL/scripts/run_logged.py" run --timeout ' + str(timeout) + ' --touch "$LOCK" --out '
@@ -2839,13 +3314,24 @@ class Task:
             self.trial_merge_step()
         body = os.path.join(self.ev, "pr-body.md")
         if not os.path.isfile(body):
-            receipt = (self.receipt or {}).get("path")
-            self.step("write the PR body as $EV/pr-body.md (handover.md, PR body; checklists.md PR)"
-                      + ("; tier XS too: a line `receipt_sha256: <sha256 of $G/receipt.txt>` and every decision: line "
-                         "of the journal verbatim" if self.tier == "XS" else "") + "; keep the current body there",
-                      (f"shasum -a 256 {q(receipt)} | cut -d' ' -f1" if receipt and self.tier == "XS" else None), None)
+            if self.tier == "XS" and self.receipt:
+                # handover.md, PR body: tier XS holds the whole receipt, its sha256 line and every decision: line;
+                # the handover section joins it at station 7
+                self.step("write the tier XS PR body as $EV/pr-body.md (handover.md, PR body): the gate receipt, the "
+                          "line `receipt_sha256: <sha256 of $G/receipt.txt>`, every decision: line verbatim",
+                          self.xs_body_cmd(), None)
+                self.mark(done=body)
+            else:
+                self.step("write the PR body as $EV/pr-body.md (handover.md, PR body); keep the current body there",
+                          None)
         else:
             self.done.append("$EV/pr-body.md")
+        _, ci_text = self.ci_line()
+        if not self.newest("CI")[1] and not ci_text:
+            # Written by you once (what the base's CI runs); `run` writes it from $EV/spec.json's `ci` when given,
+            # and `CI: running` when the wait below runs out.
+            self.step("write the CI line (station 6): what the base's CI runs", self.J(
+                "CI: <job> runs <command> (<workflow file on base>:<line>) | CI: none — <reason> | CI: running"))
         if "PERF" in self.active_areas() and not any(re.match(r"run load test\s+\S", t, re.I)
                                                      for _, t in self.all("needs_human")):
             # PERF active — the production-like load test is a human's to run (production.md
@@ -2857,55 +3343,216 @@ class Task:
         if self.tier == "XS" and not local:
             self.xs_evidence_steps()
         visibility = os.path.join(self.ev, "repo-visibility.json")
-        self.step("before anything leaves (the first push, a comment): read the repo's visibility (handover.md, "
-                  "Personal data on a public repo)" + (" — done" if os.path.isfile(visibility) else ""),
-                  None if os.path.isfile(visibility) else
-                  self.fill(VISIBILITY_READ), None)
+        if os.path.isfile(visibility):
+            self.done.append("repo visibility read")
+        else:
+            self.step("before anything leaves (the first push, a comment): read the repo's visibility (handover.md, "
+                      "Personal data on a public repo)", self.fill(VISIBILITY_READ), None)
+            self.mark(again=True)
         vis = str((load_json(visibility) or {}).get("visibility", "")).upper() if os.path.isfile(visibility) else ""
-        if vis not in ("PRIVATE", "INTERNAL"):
+        pushed = bool(self.number)
+        # tier XS stages $EV/bundle above, so it is always scanned here; above XS the pieces come after the PR is open
+        # (pieces_steps scans them before their push), so only a bundle already there is named
+        bundle = not local if self.tier == "XS" else os.path.isdir(os.path.join(self.ev, "bundle"))
+        if vis not in ("PRIVATE", "INTERNAL") and not pushed:
             self.step("not PRIVATE or INTERNAL (or not read yet): scan what would leave; exit 1 or 2: push and post "
                       "nothing, the task is `evidence: local` for this head (handover.md)",
                       self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan --log "$EV/pii-scan.jsonl" '
-                                + ('"$EV/bundle" ' if self.tier != "XS" or not local else "") + '"$EV/pr-body.md"'),
-                      None)
+                                + ('"$EV/bundle" ' if bundle else "") + '"$EV/pr-body.md"'), None)
+            self.mark()
+        if not pushed:
+            # production.md §4: a push whose CI trigger would deploy is a human's (done_check.py push-check)
+            self.step("before the first push: would a push of the task branch (or its PR) run a deploy job? exit 3: "
+                      "its needs_human: line, a stop",
+                      self.fill('python3 -B "$SKILL/scripts/done_check.py" push-check --root "$WT" --branch '
+                                '<head branch>'), None)
+            self.mark(stop_on=3)
         self.step("push the branch, never with force (SKILL.md station 6)",
                   f"cd {q(self.wt)} && " + self.fill("git push origin <head branch>"), None)
+        self.mark()
         if not self.number:
+            made = os.path.join(self.ev, "pr-create.txt")
+            title = (self.spec or "").split(" kind=")[0].strip() or None
             self.step("open the PR with that body", self.fill(
                 f'gh pr create --base {self.base or "<base>"} --head <head branch> --title "<title>" '
-                '--body-file "$EV/pr-body.md"'), None)
-            self.step("record it", self.J("pr: #<n> <url>"))
+                '--body-file "$EV/pr-body.md" > "$EV/pr-create.txt" && cat "$EV/pr-create.txt"',
+                {"<title>": title}), None)
+            self.mark(done=made, again=True)
+            url = re.search(r"https?://\S+/pull/([1-9]\d*)", read(made) or "")
+            self.step("record it", self.J(f"pr: #{url.group(1)} {url.group(0)}" if url else "pr: #<n> <url>"))
+            self.mark()
         if self.tier == "XS" and local:
             self.done.append("tier XS, evidence: local: nothing pushed; the report says `evidence branch: not pushed "
                              "(evidence: local)`")
         elif self.tier == "XS":
             # The XS evidence leaves the machine too, on aas-evidence/<slug>: after the
             # visibility read and, unless PRIVATE or INTERNAL, a pii-scan of $EV/bundle that exited 0.
-            self.step("tier XS: push $EV/bundle (receipt.txt, oracle.txt, mutation-auto.json, the review check files) "
-                      "to aas-evidence/<slug>, only after the scan above exited 0 or the repo is PRIVATE or INTERNAL "
-                      "(exit 1 or 2: push nothing, `evidence branch: not pushed (PII scan: <n> hits)` and its "
-                      "needs_human: line, handover.md); the report's Evidence line names `aas-evidence/<slug> @ "
-                      "<the printed commit>`; write $I on a tmp: line",
-                      self.fill(XS_EVIDENCE_PUSH), None)
+            pushed_ev, tmp_dir = self.evidence_pushed()
+            if pushed_ev:
+                self.done.append(f"evidence commit {pushed_ev}")
+            else:
+                self.step("tier XS: push $EV/bundle (receipt.txt, oracle.txt, mutation-auto.json, the review check "
+                          "files) to aas-evidence/<slug>, only after the scan above exited 0 or the repo is PRIVATE or "
+                          "INTERNAL (exit 1 or 2: push nothing, `evidence branch: not pushed (PII scan: <n> hits)` and "
+                          "its needs_human: line, handover.md); the report's Evidence line names `aas-evidence/<slug> "
+                          "@ <the printed commit>`; write $I on a tmp: line", self.fill(XS_EVIDENCE_PUSH), None)
+                self.mark(again=True)
+            if tmp_dir and not any((t.split() or [""])[0].rstrip("/") == tmp_dir for _, t in self.all("tmp")):
+                self.step("the evidence push's temporary index directory, for station 8's clean-up",
+                          self.J(f"tmp: {tmp_dir}"))
+                self.mark()
+        elif not local:
+            self.pieces_steps(vis)
         else:
-            self.step("push the evidence pieces of the tier (handover.md, Evidence bundle), only after the scan "
-                      "above passed or the repo is PRIVATE or INTERNAL", None)
+            self.done.append("evidence: local: nothing pushed; the pieces stay in $EV/bundle/ and the report says "
+                             "`evidence branch: not pushed (evidence: local)`")
         minutes = str(self.config.get("ci_wait_minutes") or "30").strip()      # SKILL.md, config: default 30
         total = str(int(minutes) * 60) if minutes.isdigit() and int(minutes) > 0 else "<ci_wait_minutes × 60>"
         self.step("wait for the PR's CI checks, at most ci_wait_minutes, through run_logged.py (SKILL.md station 6)",
                   self.fill('python3 "$SKILL/scripts/run_logged.py" start "$EV/ci-watch" --register "$RUNS" -- '
                             'gh pr checks <number> --watch'), None)
+        self.mark(done=os.path.join(self.ev, "ci-watch"))
         self.step("collect it: repeat while it exits 75",
                   self.fill(f'python3 "$SKILL/scripts/run_logged.py" wait "$EV/ci-watch" --max 540 --total {total} '
                             '--touch "$LOCK"'), None)
+        self.mark(judged=True)                  # the checks' states are ci-checks.json's, read by done_check
         for name, gh in (("ci-checks", "gh pr checks <number> --json name,state,workflow,link"),
                          ("pr-view", self.pr_view())):
             template, text = self.forge(name, "json", 120, gh, "handover.md, When DONE may be written")
             self.cmd(f"save what the forge says: $EV/{name}.json", template, text)
+            self.mark(ok=(0, 8))                # gh pr checks exits 8 while a check is pending
         if not os.path.isdir(os.path.join(self.ev, "gh-user.run")):
             self.gh_user_steps("handover.md, When DONE may be written")
-        self.step("write the CI line (station 6)", self.J("CI: <job> runs <command> (<workflow file on base>:<line>) "
-                                                          "| CI: none — <reason> | CI: running"))
+        line, _ = self.ci_line()
+        if not self.newest("CI")[1] and line:
+            self.step("write the CI line (station 6)", self.J(line))
+            self.mark()
+
+    def pieces_steps(self, vis):
+        """Above tier XS, once the PR is open: pieces 1 to 8 of the tier staged and sanitised in $EV/bundle/, a
+        pii-scan of the bundle unless the repo is PRIVATE or INTERNAL, and the push to aas-evidence/<slug>
+        (handover.md, Evidence bundle)."""
+        pushed_ev, tmp_dir = self.evidence_pushed()
+        if pushed_ev:
+            self.done.append(f"evidence commit {pushed_ev}")
+        elif self.number:
+            self.step("stage pieces 1 to 8 of the tier in $EV/bundle/ as <nn>-<name>.md, with the proof images under "
+                      "proof/ (handover.md, Evidence bundle: the pieces; the originals are never edited)",
+                      self.fill('python3 -B "$SKILL/scripts/next_step.py" do pieces --root "$ROOT" --slug <slug>'),
+                      None)
+            self.mark(fn=self.stage_pieces)
+            self.step("sanitise each piece (handover.md, Evidence bundle): exit 2 → replace the value on that line "
+                      "with [REDACTED] and check again; exit 3 → delete the marker line; record only file:line; a "
+                      "piece that still fails is not pushed and is named in the report",
+                      self.fill('for f in "$EV/bundle"/*.md; do python3 "$SKILL/scripts/build_prompt.py" --rules '
+                                '/dev/null --block PIECE="$f" --out /dev/null; echo "$f exit $?"; done'), None)
+            self.mark(check="sanitised")
+            if vis not in ("PRIVATE", "INTERNAL"):
+                self.step("not PRIVATE or INTERNAL: scan the bundle before it leaves; exit 1 or 2: push nothing, "
+                          "`evidence branch: not pushed (PII scan: <n> hits)` and its needs_human: line (handover.md)",
+                          self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan --log "$EV/pii-scan.jsonl" '
+                                    '"$EV/bundle"'), None)
+                self.mark()
+            self.step("push $EV/bundle to aas-evidence/<slug>, the previous evidence commit as parent, never forced "
+                      "(handover.md, The evidence branch); write $I on a tmp: line", self.fill(XS_EVIDENCE_PUSH), None)
+            self.mark(again=True)
+        if tmp_dir and not any((t.split() or [""])[0].rstrip("/") == tmp_dir for _, t in self.all("tmp")):
+            self.step("the evidence push's temporary index directory, for station 8's clean-up",
+                      self.J(f"tmp: {tmp_dir}"))
+            self.mark()
+
+    def stage_pieces(self):
+        """Write pieces 1 to 8 of the tier into $EV/bundle/ by handover.md's table (1, 2 whole; 3 to 8 cut at 60 KB):
+        1 the receipt, 2 review-merged.json, 3 the vote-Q* files, 4 the plan with its sha256, 5 the journal tail,
+        6 one line per proof image, 7 ORACLE.json and oracle.txt above tier S, 8 each answer file the merged review
+        names with its check file. The proof images are copied under proof/. No journal line."""
+        cap, bundle = 60 * 1024, os.path.join(self.ev, "bundle")
+        os.makedirs(bundle, exist_ok=True)
+
+        def cut(text):
+            data = text.encode("utf-8", "replace")
+            return text if len(data) <= cap else data[:cap].decode("utf-8", "ignore") + "\n...(truncated)\n"
+
+        def put(name, text, whole=False):
+            with open(os.path.join(bundle, name), "w", encoding="utf-8") as fh:
+                fh.write(text if whole else cut(text))
+
+        put("01-receipt.md", read(self.receipt["path"]) if self.receipt else "", True)
+        put("02-review-merged.md", read(os.path.join(self.ev, "review-merged.json")) or "", True)
+        for i, vote in enumerate(sorted(glob.glob(os.path.join(glob.escape(self.ev), "vote-Q*")))):
+            put(f"03-vote-{i + 1}.md", read(vote) or "")
+        plan = self.plan
+        if os.path.isfile(plan):
+            with open(plan, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+            put("04-plan.md", (read(plan) or "") + f"\nsha256: {digest}\n")
+        lines = (read(self.journal_path) or "").splitlines()
+        keep = [l for l in lines if re.match(r"(request|spec|steer|decision|narrowed|needs_human|unblocked): ", l)]
+        put("05-journal.md", "\n".join(keep + lines[-60:]) + "\n")
+        images = sorted(glob.glob(os.path.join(glob.escape(self.ev), "proof", "*.png")))
+        if images:
+            os.makedirs(os.path.join(bundle, "proof"), exist_ok=True)
+            rows = []
+            for img in images:
+                shutil.copyfile(img, os.path.join(bundle, "proof", os.path.basename(img)))
+                with open(img, "rb") as fh:
+                    data = fh.read()
+                rows.append(f"{os.path.basename(img)} sha256={hashlib.sha256(data).hexdigest()} bytes={len(data)} "
+                            f"proof/{os.path.basename(img)}")
+            put("06-proof.md", "\n".join(rows) + "\n")
+        if self.tier != "S" and self.g:
+            put("07-oracle.md", (read(os.path.join(self.g, "ORACLE.json")) or "") + "\n"
+                + (read(os.path.join(self.g, "oracle.txt")) or ""))
+        merged = self.merged if isinstance(self.merged, dict) else {}
+        answers = [(r.get("answer_file"), r.get("check_file")) for r in merged.get("reviewers") or []
+                   if isinstance(r, dict) and r.get("answer_file")]
+        answers += [(r.get("images_answer_file"), None) for r in merged.get("reviewers") or []
+                    if isinstance(r, dict) and r.get("images_answer_file")]
+        answers += [(a, None) for a in merged.get("adjudication_files") or [] if isinstance(a, str)]
+        for answer, check in answers:
+            name = os.path.basename(str(answer))
+            put(f"08-{name[:-4] if name.endswith('.out') else name}.md",
+                (read(os.path.join(self.ev, name)) or "") + "\n"
+                + (read(os.path.join(self.ev, os.path.basename(str(check)))) or "" if check else ""))
+        return []
+
+    def xs_body_cmd(self, report=False):
+        """The command that writes the tier XS PR body (handover.md, PR body) from the receipt and the journal, and
+        with report=True the report under `## Handover (<its line 1>)`."""
+        receipt, body = self.receipt["path"], os.path.join(self.ev, "pr-body.md")
+        decisions = [f"decision: {t}" for _, t in self.all("decision")]
+        parts = ["echo '```'", f"cat {q(receipt)}", "echo '```'",
+                 f"printf 'receipt_sha256: %s\\n' \"$(shasum -a 256 {q(receipt)} | cut -d' ' -f1)\""]
+        if decisions:
+            parts.append("printf '%s\\n' " + " ".join(q(d) for d in decisions))
+        if report:
+            path = q(os.path.join(self.ev, "report.md"))
+            parts += [f"printf '\\n## Handover (%s)\\n' \"$(head -n 1 {path})\"", f"cat {path}"]
+        return "{ " + "; ".join(parts) + "; } > " + q(body + ".new") + " && mv " + q(body + ".new") + " " + q(body)
+
+    def ci_line(self):
+        """(the CI: line `run` writes, its text from $EV/spec.json's `ci`) — `CI: running` once the CI wait ran out
+        (exit 124); (None, None) when neither is known."""
+        code = None
+        try:
+            import run_logged
+            code = run_logged.read_code(os.path.join(self.ev, "ci-watch", "exit"))
+        except Exception:                       # noqa: BLE001
+            pass
+        text = (load_json(os.path.join(self.ev, "spec.json")) or {}).get("ci")
+        text = " ".join(str(text).split()) if isinstance(text, str) and text.strip() else None
+        if code == 124:
+            return "CI: running", text
+        return (f"CI: {text}" if text else None), text
+
+    def evidence_pushed(self):
+        """(the evidence commit, the temporary index directory) the XS evidence push printed into
+        $EV/evidence-push.txt for this head; (None, dir or None) before it."""
+        text = read(os.path.join(self.ev, "evidence-push.txt")) or ""
+        found = re.findall(r"^evidence commit ([0-9a-f]{40})$", text, re.M)
+        tmp = (re.findall(r"^evidence tmp (/\S+)$", text, re.M) or [None])[-1]
+        stale = self.head and f"at {self.head} " not in (read(os.path.join(self.ev, "evidence-push.txt")) or "")
+        return (found[-1] if found and not stale else None), tmp
 
     def xs_evidence_files(self):
         """The files of the tier XS evidence, as (source path, why) pairs, in this order: the
@@ -2971,10 +3618,42 @@ class Task:
                     + ' > "$EV/done-check.json"; echo "exit $?"')
         self.cmd(why, template, "handover.md, When DONE may be written" + (", closing step 5" if verdicts else ""),
                  {"<sha256>": self.bind_diff(), "<head sha>": self.pr_head})
+        self.mark(again=True)
 
     def handover_for_head(self):
         _, text = self.newest("handover")
         return bool(text and self.head and re.search(r"head=" + re.escape(self.head[:7]), text))
+
+    def lines_after_handover(self):
+        """The journal lines after the newest handover: line of this head that can change done_check's verdict (a
+        human's unblocked: or steer:, a new needs_human:, narrowed: or decision:); [] without such a handover."""
+        if not self.handover_for_head():
+            return []
+        i, _ = self.newest("handover")
+        return self.after(i, *VERDICT_KINDS)
+
+    def handover_stands(self, dc):
+        """The newest handover: line of this head is still done_check's verdict: no verdict line follows it, or
+        done-check.json, read again after them, gives the same token (handover.md, When DONE may be written)."""
+        if not self.handover_for_head():
+            return False
+        if not self.lines_after_handover():
+            return True
+        _, text = self.newest("handover")
+        token = dc.get("handover_token") if dc.get("handover_token") in ("DONE", "DONE_WITH_WATCH", "NOT DONE") \
+            else "DONE_WITH_WATCH" if dc.get("report_first_line") == "DONE WITH WATCH" else dc.get("report")
+        said = "NOT DONE" if str(text).startswith("NOT DONE") else str(text).split()[0] if text else None
+        return token == said
+
+    def dc_after_journal(self):
+        """done-check.json read the newest line lines_after_handover() names: written a minute or more after that
+        line's minute stamp, or after the journal's last change."""
+        path = os.path.join(self.ev, "done-check.json")
+        later = self.lines_after_handover()
+        if not os.path.isfile(path):
+            return False
+        when = os.path.getmtime(path)
+        return not later or when >= self.line_time(later[-1][0]) + 60 or when >= os.path.getmtime(self.journal_path)
 
     def merged_pr(self):
         for name in ("pr-merged.json", "pr-view.json"):
@@ -2995,10 +3674,16 @@ class Task:
         """Once the report is written, check it against its tier with report-check, bring
         the PR body on the forge in line with $EV/pr-body.md and save pr-view.json again (done_check compares the
         body on the forge with it; handover.md, closing step 3)."""
+        if self.tier == "XS" and os.path.isfile(os.path.join(self.ev, "report.md")) and self.receipt:
+            # handover.md, PR body: the tier XS body is the receipt part and the report under its handover heading
+            self.step("bring the tier XS PR body in line: the receipt part, then `## Handover (<line 1 of the "
+                      "report>)` and the report", self.xs_body_cmd(report=True), None)
+            self.mark()
         self.cmd("closing step 3: check the report against its tier (exit 1: fix what its `problems` list, check "
                  "again)", 'python3 -B "$SKILL/scripts/done_check.py" report-check "$EV/report.md" --done-check '
                  '"$EV/done-check.json" --receipt "$G/receipt.txt" --journal "$ROOT/.aas/tasks/<slug>.md" --repo "$ROOT"',
                  "handover.md, closing step 3")
+        self.mark()
         if self.number:
             visibility = os.path.join(self.ev, "repo-visibility.json")
             if not os.path.isfile(visibility):
@@ -3006,6 +3691,7 @@ class Task:
                 self.step("closing step 3: read the repo's visibility first (handover.md, Personal data on a public "
                           "repo; done_check.py holds a missing $EV/repo-visibility.json as an item)",
                           self.fill(VISIBILITY_READ), None)
+                self.mark(again=True)
             vis = str((load_json(visibility) or {}).get("visibility", "")).upper() if os.path.isfile(visibility) \
                 else ""
             if vis not in ("PRIVATE", "INTERNAL"):
@@ -3018,47 +3704,74 @@ class Task:
                           "data and scan again (handover.md, Personal data on a public repo)",
                           self.fill('python3 -B "$SKILL/scripts/done_check.py" pii-scan --log "$EV/pii-scan.jsonl" '
                                     + ('"$EV/bundle" ' if bundle else "") + '"$EV/pr-body.md"'), None)
+                self.mark()
             self.cmd("closing step 3: bring the PR body on the forge in line with the report",
                      'gh pr edit <n> --body-file "$EV/pr-body.md"', "handover.md, closing step 3",
                      {"<n>": self.number})
+            self.mark()
             template, text = self.forge("pr-view", "json", 120,
                                         self.pr_view(),
                                         "handover.md, closing step 3")
             self.cmd("then save pr-view.json again: done_check compares the body on the forge with $EV/pr-body.md",
                      template, text)
+            self.mark()
 
     def station7(self):
         dc = self.done_check
-        if not self.dc_current(dc):
-            self.done_check_cmd("closing step 1: the missing and merge_blockers lists for this head and diff")
+        if self.number and self.approval_refresh():
+            # handover.md, When DONE may be written: an approval counts only from the saved PR read (comments,
+            # reviews), so a hand-off still open is read again from the forge before done_check
+            template, text = self.forge("pr-view", "json", 120, self.pr_view(), "handover.md, When DONE may be written")
+            self.cmd("a hand-off waits for a human approval: save the PR read again ($EV/pr-view.json with its "
+                     "comments and reviews) before done_check", template, text)
+            self.mark(again=True)
+            if not os.path.isdir(os.path.join(self.ev, "gh-user.run")):
+                self.gh_user_steps("handover.md, When DONE may be written")
+        later = self.lines_after_handover()
+        if not self.dc_current(dc) or not self.dc_after_journal():
+            self.done_check_cmd("closing step 1: the missing and merge_blockers lists for this head and diff"
+                                + (f" (again: {len(later)} journal line(s) after the handover, such as "
+                                   f"`{later[-1][1]}:`, may change its verdict)" if later else ""))
             return
         self.done.append(f"done-check: {dc.get('report')}")
+        stands = self.handover_stands(dc)
         # handover.md: the report's line 1 is done_check's `report_first_line` (DONE WITH WATCH when only the
         # post-merge watch is open); the handover: line follows `report`.
         first = dc.get("report_first_line") if dc.get("report_first_line") in ("DONE", "DONE WITH WATCH", "NOT DONE") \
             else (dc.get("report") or "<DONE|DONE WITH WATCH|NOT DONE>")
         why_first = f"; its first line: `{first}` (done-check.json report_first_line)"
+        relaxed = (load_json(os.path.join(self.ev, "preflight.json")) or {}).get("config_relaxed")
+        if relaxed:                             # report-check: section 5 names each relaxed key
+            pairs = relaxed.items() if isinstance(relaxed, dict) else ((str(k), None) for k in relaxed)
+            why_first += ("; section 5 has the line `relaxed by .aas/config: "
+                          + ", ".join(f"{k}={v}" if v is not None else f"{k}=<value>" for k, v in pairs) + "`")
         merged = self.merged or {}
-        if not self.handover_for_head():
-            if self.receipt and self.receipt.get("result") == "CLEAR" and str(merged.get("result")) in PASSING:
-                self.cmd("closing step 2: repo memory as pending lines, one call per new line (handover.md, Repo "
+        if not stands:
+            if self.receipt and self.receipt.get("result") == "CLEAR" and str(merged.get("result")) in PASSING \
+                    and not os.path.isfile(os.path.join(self.ev, "report.md")):
+                self.cmd("closing step 2: repo memory as pending lines, one call per new line, before the report "
+                         "(none: nothing new to remember; handover.md, Repo "
                          "memory, Write)", 'python3 "$SKILL/scripts/memory.py" add "$ROOT/.aas/memory.md" --key '
                          '<kind>:<key> --scope \'<glob>\' --conf <n> --text \'<text>\' --pending <slug>',
                          "handover.md, Repo memory")
+                self.mark(note=True)            # the agent's, done in the turn that writes the report
             if self.tier == "XS":
                 self.done.append("tier XS: no retro, no numbered evidence piece (SKILL.md, Runbook per tier)")
                 local = str(self.config.get("evidence") or "branch").strip() == "local"
-                self.step("write the report ($EV/report.md), print it, bring the PR body in line; its Evidence line "
-                          "names the XS evidence branch: " + ("`evidence branch: not pushed (evidence: local)`"
-                                                                  if local else "`evidence branch: aas-evidence/"
-                                                                  f"{self.slug} @ <the evidence commit station 6 "
-                                                                  "printed>` (or `not pushed (<reason>)`)") + why_first,
-                          None)
+                pushed_ev, _ = self.evidence_pushed()
+                self.step("write the report ($EV/report.md) and print it (`run` brings the PR body in line); its "
+                          "Evidence line names the XS evidence branch: " + (
+                              "`evidence branch: not pushed (evidence: local)`" if local else
+                              f"`evidence branch: aas-evidence/{self.slug} @ {pushed_ev or '<the evidence commit station 6 printed>'}`"
+                              " (or `not pushed (<reason>)`)") + why_first, None)
+                self.report_written()
             else:
                 self.cmd("closing step 3: the retro", 'python3 "$SKILL/scripts/retro.py" "$ROOT/.aas/tasks/<slug>.md" '
                          '--out "$EV/retro.md"', "handover.md, closing step 3")
+                self.mark(done=os.path.join(self.ev, "retro.md"))
                 self.step("write the report ($EV/report.md), print it, bring the PR body in line, add piece 9"
                           + why_first, None)
+                self.report_written()
             self.report_steps()
             # done-check.json's `handover_token` when it gives one, else from report_first_line / report
             token = dc.get("handover_token") if dc.get("handover_token") in ("DONE", "DONE_WITH_WATCH", "NOT DONE") \
@@ -3068,17 +3781,65 @@ class Task:
                                                               if token == "DONE_WITH_WATCH" else ""),
                       self.J(f"handover: {token} head={self.head} "
                              f"diff={self.bind_diff()} report={os.path.join(self.ev, 'report.md')}"))
+            if os.path.isfile(os.path.join(self.ev, "report.md")) and token in ("DONE", "DONE_WITH_WATCH", "NOT DONE"):
+                self.mark()
         else:
             self.done.append("handover on this head")
         if self.land == "merge":
             self.merge_steps(dc)
             if any(s["cmd"] and "gh pr merge" in s["cmd"] for s in self.next):
                 return
+        if not stands:
+            return                              # the session ends after the handover line, never before it
+        who = self.session_who()
+        line = f"session: end {who}" if who else "session: end <agent> <model>"
         self.step("closing step 6: end the session" + (" (land: pr — the task stops at the open PR)"
-                                                        if self.land != "merge" else ""),
-                  self.J("session: end <agent> <model>"))
+                                                        if self.land != "merge" else ""), self.J(line))
+        if who:
+            self.mark(fn=lambda: [line], after=self.release_lock)
         self.cmd("release the task lock", 'python3 -B "$SKILL/scripts/lock.py" release "$LOCK"',
                  "handover.md, closing step 6")
+        self.mark(fn=lambda: self.release_lock() or [])
+
+    def session_who(self):
+        """`<agent> <model>` of the newest `session: start` line, or None."""
+        found = [t.split()[1:3] for _, t in self.all("session") if t.startswith("start ") and len(t.split()) >= 3]
+        return " ".join(found[-1]) if found else None
+
+    def release_lock(self):
+        """lock.py release, done in-process by `run` (its own process chain holds the lock)."""
+        import lock
+        record, unreadable = lock.read_lock(self.lock)
+        word, reason, ours = lock.judge(self.lock, record, unreadable, lock.chain())
+        if word == "absent":
+            return None
+        if not ours:
+            raise Refuse(f"not released: {word} — {reason}")
+        os.unlink(self.lock)
+        return None
+
+    def report_written(self):
+        """The report step is done once $EV/report.md is newer than done-check.json (report-check judges it next)."""
+        report, dc = os.path.join(self.ev, "report.md"), os.path.join(self.ev, "done-check.json")
+        if os.path.isfile(report) and os.path.isfile(dc) and os.path.getmtime(report) >= os.path.getmtime(dc):
+            self.mark(note=True)
+
+    def approval_refresh(self):
+        """An open needs_human: line waits for an approval and $EV/pr-view.json is older than this session's start
+        (a human comments between sessions), or missing."""
+        path = os.path.join(self.ev, "pr-view.json")
+        if self.lines_after_handover() and os.path.isfile(path) and \
+                os.path.getmtime(path) < os.path.getmtime(self.journal_path):
+            return True                         # an approval written after the handover is read from the forge
+        if not any(w.get("what") == "needs_human" for w in self.waiting):
+            return False
+        if not os.path.isfile(path):
+            return True
+        starts = [stamp for _, stamp in self.session_starts() if stamp]
+        if not starts:
+            return False
+        import calendar
+        return os.path.getmtime(path) < calendar.timegm(time.strptime(starts[-1], "%Y-%m-%dT%H:%M"))
 
     def verdict_files(self):
         """{round: path} of $EV/merge-verdict-r<k>.json (the -malformed copies kept aside are not rounds)."""
@@ -3105,6 +3866,25 @@ class Task:
                     return f"{prefix}: {text[:80]}"
         return None
 
+    def merge_method(self):
+        """The `gh pr merge` method flag from $EV/repo-merge.json and the base's convention (handover.md, The merge
+        command): the one method the repo allows; else --merge when most of the last 20 first-parent commits of
+        origin/<base> are merge commits and merges are allowed, else --squash, --merge, --rebase in that order of
+        what is allowed. None before repo-merge.json is read or when it allows nothing."""
+        data = load_json(os.path.join(self.ev, "repo-merge.json"))
+        if not isinstance(data, dict):
+            return None
+        allowed = [m for m, key in (("squash", "squashMergeAllowed"), ("merge", "mergeCommitAllowed"),
+                                    ("rebase", "rebaseMergeAllowed")) if data.get(key) is True]
+        if len(allowed) <= 1:
+            return f"--{allowed[0]}" if allowed else None
+        parents = (git(self.root, "log", "--first-parent", "-20", "--format=%P", f"origin/{self.base}") or ""
+                   ).splitlines() if self.base else []
+        merges = sum(1 for p in parents if len(p.split()) > 1)
+        if "merge" in allowed and parents and merges * 2 > len(parents):
+            return "--merge"
+        return f"--{allowed[0]}"
+
     def merge_steps(self, dc):
         blockers = [str(b) for b in dc.get("merge_blockers") or []]
         rounds = self.verdict_files()
@@ -3126,6 +3906,8 @@ class Task:
         if dc.get("missing") or [b for b in blockers if not VERDICT_ENTRY.match(b)]:
             self.step("merge_blockers or missing hold more than the verdict: nothing is merged; the report's line 3 "
                       "says why (handover.md, closing step 5)", None)
+            if self.handover_for_head():
+                self.mark(note=True)            # the report already says it
             return
         if dc.get("merge_ok") is True:
             self.done.append(f"merge_ok on {self.pr_head}, diff {self.bind_diff()}, verdict {dc.get('merge_verdict')}")
@@ -3134,10 +3916,15 @@ class Task:
                 return
             self.cmd("closing step 5.4: merge only when the base has not moved: fetch", 'git -C "$ROOT" fetch origin',
                      "handover.md, closing step 5")
-            self.cmd(f"then origin/{self.base} must still be the receipt's base {(self.receipt or {}).get('base')}; "
-                     "otherwise run next_step.py again (the trial-merge route) and merge nothing",
-                     'git -C "$ROOT" rev-parse origin/<base>', "handover.md, closing step 5")
+            self.mark()
+            base = (self.receipt or {}).get("base")
+            self.cmd(f"then origin/{self.base} must still be the receipt's base {base}; otherwise (exit 1) run "
+                     "next_step.py again (the trial-merge route) and merge nothing",
+                     'test "$(git -C "$ROOT" rev-parse origin/<base>)" = "<receipt base>"', "handover.md, closing step 5",
+                     {"<receipt base>": base})
+            self.mark(again=True)
             n = {"<n>": self.number}
+            method = self.merge_method()
             delete = load_json(os.path.join(self.ev, "pr-children.json")) == []
             for why, name, ext, timeout, gh in (
                     ("the merge methods the repo allows", "repo-merge", "json", 120,
@@ -3147,15 +3934,20 @@ class Task:
                     ("merge, bound to this head: pick one method, by repo-merge.json and the base's convention"
                      + ("" if delete else "; add --delete-branch only when pr-children.json is [] and the branch is "
                                           "this repo's"),
-                     "pr-merge", "out", 300, "gh pr merge <n> --squash|--merge|--rebase --match-head-commit <head sha>"
-                                             + (" --delete-branch" if delete else "")),
+                     "pr-merge", "out", 300, f"gh pr merge <n> {method or '--squash|--merge|--rebase'} "
+                                             "--match-head-commit <head sha>" + (" --delete-branch" if delete else "")),
                     ("confirm it: `\"state\": \"MERGED\"` with a mergeCommit, else nothing landed", "pr-merged", "json",
                      120, "gh pr view <n> --json state,mergeCommit")):
                 template, text = self.forge(name, ext, timeout, gh, "handover.md, The merge command")
                 self.cmd(why, template, text, dict(n, **{"<head sha>": self.pr_head}))
+                if name == "pr-merge":
+                    self.mark(done=os.path.join(self.ev, "pr-merge.out"), again=True)
+                else:
+                    self.mark(again=True)
                 if name == "repo-merge":
                     self.cmd("the base's convention", "git -C \"$ROOT\" log --first-parent -20 --format='%P | %s' "
                              "origin/<base>", "handover.md, The merge command")
+                    self.mark()
             return
         k = max(rounds) if rounds else 0
         last = load_json(rounds[k]) if rounds else None
@@ -3257,14 +4049,35 @@ class Task:
         self.done_check_cmd("closing step 5.3: done_check again with every verdict; merge only on merge_ok: true",
                             [rounds[n] for n in sorted(rounds)])
 
-    def call_line(self, role, name, result, answer, run):
+    def call_line(self, role, name, result, answer, run, check=None):
         """reviewers.md, After each call, step 4: the call: line, naming the $EV answer file, with run= the run
-        directory given to --run-dir (the real path under the `tmp:` directory $W)."""
+        directory given to --run-dir (the real path under the `tmp:` directory $W). Each value is written in once its
+        file holds it: the result from the check file's verdict, the nonce from do bundle's JSON, start and elapsed
+        from the run directory (as `wait` prints them), the model `default` (the call names none)."""
         where = f"{self.w}/io/{run}" if self.w else f"<the tmp: path>/io/{run}"
+        if any(t.split()[:2] == [role, name] and f"run={where} " in t + " " for _, t in self.all("call")):
+            self.done.append(f"call: {role} {name} {run}")
+            return
+        nonce, start, elapsed = "<nonce>", "<iso>", "<s>"
+        bundle = load_json(where + ".bundle.json") if self.w else None
+        if isinstance(bundle, dict) and re.fullmatch(r"[0-9a-f]{16}", str(bundle.get("nonce"))):
+            nonce = bundle["nonce"]
+        try:
+            began = int((read(os.path.join(where, "started")) or "").strip())
+            ended = os.path.getmtime(os.path.join(where, "exit"))
+            start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began))
+            elapsed = str(max(0, int(round(ended - began))))
+        except (OSError, ValueError):
+            pass
+        verdict = (load_json(check) or {}).get("verdict") if check else None
+        if verdict and isinstance(verdict, str) and re.fullmatch(r"[A-Z_]+", verdict):
+            result = verdict
+        model = "default" if isinstance(bundle, dict) else "<model>"
         self.step(f"write the call: line of {name} (role {role}): run= is the --run-dir above, under the tmp: path; "
                   "start and elapsed from the run_logged: line of `wait`",
-                  self.J(f"call: {role} {name} <model> {result} {answer} run={where} nonce=<nonce> start=<iso> "
-                         "elapsed=<s>"))
+                  self.J(f"call: {role} {name} {model} {result} {answer} run={where} nonce={nonce} start={start} "
+                         f"elapsed={elapsed}"))
+        self.mark()
 
     def verdict_rounds_used(self, rounds):
         """The highest verdict round any file or call line shows: a verdict, an answer (also -retry, -discarded), a
@@ -3576,7 +4389,32 @@ class Task:
         out["note"] = f"no step of tier {self.tier} names station {self.station}"
         return out
 
+    def reads(self):
+        """The `read:` pointers of this station's agent work (READS), conditions included."""
+        st, keys = getattr(self, "station", None), []
+        keys.append(st)
+        if st == 1 and any("challenger" in (n.get("why") or "") or "plan-check" in (n.get("cmd") or "")
+                           for n in self.next):
+            keys.append((1, "challenge"))
+        if st == 4 and self.plan_json and sorted(a for a in self.active_areas() if a != "UI"):
+            keys.append((4, "areas"))
+        if st == 4 and self.receipt and self.receipt.get("result") not in (None, "CLEAR"):
+            keys.append((4, "failed"))
+        if st == 5 and (any(p == "audit_rework" for p, _ in self.lines)
+                        or str((getattr(self, "merged", None) or {}).get("result")) == "REWORK"):
+            keys.append((5, "rework"))
+        out = []
+        for key in keys:
+            for rel, heading in READS.get(key, []):
+                if f"{rel}§{heading}" not in out:
+                    out.append(f"{rel}§{heading}")
+        return out
+
     def output(self):
+        self.read_list = self.reads()
+        return dict({"read": self.read_list}, **self.output_body())
+
+    def output_body(self):
         facts = {"root": self.root, "slug": self.slug, "journal": self.journal_path, "plan": self.plan,
                  "draft": self.draft, "ev": self.ev, "lock": self.lock, "runs": self.runs, "worktree": self.wt}
         if self.station == "queue":             # a landing queue's journal: its PRs' tasks hold the facts
@@ -3598,6 +4436,85 @@ class Task:
         return {"state": self.state, "station": self.station, "tier": self.tier, "land": self.land,
                 "checklist": self.checklist(), "independence": self.independence(), "facts": facts,
                 "done": self.done, "next": self.next, "waiting": self.waiting}
+
+
+# ---- read pointers (`read: <file>§<heading>`) and the metrics line --------------------------------------------
+# What each station's agent work reads: only these sections, never a whole reference. Keys: a station, or
+# (station, condition) for a section read only when the condition holds (Task.reads).
+READS = {
+    0: [("SKILL.md", "0. Fix the spec (ready)")],
+    1: [("references/plan.md", "2. The plan contract"), ("references/plan.md", "3. Tier — by rule, not by feel"),
+        ("references/production.md", "1. Which areas apply")],
+    (1, "challenge"): [("references/plan.md", "5. The challenge"), ("references/plan.md", "7. The rounds")],
+    2: [("SKILL.md", "2. Worktree and branch")],
+    3: [("SKILL.md", "3. Write (running)")],
+    4: [("references/gate.md", "How the result is computed")],
+    (4, "areas"): [("references/production.md", "2. Rules per area")],
+    (4, "failed"): [("references/unblock.md", "T1 — Classify")],
+    5: [("references/review.md", "2. Two things to do first, without spending a reviewer")],
+    (5, "rework"): [("references/review.md", "11. Rework")],
+    6: [("references/handover.md", "PR body")],
+    7: [("references/handover.md", "Report template"), ("references/handover.md", "When `DONE` may be written")],
+    8: [("references/handover.md", "Closing station 7, and station 8")],
+    "blocked": [("references/unblock.md", "T2 to T5 — the next step by class")],
+    "split": [("references/unblock.md", "T4 — Split"), ("references/plan.md", "9. Splitting a task")],
+}
+
+
+def doc_section(skill, rel, heading):
+    """The text of `## <heading>` (any level) of the skill doc `rel`, to the next heading of the same or a higher
+    level (_docs.section when it has it). Raises ValueError when the heading is missing."""
+    path = os.path.join(skill, rel)
+    try:
+        import _docs
+        section = getattr(_docs, "section", None)
+    except Exception:                           # noqa: BLE001
+        section = None
+    if section:
+        return section(path, heading)
+    lines = (read(path) or "").split("\n")
+    for i, line in enumerate(lines):
+        found = re.match(r"(#{1,6}) (.+?)\s*$", line)
+        if found and found.group(2) == heading:
+            level, out = len(found.group(1)), [line]
+            for nxt in lines[i + 1:]:
+                deeper = re.match(r"(#{1,6}) ", nxt)
+                if deeper and len(deeper.group(1)) <= level:
+                    break
+                out.append(nxt)
+            return "\n".join(out) + "\n"
+    raise ValueError(f"{rel} has no heading {heading!r}")
+
+
+def read_bytes(skill, pointers):
+    """The byte size of each pointed section, summed (a pointer that resolves nowhere counts 0)."""
+    total = 0
+    for pointer in pointers:
+        rel, _, heading = pointer.partition("§")
+        try:
+            total += len(doc_section(skill, rel, heading).encode("utf-8"))
+        except (ValueError, OSError):
+            pass
+    return total
+
+
+def write_metrics(task, mode, began, executed=0, journal_auto=0):
+    """One line of $ROOT/.aas/tasks/<slug>.metrics.jsonl per invocation (budget.py and retro.py read it); written only
+    where the task folder stands, never fatal."""
+    if not os.path.isdir(task.tasks):
+        return
+    pointers = getattr(task, "read_list", None) or []
+    agent = [s for s in task.next if not task.marks.get(id(s)) or not s.get("cmd")]
+    line = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "station": getattr(task, "station", None),
+            "mode": mode, "executed": executed,
+            "agent_steps": len([s for s in agent if not (task.marks.get(id(s)) or {}).get("note")]),
+            "journal_auto": journal_auto, "read": pointers, "read_bytes": read_bytes(task.skill, pointers),
+            "secs": round(time.time() - began, 1)}
+    try:
+        with open(os.path.join(task.tasks, f"{task.slug}.metrics.jsonl"), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 # ---- next_step.py do <action>: one step of the text done by a script, every check of that step kept ------------
@@ -3958,6 +4875,147 @@ def do_journal(task, rest):
     return {"appended": line, "journal": task.journal_path}
 
 
+# SKILL.md, Repo configuration: the keys every spec: line records with the value in force, and their defaults.
+SPEC_CONFIG = (("land", "merge"), ("standin", "allow"), ("oracle_compile_red", "block"), ("report_lang", "auto"),
+               ("prod", "auto"), ("providers", "claude,grok"), ("web_search_ok", "none"), ("evidence", "branch"),
+               ("ci_wait_minutes", "30"), ("gate_total_minutes", "60"), ("gate_home", "private"))
+SPEC_FIELDS = ("work", "kind", "priority", "scope", "bugfix", "continuous_deploy", "acs")
+
+
+def default_base(root):
+    """SKILL.md station 0, Base branch: origin/HEAD without `origin/`, else main, then master, whichever exists."""
+    head = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if head and head.startswith("origin/"):
+        return head[len("origin/"):]
+    return next((b for b in ("main", "master") if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{b}")
+                 or git(root, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")), "main")
+
+
+# journal kinds that can change done_check's verdict after a handover: line (a human's approval or steer, a new
+# hand-off, a narrowing, a decision)
+VERDICT_KINDS = ("unblocked", "steer", "needs_human", "narrowed", "decision")
+
+
+def config_digest(pre):
+    """done_check.pins_digest of preflight.json's pins (`config_pins_first` when `config_base` is "untracked", else
+    `config_pins`): the first 12 hex of the sha256 of the pins as sorted JSON; None without pins."""
+    pins = None
+    if isinstance(pre, dict):
+        pins = pre.get("config_pins_first") if pre.get("config_base") == "untracked" else pre.get("config_pins")
+    if pins is None:
+        return None
+    try:
+        return __import__("done_check").pins_digest(pins)
+    except (ImportError, AttributeError):
+        return hashlib.sha256(json.dumps(pins, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
+def spec_lines(task, data):
+    """The derived: lines still missing and the canonical spec: line (SKILL.md station 0) built from the JSON the
+    agent wrote: {work, kind, priority, scope, base?, bugfix, continuous_deploy, request_refs?, nfr?, acs, not_covered?,
+    non_goals?, from?}. `from` maps scope/priority/kind/base to the source sentence (absent: `default`)."""
+    if not isinstance(data, dict):
+        raise Refuse("the spec JSON is one object")
+    missing = [f for f in SPEC_FIELDS if data.get(f) in (None, "", [])]
+    if missing:
+        raise Refuse(f"the spec JSON lacks {', '.join(missing)} (SKILL.md station 0)")
+    one = {}
+    for key in ("work", "kind", "priority", "base", "continuous_deploy", "nfr"):
+        value = " ".join(str(data.get(key) or "").split())
+        if "\n" in str(data.get(key) or "") or re.search(r"(?<!\S)[a-z_]+=\S", value if key == "work" else ""):
+            raise Refuse(f"{key}: one line, no key=value pair in the work")
+        one[key] = value
+    scope = data["scope"] if isinstance(data["scope"], list) else str(data["scope"]).split(",")
+    scope = ",".join(str(p).strip() for p in scope if str(p).strip())
+    base = one["base"] or default_base(task.root)
+    bugfix = {True: "y", False: "n", "y": "y", "n": "n", "yes": "y", "no": "n"}.get(data["bugfix"])
+    if not bugfix:
+        raise Refuse("bugfix: true or false (y or n)")
+    author = FILE_AGENT.get(task.author, task.author) if task.author else None
+    if not author:
+        raise Refuse("no `session: start <agent>` line names the author")
+    config = []
+    for key, default in SPEC_CONFIG:
+        value = task.config.get(key) or default
+        config.append(f"{key}=" + re.sub(r"\s*,\s*", ",", str(value).strip()).replace(" ", "_"))
+    land = land_steer(task.all("steer"))
+    if land:
+        config[0] = f"land={land}"
+    parts = [f"{one['work']} kind={one['kind']} priority={one['priority']} scope={scope} base={base} "
+             f"author={author} bugfix={bugfix}", " ".join(config), f"continuous_deploy={one['continuous_deploy']}"]
+    for ref in data.get("request_refs") or []:
+        name = ref.get("file") if isinstance(ref, dict) else str(ref)
+        found = next((p for p in ([name] if os.path.isabs(name) else [os.path.join(task.ev, name),
+                                                                      os.path.join(task.root, name)])
+                      if os.path.isfile(p)), None)
+        digest = (ref.get("sha256") if isinstance(ref, dict) else None) or (sha256(found) if found else None)
+        if not digest:
+            raise Refuse(f"request_ref {name}: no such file and no sha256")
+        parts.append(f"request_ref={name} sha256={digest}")
+    if one["nfr"]:
+        parts.append(f"nfr: {one['nfr']}")
+
+    def quoted(text, what):
+        text = " ".join(str(text).split())
+        if '"' in text or not text:
+            raise Refuse(f"{what}: a non-empty sentence with no double quote")
+        return text
+    n = 0
+    for ac in data["acs"]:
+        if not isinstance(ac, dict) or not ac.get("text") or not (ac.get("trace") or ac.get("derived")):
+            raise Refuse("each AC is {text, trace} (or {id: AC-NFR-<AREA>, text, derived})")
+        if ac.get("id"):
+            ident = str(ac["id"])
+        else:
+            n += 1
+            ident = f"AC-{n}"
+        tail = f'trace: "{quoted(ac["trace"], ident + " trace")}"' if ac.get("trace") else \
+            f"derived: {' '.join(str(ac['derived']).split())}"
+        parts.append(f"{ident}: {' '.join(str(ac['text']).split())} | {tail}")
+    for item in data.get("not_covered") or []:
+        if not isinstance(item, dict) or not item.get("why"):
+            raise Refuse("each not_covered entry is {sentence, why}")
+        parts.append(f'not covered: "{quoted(item.get("sentence"), "not_covered sentence")}" — '
+                     f"{' '.join(str(item['why']).split())}")
+    goals = data.get("non_goals")
+    if goals:
+        parts.append("non-goals: " + ("; ".join(" ".join(str(g).split()) for g in goals) if isinstance(goals, list)
+                                      else " ".join(str(goals).split())))
+    written = {t.split()[0] for _, t in task.all("derived") if t.split()}
+    values = {"scope": scope, "priority": one["priority"], "kind": one["kind"], "base": base}
+    sources = data.get("from") if isinstance(data.get("from"), dict) else {}
+    derived = []
+    for field in ("scope", "priority", "kind", "base"):
+        if field not in written:
+            src = sources.get(field)
+            derived.append(f"derived: {field} = {values[field]} — " + (f'from "{quoted(src, field + " source")}"'
+                                                                       if src else "default"))
+    return derived, "spec: " + " ".join(parts)
+
+
+def do_spec(task, opts):
+    """`do spec --json FILE [--dry-run]`: build the derived: lines still missing and the canonical spec: line from
+    the agent's JSON (spec_lines) and append each through do journal's checks; --dry-run prints them only."""
+    path = opts.get("--json")
+    if not path:
+        raise Refuse("usage: next_step.py do spec --root ROOT --slug SLUG --json FILE [--dry-run]")
+    if not task.exists:
+        raise Refuse(f"no journal {task.journal_path}")
+    task.facts()
+    data = load_json(path)
+    if data is None:
+        raise Refuse(f"{path} is not readable JSON")
+    derived, spec = spec_lines(task, data)
+    if opts.get("--dry-run"):
+        return {"lines": derived + [spec]}
+    out = []
+    for line in derived + [spec]:
+        kind, _, text = line.partition(": ")
+        out.append(do_journal(task_of({"--root": task.root, "--slug": task.slug, "--skill": task.skill}),
+                              [kind, text])["appended"])
+    return {"appended": out}
+
+
 RO_STATE = """cd {root} || exit 1
 echo "== files and evidence"
 python3 -c 'import hashlib, os, sys; ps = sys.argv[2:] + sorted(os.path.join(t, f) for t, _, fs in os.walk(sys.argv[1]) for f in fs); [print(hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else "missing", p) for p in ps]' \\
@@ -4014,12 +5072,32 @@ BUNDLE_STATIONS = re.compile(r"plan|review|adjudication|rebuttal|images|t3|vote-
 GROK_NO_ASK = "ask_user_question,exit_plan_mode,enter_plan_mode"
 
 
+EFFORT_AREAS = {"SEC", "DATA", "AUTH"}
+
+
+def effort_flags(agent, effort):
+    """The effort flag of one call (preflight.EFFORT_FLAG, the wrap's own table): none for Antigravity."""
+    try:
+        import preflight
+        flag, allowed = getattr(preflight, "EFFORT_FLAG", None), getattr(preflight, "EFFORTS", None)
+    except Exception:                           # noqa: BLE001
+        flag = allowed = None
+    flag = flag or {"claude": "--effort", "grok": "--reasoning-effort"}
+    if effort not in (allowed or ("medium", "high")):
+        raise Refuse(f"effort {effort!r}: medium or high only")
+    if agent not in flag:
+        return []
+    name = flag[agent]
+    return [name if isinstance(name, str) else name[0], effort]
+
+
 def agent_command(agent, p, checkout, task, effort="medium", no_tools=False):
-    """The read-only command of reviewers.md, "The call commands", with the real paths written in."""
+    """The read-only command of reviewers.md, "The call commands", with the real paths written in and the call's
+    effort (Task.call_effort)."""
     if agent == "grok":
         home = os.path.expanduser("~")
         return ["grok", "--permission-mode", "plan", "--disallowed-tools", GROK_NO_ASK, "--no-subagents", "--no-memory",
-                "--disable-web-search", "--reasoning-effort", effort, "--deny", f"Read({home}/**)",
+                "--disable-web-search"] + effort_flags(agent, effort) + ["--deny", f"Read({home}/**)",
                 "--deny", f"Read({task.root}/**)", "--deny", f"Read({task.wt}/**)", "--prompt-file", p]
     if agent == "antigravity":
         settings = json.dumps({"permissions": {"allow": [f"read_file({checkout}/**)"],
@@ -4029,10 +5107,11 @@ def agent_command(agent, p, checkout, task, effort="medium", no_tools=False):
                 f"-p=Read the file {p} and follow it exactly. Output only what it asks for."]
     if no_tools:
         return ["claude", "-p", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands",
-                "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config"]
+                "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config"] + effort_flags(agent, effort)
     return ["claude", "-p", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands",
             "--safe-mode", "--restricted", "--disallowedTools",
-            "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,Agent,AskUserQuestion,ExitPlanMode", "--strict-mcp-config"]
+            "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,Agent,AskUserQuestion,ExitPlanMode",
+            "--strict-mcp-config"] + effort_flags(agent, effort)
 
 
 def recorded_prompts(io_dir):
@@ -4128,7 +5207,7 @@ def do_bundle(task, opts):
     if no_tools and spilled:
         raise Refuse("a call with no tools cannot read a spilled block: build with --no-tools, or use the read-only "
                      "Claude command (reviewers.md step 1)")
-    effort = "medium"
+    effort = task.call_effort()
     if opts.get("--low"):
         # A Grok answer at --reasoning-effort low is TRANSPORT, never a seat (check_review.py), so a
         # call at low is never prepared. After a Grok timeout: retry at the normal effort in a new run directory, or
@@ -4176,7 +5255,9 @@ def do_bundle(task, opts):
         # prompt, wave and round filled in, the answer and check file named for the same round as the run (-r<n>).
         # A stand-in seat adds --stand-in; from round 2 on, one --previous per rework and --prior-findings.
         retry = "-retry" if suffix.endswith("-retry") or re.search(r"-retry\d*$", suffix) else ""
-        template = CHECK_TPL.format(stand="", prior=task.prior_flags(int(rnd)) + task.check_refs()).replace(
+        tpl = CHECK_TPL.replace(" --mechanical <the `mechanical` field of mech-score.json>", "") \
+            if task.tier in ("XS", "S") else CHECK_TPL
+        template = tpl.format(stand="", prior=task.prior_flags(int(rnd)) + task.check_refs()).replace(
             '--run-dir "$W/io/review-<agent>"', '--run-dir "<this run>"').replace(
             '--prompt "$W/io/review-<agent>.prompt.md"', '--prompt "<this prompt>"')
         if retry:
@@ -4184,9 +5265,13 @@ def do_bundle(task, opts):
                 ' > "$EV/review-w<wave>-r<round>-<agent>.check.json"',
                 ' --first "$EV/review-w<wave>-r<round>-<agent>.check.json" > '
                 '"$EV/review-w<wave>-r<round>-<agent>-retry.check.json"')
+        mech = (load_json(os.path.join(task.ev, "mech-score.json")) or {}).get("mechanical")
         out["check"] = task.fill(template, {"<agent>": agent, "<this run>": run, "<this prompt>": source,
-                                            "<wave>": wave, "<round>": rnd})
+                                            "<wave>": wave, "<round>": rnd, "<model>": "default",
+                                            "<the `mechanical` field of mech-score.json>": mech})
         out["answer_copy"] = os.path.join(task.ev, f"review-w{wave}-r{rnd}-{agent}{retry}.out")
+    with open(run + ".bundle.json", "w", encoding="utf-8") as handle:    # `run` starts the call from it
+        json.dump(out, handle, indent=1, ensure_ascii=False)
     return out
 
 
@@ -4204,6 +5289,8 @@ def preflight_blocks(task, agent):
 
 
 RUN_OPTS = ("--test", "--source", "--role", "--dependants", "--setup")
+# A value the agent still has to write in (`<model>`, `<the check verdict>`): `run` never executes such a step.
+UNFILLED = re.compile(r"<[A-Za-z][^<>\n]{0,160}>")
 
 
 def run_problem(check, out):
@@ -4217,8 +5304,8 @@ def run_problem(check, out):
 
 
 def do_run(argv):
-    """`next_step.py run`: execute the steps the driver prints that are local and mechanical (marked: no gh, no
-    push, no reviewer or LLM call, nothing left to fill), in order; journal lines through do journal's checks.
+    """`next_step.py run`: execute the steps the driver prints that are marked mechanical (nothing left to fill), in
+    order; journal lines through do journal's checks, in-process steps (fn) in this process (the lock holder).
     It reads the files again after a journal line, the receipt or the mutants, and stops at the first step that is
     the agent's, a non-zero exit (a run the receipt judges excepted), a needs_human stop, or when --max seconds
     are spent (exit 75: call it again; a run started is never started twice, a finished output never redone)."""
@@ -4242,19 +5329,42 @@ def do_run(argv):
             stopped, code = "refused: a call is in flight (reviewers.md step 4: nothing is written between the two "
             "listings)", 1
             break
-        again = False
+        again, this_pass = False, 0
         for step in task.next:
             how, cmd = task.marks.get(id(step)), step.get("cmd")
             if how and how.get("note"):
                 continue
-            if how is None or not cmd:
+            if how is None or not cmd or (not how.get("fn") and UNFILLED.search(task.jlines.get(cmd, cmd))):
+                if this_pass:                   # its values may come from what just ran: read the files again
+                    again = True
+                    break
                 stopped = "agent step: " + step["why"][:200]
                 break
             if cmd in executed:
                 continue
             executed.add(cmd)
-            if (how.get("mutant") and skip_mutants) or (how.get("done") and os.path.exists(how["done"])):
+            # after a failed oracle a mutant run not yet started is skipped; one already started is still collected
+            started = how.get("rundir") and os.path.exists(how["rundir"])
+            if (how.get("mutant") and skip_mutants and not started) or (how.get("done") and os.path.exists(how["done"])):
                 continue
+            this_pass += 1
+            if how.get("fn"):                   # an in-process step: its journal lines go through do journal
+                t0 = time.time()
+                try:
+                    lines = how["fn"]() or []
+                    for line in lines:
+                        kind, _, text = line.partition(": ")
+                        do_journal(task_of(opts), [kind, text])
+                    if how.get("after"):
+                        how["after"]()
+                except Refuse as why:
+                    stopped, code = f"refused: {step['why'][:120]}: {why}"[:300], 1
+                    break
+                took = round(time.time() - t0, 1)
+                ran.extend([{"why": step["why"], "journal": line, "exit": 0, "seconds": took} for line in lines]
+                           or [{"why": step["why"], "cmd": cmd, "exit": 0, "seconds": took}])
+                again = True
+                break
             left = budget - (time.time() - began)
             if left < 30:
                 stopped, code = f"time: {int(budget)} s spent; call run again (nothing is started twice)", 75
@@ -4283,7 +5393,17 @@ def do_run(argv):
             ran.append({"why": step["why"], "cmd": step["cmd"], "exit": done.returncode,
                         "seconds": round(time.time() - t0, 1), "tail": out.strip().splitlines()[-3:]})
             problem = run_problem(how.get("check"), done.stdout)
-            if done.returncode == 75:
+            if how.get("stop_on") is not None and done.returncode == how["stop_on"]:
+                asks = [l for l in out.splitlines() if l.startswith("needs_human: ")]
+                stopped, code = (asks[0] if asks else f"exit {done.returncode}: {step['why'][:120]}")[:300], 3
+                try:                            # its needs_human: lines and the stop (SKILL.md, States: any → blocked)
+                    for line in asks + ([f"state: {task.state or 'new'} → blocked — needs_human"] if asks else []):
+                        if line[len("needs_human: "):] not in {t for _, t in task_of(opts).all("needs_human")}:
+                            do_journal(task_of(opts), list(line.split(": ", 1)))
+                            ran.append({"why": step["why"], "journal": line, "exit": 0})
+                except Refuse as why:
+                    stopped = f"{stopped} (refused: {why})"[:300]
+            elif done.returncode == 75:
                 stopped, code = "time: a run is still going; call run again to keep collecting it", 75
             elif how.get("judged") and done.returncode == 124 and (how.get("oracle") or how.get("mutant")):
                 again = True                    # killed at a cap: read again, station 4 stops on its needs_human line
@@ -4302,15 +5422,16 @@ def do_run(argv):
     out = task.output()
     out.update({"stopped": stopped, "ran": ran, "seconds": round(time.time() - began, 1)})
     print(json.dumps(out, indent=1, ensure_ascii=False))
+    write_metrics(task, "run", began, len(ran), sum(1 for r in ran if r.get("journal")))
     return code
 
 
 def do_main(argv):
     """`next_step.py do <action> --root ROOT --slug SLUG …`: print one JSON object, exit 0; refused: exit 2."""
     if not argv:
-        print("next_step: usage: next_step.py do journal|ro-state|bundle --root ROOT --slug SLUG …", file=sys.stderr)
+        print("next_step: usage: next_step.py do journal|spec|pieces|ro-state|bundle --root ROOT --slug SLUG …", file=sys.stderr)
         return 2
-    action = argv[0]
+    action, began, opts = argv[0], time.time(), {}
     try:
         if action == "journal":
             opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill"))
@@ -4320,6 +5441,20 @@ def do_main(argv):
             if rest:
                 raise Refuse(f"unexpected arguments {' '.join(rest)}")
             out = do_ro_state(task_of(opts), opts)
+        elif action == "spec":
+            opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill", "--json"), ("--dry-run",))
+            if rest:
+                raise Refuse(f"unexpected arguments {' '.join(rest)}")
+            out = do_spec(task_of(opts), opts)
+        elif action == "pieces":
+            opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill"))
+            if rest:
+                raise Refuse(f"unexpected arguments {' '.join(rest)}")
+            task = task_of(opts)
+            task.run()
+            task.stage_pieces()
+            out = {"bundle": os.path.join(task.ev, "bundle"),
+                   "pieces": sorted(os.listdir(os.path.join(task.ev, "bundle")))}
         elif action == "bundle":
             opts, rest = opts_of(argv[1:], ("--root", "--slug", "--skill", "--agent", "--station", "--seat", "--round",
                                             "--suffix", "--prompt"), ("--no-tools", "--low"))
@@ -4327,11 +5462,15 @@ def do_main(argv):
                 raise Refuse(f"unexpected arguments {' '.join(rest)}")
             out = do_bundle(task_of(opts), opts)
         else:
-            raise Refuse(f"unknown action {action!r}: journal, ro-state or bundle")
+            raise Refuse(f"unknown action {action!r}: journal, spec, pieces, ro-state or bundle")
     except Refuse as why:
         print(f"refused: {why}", file=sys.stderr)
         return 2
     print(json.dumps(out, indent=1, ensure_ascii=False))
+    try:
+        write_metrics(task_of(opts), "do", began, executed=1)
+    except Refuse:
+        pass
     return 0
 
 
@@ -4368,9 +5507,11 @@ def main(argv):
               file=sys.stderr)
         return 2
     skill = os.path.abspath(args["--skill"] or os.path.dirname(HERE))
+    began = time.time()
     task = Task(root, args["--slug"], skill)
     task.run()
     print(json.dumps(task.output(), indent=1, ensure_ascii=False))
+    write_metrics(task, "print", began)
     return 0
 
 

@@ -10,6 +10,7 @@ Usage:
                 [--verdict $EV/merge-verdict-r<k>.json]...
   done_check.py pii-scan [--log $EV/pii-scan.jsonl] PATH...
   done_check.py report-check REPORT --done-check FILE --receipt FILE [--journal FILE] [--repo DIR]
+  done_check.py push-check --root ROOT --branch BRANCH
 
   --journal        the task journal ($ROOT/.aas/tasks/<slug>.md)
   --merged         $EV/review-merged.json (`check_review.py merge`); left out
@@ -53,6 +54,9 @@ or credential in the text files of the paths (UTF-8/16/32, gzip; a file that
 is neither text nor a real image exits 2); --log appends one JSON record per
 scan, which the build reads. report-check checks $EV/report.md against its
 tier, line 1 and section 7's Approvals lines (exit 0 ok, 1 problems, 2 usage).
+push-check, before the first push of the task branch, prints `needs_human: push
+of <branch> deploys via <file> — <event>` for each CI file of the task head a
+push or its PR would run that deploys (exit 3; 0 none, 2 usage).
 """
 import argparse
 import contextlib
@@ -155,7 +159,7 @@ XS_EVIDENCE = (("receipt.txt", "the gate receipt, $G/receipt.txt"), ("oracle.txt
 # Other needs_human: lines that keep a change off auto-merge (production.md section 4).
 NEVER_AUTO = {"install": r"run the install with package scripts\s", "legal": r"legal review for collecting\s",
               "design": r"design review of\s", "area_run": r"run (?:a dependency audit|.+ for [A-Z]+\b)"}
-SEC_OK = re.compile(r"^\W*(SEC-00[12]) confirmed by a human:\s*(\S+:\d+)\s*\((N\d+)\)", re.M)
+SEC_OK = re.compile(r"^\W*(SEC-00[12]|GUARD-001) confirmed by a human:\s*(\S+:\d+)\s*\((N\d+)\)", re.M)
 AREAS = {"DATA", "API", "PERF", "RELY", "OBS", "SEC", "PRIV", "MONEY", "ROLLOUT", "DEP", "INFRA", "UI"}
 ALWAYS_FLOOR = {"SEC", "MONEY", "DEP", "INFRA"}       # production.md section 2 may add to these, never remove
 # The unconditional area lines of production.md section 4; SEC in every case (strict: authorisation is hard to
@@ -346,6 +350,8 @@ def run_elsewhere(ev, nh, journal):
     out = {}
     for path in sorted(glob.glob(os.path.join(ev, "prod-*-unavailable.log"))):
         area = os.path.basename(path)[5:-16]
+        if area not in AREAS:
+            continue                                  # prod-DEP-licence-unavailable.log is DEP's (dep_problems)
         asked = re.compile(r"run a dependency audit\b" if area == "DEP" else rf"run .+ for {re.escape(area)}\b", re.I)
         done = [line for line in nh if asked.match(line["text"]) and line["closed_at"] is not None
                 and line["at"] > (gates_at[-1] if gates_at else -1)]
@@ -378,7 +384,7 @@ def waiting_sources(receipt, ev):
     out += [("ui", item) for item in re.findall(r"([a-z-]+)=unavailable\b", ui.group(1) if ui else "")]
     area = re.search(r"^area evidence:(.*)$", receipt, re.M)
     areas = set(re.findall(r"prod-([A-Z]+)-unavailable\.log", area.group(1) if area else ""))
-    areas |= {os.path.basename(p)[5:-16] for p in glob.glob(os.path.join(ev, "prod-*-unavailable.log"))}
+    areas |= {os.path.basename(p)[5:-16] for p in glob.glob(os.path.join(ev, "prod-*-unavailable.log"))} & AREAS
     out += [("prod", a) for a in sorted(areas)]
     return out, (None if out else "the receipt has no `waiting:` line and names no source that waits")
 
@@ -650,7 +656,6 @@ def vote_in(path, question, options):
     return vote, conservative
 
 
-VOTE_BLOCKS = re.compile(r"^(?:QUESTION|REQUEST|REQUEST_REF(?:_\d+)?|SPEC|DECISIONS)$")
 VOTE_LEAK = re.compile(r"vote_self|\"vote\"\s*:|\bvotes?\s*:|\b(?:my|our|the author's) (?:vote|preference)\b|"
                        r"\bI (?:vote|prefer)\b", re.I)
 
@@ -669,11 +674,12 @@ def vote_run(path, agent, journal, excluded):
     return why + problems, (run.group(1) if cmdline is not None else None)
 
 
-def vote_prompt(run, name, question, agent, text):
+def vote_prompt(run, name, question, agent, text, plans=()):
     """Why the one prompt the run recorded is not what `build_prompt.py --station vote --agent <agent>` writes for
-    blocks rebuilt from the journal before the vote's `call:` line, or None: REQUEST (and SPEC and DECISIONS once
-    the journal has a `spec:` line) equal to build_prompt's, REQUEST_REF blocks, and a QUESTION that names the
-    question and shows no vote; no other block."""
+    blocks rebuilt from the journal before the vote's `call:` line, or None: only blocks the vote station allows
+    (build_prompt.station_allows); REQUEST (and SPEC and DECISIONS once the journal has a `spec:` line) equal to
+    build_prompt's; a QUESTION that names the question and shows no vote; a PLAN whose sha256 is one of `plans` (the
+    approved plan, or a draft a challenger checked); a spilled block read from the run's checkout (its `cwd`)."""
     digests = sorted(set(prompts_recorded(run)))
     if len(digests) != 1:
         return f"its run {run} records {'no' if not digests else 'more than one'} prompt"
@@ -683,14 +689,19 @@ def vote_prompt(run, name, question, agent, text):
     try:
         _, bp = review_tools()
         data = raw(prompt).decode("utf-8")
-        nonce, blocks, spilled = bp.parse_prompt(data)
+        cwd = os.path.join(run, "cwd")
+        root = read(cwd, "the run's cwd").strip() if os.path.isfile(cwd) else None
+        nonce, blocks, spilled = bp.parse_prompt(data, root=root)
         at = bp.call_index(text, answer=name)
         spec = any(p == "spec" for p, _ in bp.journal_entries(bp.journal_slice(text, at)))
         want = {"REQUEST": bp.request_block(text, at), "SPEC": bp.spec_block(text, at) if spec else None,
                 "DECISIONS": bp.decisions_block(text, at)}
-        problems = [f"block {n} is not sent with a vote" for n in blocks if not VOTE_BLOCKS.match(n)]
+        problems = [f"block {n} is not sent with a vote" for n in blocks if not bp.station_allows("vote", n)]
         problems += [f"its {n} is not the journal's before the call" for n in want
                      if (n in blocks or n == "REQUEST" or spec) and blocks.get(n) != want[n]]
+        if "PLAN" in blocks and not {hashlib.sha256((blocks["PLAN"] + end).encode("utf-8")).hexdigest()
+                                     for end in ("\n", "")} & set(plans):
+            problems.append("its PLAN is neither the approved plan nor a plan draft a challenger checked")
         ask = blocks.get("QUESTION") or ""
         if not re.search(rf"\b{re.escape(question)}\b", ask) or VOTE_LEAK.search(ask):
             problems.append(f"its QUESTION does not name {question}, or shows a vote")
@@ -701,11 +712,17 @@ def vote_prompt(run, name, question, agent, text):
     return f"its prompt {prompt}: " + "; ".join(problems) if problems else None
 
 
-def vote_checked(path, agent, journal, excluded, text, question):
-    """Why the vote file of `agent` does not count (empty: it counts): its run (vote_run) and its prompt."""
+def vote_checked(path, agent, journal, excluded, text, question, plans=(), effort=None):
+    """Why the vote file of `agent` does not count (empty: it counts): its run (vote_run), its effort (`effort`, the
+    level the task needs, effort_problem) and its prompt."""
     why, run = vote_run(path, agent, journal, excluded)
     if run and not why:
-        prompt = vote_prompt(run, os.path.basename(path), question, agent, text)
+        try:
+            cmdline = read_run(run)[2]
+        except BadInput as err:
+            cmdline, why = [], why + [str(err)]
+        why += [w for w in [effort and effort_problem(cmdline, agent, effort)] if w]
+        prompt = vote_prompt(run, os.path.basename(path), question, agent, text, plans)
         why += [prompt] if prompt else []
     return why
 
@@ -819,6 +836,63 @@ def config_trust(journal_path, repo, ev, checkout, base, head):
         if changed.strip():
             return ".aas/config is in the diff"
     return None
+
+
+def pins_digest(pins):
+    """The `config=<digest>` of the task's first `preflight:` journal line: the first 12 hex of sha256 over
+    json.dumps(pins, sort_keys=True), pins being `config_pins_first` of preflight.json (`config_pins` when the base
+    commits .aas/config)."""
+    return hashlib.sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest()[:12]
+
+
+CONFIG_MARK = re.compile(r"(?<!\S)config=([0-9a-f]{12})(?!\S)")
+
+
+def preflight_record(ev):
+    """$EV/preflight.json as a dict, or None when it is missing or not a JSON object."""
+    try:
+        pre = json.loads(read(os.path.join(ev, "preflight.json"), "preflight.json"))
+    except (BadInput, ValueError):
+        return None
+    return pre if isinstance(pre, dict) else None
+
+
+def config_drift(journal_path, journal_text, repo, base, ev):
+    """Items where a key of preflight.RELAX_KEYS (a key that can relax a check) is not the value the task may use,
+    by preflight.relax_record, the rule preflight.py refuses on at station 0: a base that commits .aas/config, its
+    copy there; else the pins of the task's first preflight, which $EV/preflight.json holds and the first
+    `preflight:` journal line binds (`config=<pins_digest>`), so a new preflight.json cannot pin again. Fails
+    closed: no base, no preflight.json or pins, no `config=` on the first line, or a preflight.py without it."""
+    path = config_path(journal_path, repo)
+    if not path:
+        return []
+    root = os.path.dirname(os.path.dirname(path))
+    if not base:
+        return [".aas/config cannot be compared with the base: the receipt has no `base: <sha>`"]
+    pre = preflight_record(ev)
+    if pre is None:
+        return ["no readable $EV/preflight.json holds the pins of .aas/config (preflight.py check, station 0)"]
+    try:
+        import preflight                    # noqa: E402
+        untracked = pre.get("config_base") == preflight.UNTRACKED
+        pins = pre.get("config_pins_first") if untracked else pre.get("config_pins")
+        if not isinstance(pins, dict):
+            return ["$EV/preflight.json records no pins of .aas/config (run preflight.py check of this version)"]
+        lines, _ = preflight.relax_record(root, base, dict(pre, root=root))   # its pins, whichever checkout it read
+    except Exception as err:                # noqa: BLE001  (fail closed)
+        return [f".aas/config cannot be compared with the base {base[:12]} ({type(err).__name__}: {str(err)[:120]})"]
+    items = [re.sub(r"^needs_human:\s*", "", str(line)) for line in lines]
+    marks = [CONFIG_MARK.search(text) for prefix, text in _journal.journal_entries(journal_text or "")
+             if prefix == "preflight"]
+    if not any(marks):
+        items.append("no `preflight:` line of the journal carries `config=<digest>`: a task begun before the pins "
+                     "were bound — re-run preflight on a new task")
+    elif not marks[0]:
+        items.append("the first `preflight:` line of the journal carries no `config=<digest>` of the pins")
+    elif marks[0].group(1) != pins_digest(pins):
+        items.append(f"the first `preflight:` line's config={marks[0].group(1)} is not {pins_digest(pins)}, the "
+                     "digest of $EV/preflight.json's pins: pinned again after the task began")
+    return items
 
 
 def config_of(journal_path, repo):
@@ -1029,6 +1103,44 @@ def seat_runs(checks, journal, excluded=None):
             problems += [f"image-only answer {images}: {why}" for why in more]
         items += [f"the review of {who} does not count: {why}" for why in problems]
     return items
+
+
+HIGH_EFFORT_AREAS = ("SEC", "DATA", "AUTH")
+
+
+def effort_needed(tier, receipt, plan):
+    """The reviewer and challenger effort the task needs (reviewers.md): `high` on tier M or L, any other tier
+    unread, or when the receipt's `risk areas:` or the plan's active `risk_areas` hold SEC, DATA or AUTH; else
+    (tier XS or S) `medium` at least."""
+    line = re.search(r"^risk areas:\s*(.*)$", receipt, re.M)
+    areas = set(re.findall(r"\b[A-Z]+\b", line.group(1))) if line else set()
+    entries = plan.get("risk_areas") if isinstance(plan, dict) else None
+    areas |= {str(e.get("area") or "").upper() for e in entries if isinstance(e, dict)
+              and not str(e.get("how") or "").strip().upper().startswith("N/A")} if isinstance(entries, list) else set()
+    return "medium" if tier in ("XS", "S") and not areas & set(HIGH_EFFORT_AREAS) else "high"
+
+
+def effort_problem(cmdline, agent, need):
+    """Why the run's command line is not at the effort `need` (effort_needed), or None: the agent's effort flag
+    (preflight.EFFORT_FLAG; an agent with none keeps its default) given once, a level of preflight.EFFORTS, and `high`
+    when `high` is needed. Never low."""
+    try:
+        import preflight                    # noqa: E402
+        flags, levels = dict(preflight.EFFORT_FLAG).get(agent_of(agent)), tuple(preflight.EFFORTS)
+        flags = (flags,) if isinstance(flags, str) else tuple(flags or ())
+    except Exception as err:                # noqa: BLE001  (fail closed)
+        return f"its effort cannot be checked (preflight.EFFORT_FLAG, EFFORTS: {type(err).__name__})"
+    if not flags:
+        return None
+    flag, args = flags[0], [str(a) for a in cmdline or []]
+    given = [args[i + 1] if a in flags and i + 1 < len(args) else a.partition("=")[2] for i, a in enumerate(args)
+             if a in flags or a.partition("=")[0] in flags and "=" in a]
+    if len(given) != 1 or given[0] not in levels or given[0] == "low":
+        return (f"its run gives `{flag}` " + (f"as {', '.join(given)}" if given else "not at all")
+                + f": one of {', '.join(l for l in levels if l != 'low')} is needed")
+    if need == "high" and given[0] != "high":
+        return f"its run is at `{flag} {given[0]}`; this task needs `high` (tier M or L, or SEC, DATA or AUTH)"
+    return None
 
 
 def seat_standins(checks, author_providers):
@@ -1522,6 +1634,12 @@ class Recheck:
                 return [f"{RECHECK}review-merged.json's `journal_sha256` is no prefix of the journal: the journal "
                         "merge read was not this one, or it was edited, not only grown"]
             journal_at = self.write("journal-at-merge.md", prefix)
+            # merge reads preflight.json beside its journal (<journal>.evidence/, the author's record): the copy
+            # gets the task's own
+            pre = os.path.join(self.args.ev, "preflight.json")
+            if os.path.isfile(pre):
+                os.makedirs(os.path.join(self.tmp, "journal-at-merge.evidence"), exist_ok=True)
+                shutil.copyfile(pre, os.path.join(self.tmp, "journal-at-merge.evidence", "preflight.json"))
         pinned = {"--a": os.path.join(self.args.ev, files[0]), "--head": self.args.head,
                   "--diff": self.args.fingerprint, "--receipt": self.args.receipt, "--journal": journal_at}
         if len(files) == 2:
@@ -1619,6 +1737,69 @@ def merged_unsupported(merged, ev, receipt_sha, tier, standins=()):
         if not any(entry.startswith(item.split(" — ")[0]) for entry in asked):
             items.append(f"review-merged.json's `needs_human` leaves out what a check file asks a human: {item}")
     return items
+
+
+SPEC_DRIFT_ASK = "spec drift after the one re-plan"     # check_review.py merge's question on a second SPEC-DRIFT
+AREA_LOG = {"DEP": "prod-DEP-audit*.log"}         # an area whose run logs have their own name (gate.md, DEP)
+DEP_ASKED = re.compile(r"^approve dependency change:\s*\S", re.I)
+LICENCE_ASKED = re.compile(r"^licence review:\s*\S", re.I)
+
+
+def area_logs(ev, area):
+    """The run logs of an area in $EV: prod-<AREA>-<n>.log; DEP's scanner runs are prod-DEP-audit*.log."""
+    return sorted(glob.glob(os.path.join(glob.escape(ev), AREA_LOG.get(area, f"prod-{area}-[0-9]*.log"))))
+
+
+def dep_problems(ev, receipt_json, active, nh):
+    """Items where DEP's evidence (gate.md, DEP) does not hold: `new_deps` of receipt.json is a list; with DEP on the
+    receipt, a licence log (prod-DEP-licence*.log) or prod-DEP-licence-unavailable.log, and receipt.json's `dep`
+    parsed from prod-DEP-audit.log (`scanner`, `high`, `critical`, `log`) with no high or critical advisory and
+    `licence` `checked` (a licence log there) or `unavailable` (with a `needs_human: licence review: …` line); with
+    only prod-DEP-unavailable.log the audit is a human's, run elsewhere, and only the licence half is read here."""
+    if not isinstance(receipt_json, dict):
+        return []                                       # D-RECEIPT says it
+    items = [] if isinstance(receipt_json.get("new_deps"), list) else \
+        ["receipt.json has no `new_deps` list: the receipt was not built by this gate_receipt.py; gate again"]
+    if not active:
+        return items
+    logs = glob.glob(os.path.join(glob.escape(ev), "prod-DEP-licence*.log"))
+    checked = [p for p in logs if not p.endswith("-unavailable.log")]
+    unavailable = os.path.isfile(os.path.join(ev, "prod-DEP-licence-unavailable.log"))
+    if not checked and not unavailable:
+        items.append("area DEP: no licence check: neither $EV/prod-DEP-licence.log (a known licence tool) nor "
+                     "$EV/prod-DEP-licence-unavailable.log (why it cannot run)")
+    dep = receipt_json.get("dep")
+    if not isinstance(dep, dict):
+        return items + ["area DEP: receipt.json has no `dep` record (scanner, high, critical, licence, log): gate again"]
+    counts = [dep.get(k) for k in ("high", "critical")]
+    elsewhere = os.path.isfile(os.path.join(ev, "prod-DEP-unavailable.log")) and not area_logs(ev, "DEP")
+    if elsewhere:
+        pass                    # no scanner here: a human runs the audit elsewhere (run_elsewhere, D-ELSEWHERE)
+    elif not isinstance(dep.get("scanner"), str) or not dep["scanner"].strip() or dep.get("log") != "prod-DEP-audit.log" \
+            or not os.path.isfile(os.path.join(ev, "prod-DEP-audit.log")) \
+            or not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+        items.append("area DEP: receipt.json's `dep` holds no scan parsed from $EV/prod-DEP-audit.log (scanner, "
+                     "high, critical, log): run a known JSON scanner with run_logged.py and gate again")
+    elif sum(counts):
+        items.append(f"area DEP: the scanner found {counts[0]} high and {counts[1]} critical advisories")
+    licence = dep.get("licence")
+    if licence not in ("checked", "unavailable") or (licence == "checked" and not checked) \
+            or (licence == "unavailable" and not unavailable and not checked):
+        items.append(f"area DEP: receipt.json's `dep.licence` is {licence!r}: a licence check is `checked` (a licence "
+                     "log in $EV) or `unavailable` (a human reviews the licences); gate again")
+    if licence == "unavailable" and not any(LICENCE_ASKED.match(line["text"]) for line in nh):
+        items.append("area DEP: the licence check is unavailable, and no `needs_human: licence review: <reason>` line "
+                     "hands it to a human")
+    return items
+
+
+def handover_asks(receipt_json, nh):
+    """The `needs_human:` lines receipt.json hands over (`needs_human.handover`: a dependency change, a licence
+    review, …) that no needs_human line of the journal says."""
+    asks = ((receipt_json or {}).get("needs_human") or {}).get("handover") if isinstance(receipt_json, dict) else None
+    said = {" ".join(line["text"].split()) for line in nh}
+    return [str(a) for a in asks or [] if isinstance(asks, list)
+            and " ".join(re.sub(r"^needs_human:\s*", "", str(a)).split()) not in said]
 
 
 def merge_risk(receipt):
@@ -1906,6 +2087,75 @@ def deploy_unconfirmed(spec, receipt, repo, config=None, config_why="not compare
                 # the line counts only in the .aas/config preflight.py read at station 0, unchanged since
                 + (f" (its `continuous_deploy: no` does not count: {config_why})" if said_no else ""))
     return None
+
+
+PUSH_EVENTS = ("push", "create", "pull_request", "pull_request_target", "workflow_run")   # what a branch push starts
+
+
+def push_triggers(path, text, branch):
+    """The events by which a CI definition runs when the task branch `branch` is pushed and its PR opened (fail
+    closed): `push` or `create` with no branch filter or one matching the branch (a tags-only filter: no),
+    `pull_request` and `pull_request_target` (any filter: the PR's base is not read here), `workflow_run` unless its
+    `branches` filter leaves the branch out, an `on:` not read here. Another CI system runs on push by default."""
+    if not path.startswith(".github/workflows/"):
+        return [] if (path.startswith(".github/") or os.path.basename(path) in ("action.yml", "action.yaml")) \
+            else ["push"]
+    events = on_events(text)
+    if events is None:
+        return []
+    found = [UNREAD_ON] if UNREAD_ON in events else []
+    for event in PUSH_EVENTS:
+        if event not in events:
+            continue
+        filters = branch_filters(events[event]) if None not in events[event] else None
+        if filters is None or event.startswith("pull_request"):
+            found.append(event)
+            continue
+
+        def hit(patterns):
+            return any(fnmatch.fnmatchcase(branch, p.replace("**", "*")) for p in patterns)
+        if "branches" in filters:
+            runs = hit(filters["branches"])
+        elif "branches-ignore" in filters:
+            runs = not hit(filters["branches-ignore"])
+        else:
+            runs = event != "push" or not ("tags" in filters or "tags-ignore" in filters)
+        if runs:
+            found.append(event)
+    return found
+
+
+def push_check(argv):
+    """`done_check.py push-check --root ROOT --branch BRANCH`: before the first push of the task branch, the CI files
+    of ROOT's HEAD (the task head) that a push of BRANCH, or its pull request, would run (push_triggers) and that
+    deploy, publish or release (ships_from, the deploy-word scan of continuous_deploy). Exit 0: none; 3: one line per
+    hit, `needs_human: push of <branch> deploys via <file> — <event>`, and nothing is pushed; 2: usage error."""
+    parser = argparse.ArgumentParser(prog="done_check.py push-check")
+    parser.add_argument("--root", required=True, metavar="DIR")
+    parser.add_argument("--branch", required=True, metavar="BRANCH")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        return 0 if stop.code == 0 else 2
+    git = lambda *a: subprocess.run(["git", "-C", args.root] + list(a), capture_output=True, text=True,
+                                    errors="replace")
+    if not args.branch.strip() or git("rev-parse", "--verify", "HEAD").returncode != 0:
+        print(f"error: --root {args.root} is not a git checkout with a HEAD, or --branch is empty", file=sys.stderr)
+        return 2
+    listed = git("ls-tree", "-r", "--name-only", "HEAD")
+    hits = [] if listed.returncode == 0 else [("(HEAD)", f"its files cannot be listed: {listed.stderr.strip()[:80]}")]
+    paths = listed.stdout.splitlines()
+    for path in paths:
+        if not locked_files.matches(path, getattr(locked_files, "CI", [])):
+            continue
+        text = git("show", f"HEAD:{path}").stdout
+        events = push_triggers(path, text, args.branch)
+        ships = ships_from(path, text, "HEAD", paths, git) if events else False
+        if ships:
+            hits.append((path, ", ".join(events) + ("" if ships is True else f" ({ships})")))
+    for path, event in hits:
+        print(f"needs_human: push of {args.branch} deploys via {path} — {event}")
+    return 3 if hits else 0
 
 
 def agent_of(word):
@@ -2537,7 +2787,7 @@ def outside_fences(lines):
 
 
 def report_problems(path, tier, first_line=None, one_seat=None, lang=None, blocked=False, standin=False,
-                    slug=None, repo=None, approvals=None, approvers=None):
+                    slug=None, repo=None, approvals=None, approvers=None, relaxed=None):
     """What $EV/report.md lacks of the handover report of its tier (handover.md, "Report template"): line 1
     `DONE`, `DONE WITH WATCH` or `NOT DONE` (`— <translation>` allowed; under `vi` the template's), equal to
     `first_line` when given; line 2 with the `same_account` badge when a stand-in sat (`standin`); line 3 with
@@ -2547,7 +2797,8 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
     task's section 5 starting with `[blocked] …` and `Tried: …` (minor 10); the `Merged result:` line (not on XS)
     and the `Evidence:` line (`Kết quả gộp:`, `Bằng chứng:` under vi), which above tier XS names the bundle, and on
     every tier the evidence branch (tier XS too; `aas-evidence/<slug> @ <sha>` must be a commit of
-    `repo` when it is given); with `approvals` (done-check.json's list), section 7's Approvals lines."""
+    `repo` when it is given); with `approvals` (done-check.json's list), section 7's Approvals lines; with
+    `relaxed` (`config_relaxed` of preflight.json), a line `relaxed by .aas/config: <key>=<value>, …` naming each."""
     if not os.path.isfile(path):
         return [f"{os.path.basename(path)} is not in the evidence directory (closing step 3 writes it)"]
     try:
@@ -2642,15 +2893,19 @@ def report_problems(path, tier, first_line=None, one_seat=None, lang=None, block
                         "by one challenger — <reason>` says so")
     if approvals is not None and 7 in at:
         problems += approvals_shown(free, at[7], approvals, lang, approvers)
+    if relaxed:
+        said = " ".join(" ".join(line.split()) for line in text.splitlines()
+                        if line.strip().startswith("relaxed by .aas/config:"))
+        left = [k for k, v in sorted(relaxed.items()) if f"{k}={' '.join(str(v).split())}" not in said]
+        if left:
+            problems.append("no line `relaxed by .aas/config: <key>=<value>, …` names " + ", ".join(
+                f"{k}={' '.join(str(relaxed[k]).split())}" for k in left) + " (config_relaxed of preflight.json)")
     return problems
 
 
 APPROVALS_LABEL = {"en": ("Approvals",), "vi": ("Phê duyệt",)}
 UNVERIFIED = "unverified (no approvers: configured)"
-# needs_human lines whose approval, with `approvers:` in .aas/config, must also stand on the PR in an approver's words
-APPROVER_ASKED = re.compile(r"^(?:confirm SEC-00[12] false positive at|set aside DATA-002 at|run load test|provide a store demo account|"
-                            r"legal review for collecting|measure|UI measures for|run the install with package scripts|"
-                            r"run \S+ for (?:SECRETS|SAST))\b", re.I)
+FORGE_APPROVAL = "needs a forge-verified approval (approvers: in .aas/config)"
 
 
 def approvers_of(config, ev):
@@ -2665,19 +2920,22 @@ def approvers_of(config, ev):
 
 
 def approver_problems(nh, approvers, trust_why, pr, ev, head, checkout):
-    """Items for each needs_human line of APPROVER_ASKED closed in the approval form while `approvers:` is set: the
-    approval counts only when pr-view.json shows a review or comment by one of the approvers, who is not the session's
-    gh user ($EV/gh-user.run, `gh api user`; a comment's `viewerDidAuthor`), that names its N<k> and was made on the
-    head (a review's commit) or after the head's commit time."""
+    """An item for each closed needs_human line (a hand-off to a human; a resume form's own stop aside) that no
+    approver confirmed on the forge: it counts only when it was closed in the approval form and pr-view.json shows a
+    review or comment by one of `approvers:` (honoured .aas/config), not the session's gh user ($EV/gh-user.run,
+    `gh api user`; a comment's `viewerDidAuthor`), that names its N<k> and was made on the head (a review's commit)
+    or after the head's commit time. With no `approvers:` no hand-off is closed."""
+    approval, resume = s1_predicate("is_approval"), s1_predicate("is_resume")
+    handed = [line for line in nh if line["closed_by"] is not None and not resume(line["closed_by"])]
+    if not handed:
+        return []
+
+    def item(line, why):
+        return f"{line['id']} {line['text'][:80]} — {FORGE_APPROVAL}" + (f": {why}" if why else "")
     if not approvers:
-        return []
-    approval = s1_predicate("is_approval")
-    asked = [line for line in nh if APPROVER_ASKED.match(line["text"]) and line["closed_by"] is not None
-             and approval(line["closed_by"])]
-    if not asked:
-        return []
+        return [item(line, "") for line in handed]
     if trust_why:
-        return [f"approval of {line['id']} not verified: `approvers:` cannot be honoured ({trust_why})" for line in asked]
+        return [item(line, f"`approvers:` cannot be honoured ({trust_why})") for line in handed]
     user, _ = gh_run(os.path.join(ev, "gh-user.run"), lambda a: a[1:] == ["api", "user"], "gh api user")
     user = str(user.get("login") or "").lower() if isinstance(user, dict) else None
     stamp, _ = git_out(checkout, "show", "-s", "--format=%ct", head)
@@ -2699,10 +2957,18 @@ def approver_problems(nh, approvers, trust_why, pr, ev, head, checkout):
                 or (since is not None and at is not None and at >= since)
             if login in approvers and other and on_head:
                 said.append(str(entry.get("body") or ""))
-    return [f"approval of {line['id']} ({line['text'][:60]}) not verified: no review or comment on the PR by "
-            f"{', '.join(approvers)} (not the session's gh user) names {line['id']} on or after head {head[:12]}"
-            + ("" if pr else " (no PR read)") for line in asked
-            if not any(re.search(rf"(?<![\w]){line['id']}(?!\d)", body) for body in said)]
+    lacking = "" if not pr else " (pr-view.json has no `comments`: save it with `--json …,reviews,comments`)" \
+        if "comments" not in pr else ""
+    items = []
+    for line in handed:
+        if not approval(line["closed_by"]):
+            items.append(item(line, "it was closed by a line that is not the approval form "
+                                    "`unblocked: N<k> — approved by <human>`"))
+        elif not any(re.search(rf"(?<![\w]){line['id']}(?!\d)", body) for body in said):
+            items.append(item(line, f"no review or comment on the PR by {', '.join(approvers)} (not the session's gh "
+                                    f"user) names {line['id']} on or after head {head[:12]}"
+                              + ("" if pr else " (no PR read)") + lacking))
+    return items
 
 
 def flat(text):
@@ -2762,12 +3028,28 @@ def bundle_missing(ev, tier, votes, images):
 
 
 def same_or_redacted(original, copy):
-    """True when the bytes `copy` are `original`, or `original` with only some lines replaced by lines that hold
-    `[REDACTED]` (the sanitised copy of handover.md, "Every piece is sanitised"), line count kept."""
+    """True when the bytes `copy` are `original`, or `original` with some lines redacted (the sanitised copy of
+    handover.md, "Every piece is sanitised"), line count kept: a line may differ only when _secrets finds a secret
+    or personal data on the original line (pii_hits, has_secret_value), and the copy keeps every other part of it,
+    each redacted span written `[REDACTED]`. A _secrets.py that does not load allows no redaction."""
     if original == copy:
         return True
     a, b = original.rstrip(b"\n").split(b"\n"), copy.rstrip(b"\n").split(b"\n")
-    return len(a) == len(b) and all(x == y or b"[REDACTED]" in y for x, y in zip(a, b))
+    if len(a) != len(b):
+        return False
+    try:
+        import _secrets
+        secret = lambda line: bool(_secrets.pii_hits(line) or _secrets.has_secret_value(line))
+    except (ImportError, AttributeError):
+        return False
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        old, new = x.decode("utf-8", "replace"), y.decode("utf-8", "replace")
+        kept = new.split("[REDACTED]")
+        if len(kept) < 2 or not secret(old) or not re.fullmatch(".+?".join(map(re.escape, kept)), old, re.S):
+            return False
+    return True
 
 
 def xs_evidence_missing(ev, receipt_path, check_files):
@@ -2960,7 +3242,8 @@ def report_check(argv):
     slug = re.sub(r"\.md$", "", os.path.basename(args.journal)) if args.journal else None
     problems = report_problems(args.report, tier.group(1) if tier else None, first, single, lang, blocked, standin,
                                slug, args.repo or (journal_checkout(args.journal) if args.journal else None),
-                               approvals, dc.get("approvers") or [])
+                               approvals, dc.get("approvers") or [], dc.get("config_relaxed")
+                               if isinstance(dc.get("config_relaxed"), dict) else None)
     print(json.dumps({"report": args.report, "tier": tier.group(1) if tier else None, "first_line": first,
                       "problems": problems, "ok": not problems}, indent=2))
     return 0 if not problems else 1
@@ -2984,6 +3267,58 @@ def adopted_head(journal_path, ev, root):
                      lambda a: a[1:4] == ["pr", "view", n], f"gh pr view {n}")
     oid = data.get("headRefOid") if isinstance(data, dict) else None
     return oid if isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{7,64}", oid) else None
+
+
+RULING = re.compile(r"^\s*(Q\d+) ruling on \S+\s*$")
+RULING_OPTIONS = re.compile(r"^\s*options\s*:\s*\(1\)\s*UPHELD\s+\(2\)\s*NOT_AN_ISSUE\s*$", re.I)
+
+
+def ruling_vote(path, question):
+    """The ruler's answer (plan.md §7): `"vote": 2` (NOT_AN_ISSUE) with an `evidence`, given once; anything else —
+    `1`, a `0`, no evidence, a number not listed, two different votes, no JSON vote — is UPHELD (1)."""
+    text, decoder, found = read(path, "vote file"), json.JSONDecoder(), []
+    for start in [m.start() for m in re.finditer(r"\{", text)]:
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("question") == question:
+            found.append(obj)
+    votes = {json.dumps(obj.get("vote")) for obj in found}
+    obj = found[-1] if found else {}
+    return 2 if len(votes) == 1 and obj.get("vote") == 2 and not isinstance(obj.get("vote"), bool) \
+        and isinstance(obj.get("evidence"), str) and obj["evidence"].strip() else 1
+
+
+def ruling_problems(name, text, fields, files, vote_selfs, author_providers, checked):
+    """[(id, item)] where `decision: Q<n> ruling on <issue id> | class: small | …` (plan.md §7) does not hold: no
+    `vote_self:` (the author is a party), options `(1) UPHELD (2) NOT_AN_ISSUE`, exactly one round-1 vote file of an
+    agent that is not the author's provider (the ruler) that counts (`checked(path, agent)`: run, effort, prompt),
+    `votes:` showing it and `chosen:` its vote (ruling_vote)."""
+    who, out = f"ruling {name}", []
+    if vote_selfs.get(name):
+        out.append(("D-DECISION", f"{who} has a vote_self: line: the author is a party to a ruling, not a voter"))
+    if not any(RULING_OPTIONS.match(f) for f in fields):
+        out.append(("D-DECISION", f"{who}: its options are not `(1) UPHELD (2) NOT_AN_ISSUE`"))
+    seats = [(agent, path) for (q, r, agent), path in sorted(files.items()) if q == name]
+    rulers = [(agent, path) for agent, path in seats if PROVIDER_OF.get(agent_of(agent)) not in author_providers]
+    if len(rulers) != len(seats) or len(rulers) != 1 or any(f"-r1-" not in os.path.basename(p) for _, p in rulers):
+        return out + [("D-VOTE", f"{who} needs exactly one round-1 vote file, of the other challenger (not the "
+                                 f"author's provider); found {', '.join(os.path.basename(p) for _, p in seats) or 'none'}")]
+    agent, path = rulers[0]
+    why = checked(path, agent)
+    if why:
+        return out + [("D-VOTE", f"{who}: the vote of {agent} does not count: {'; '.join(why)}")]
+    vote = ruling_vote(path, name)
+    votes_field = " ".join(f for f in fields if re.match(r"\s*votes\s*:", f, re.I))
+    shown = re.search(r"\b" + re.escape(agent) + r"\s*\((\d+)\)", votes_field, re.I)
+    chosen = re.search(r"chosen:\s*\(?(\d+)\)?", text)
+    if not shown or int(shown.group(1)) != vote:
+        out.append(("D-VOTE", f"{who}: `votes:` does not show {agent} ({vote})"))
+    if not chosen or int(chosen.group(1)) != vote:
+        out.append(("D-VOTE", f"{who}: the ruler's vote is ({vote}); the decision: line chose "
+                              + (f"({chosen.group(1)})" if chosen else "nothing")))
+    return out
 
 
 def winner(votes):
@@ -3054,6 +3389,8 @@ def build(args):
     # `continuous_deploy: no` and `trusted_authors:` count only in the .aas/config preflight.py read
     trust_why = config_trust(args.journal, args.repo, args.ev, resolved, receipt_base(receipt_text),
                              head_of.group(1) if head_of else args.head)
+    missing.add("D-CONFIG", *config_drift(args.journal, journal_text, args.repo, receipt_base(receipt_text), args.ev))
+    relaxed = (preflight_record(args.ev) or {}).get("config_relaxed")
     specs = [text for prefix, text in journal if prefix == "spec"]
     # the seats' check files, and the seats that are the author's provider: stand-ins whatever they say
     seats = merged.get("reviewers") or []
@@ -3185,10 +3522,14 @@ def build(args):
                 counts_as_clear = True
     for rule, where, nid in SEC_OK.findall(receipt):
         line = next((line for line in nh if line["id"] == nid), None)
-        if not line or line["closed_by"] is None or not re.fullmatch(
-                f"confirm {rule} false positive at\\s" + re.escape(where) + r"\b.*", line["text"], re.I):
+        # a SEC set-aside has its own form; a GUARD-001 set-aside's line names the rule and the place
+        named = re.fullmatch(f"confirm {rule} false positive at\\s" + re.escape(where) + r"\b.*", line["text"], re.I) \
+            if line and rule.startswith("SEC") else line and re.search(
+                rf"(?<![\w-]){rule}(?![\w-]).*?(?<!\S){re.escape(where)}(?!\d)", line["text"])
+        if not line or line["closed_by"] is None or not named:
             missing.add("D-SEC-CONFIRM", f"the receipt's {rule} confirmation of {where} names {nid}, which is not a closed "
-                           f"`needs_human: confirm {rule} false positive at {where}` line")
+                           + (f"`needs_human: confirm {rule} false positive at {where}` line" if rule.startswith("SEC")
+                              else f"`needs_human:` line naming {rule} at {where}"))
     receipt_head = re.search(r"\bhead:\s*([0-9a-f]{7,64})", receipt)
     trial = re.search(r"^trial merge of:\s*([0-9a-f]{7,64})", receipt, re.M)
     args.pr_head = (trial or receipt_head).group(1) if (trial or receipt_head) else None   # the verdict's head echo
@@ -3223,7 +3564,8 @@ def build(args):
         ci, checks = ci_from_file(args.ci_file)
         pr = load_json(args.pr_file, "PR file")
         if not isinstance(pr, dict) or not all(key in pr for key in ("state", "headRefOid", "reviews", "mergeable")):
-            raise BadInput(f"{args.pr_file} is not the output of `gh pr view --json state,headRefOid,reviews,mergeable`")
+            raise BadInput(f"{args.pr_file} is not the output of `gh pr view --json "
+                           "state,headRefOid,reviews,mergeable,body,comments`")
         if args.repo and subprocess.run(["git", "-C", args.repo, "rev-parse", "--git-dir"],
                                         capture_output=True).returncode != 0:
             raise BadInput(f"--repo {args.repo} is not a git checkout")
@@ -3242,7 +3584,7 @@ def build(args):
         body_path = os.path.join(args.ev, "pr-body.md")
         if not isinstance(pr.get("body"), str):
             missing.add("D-PR-BODY", "PR body on the forge not read: save pr-view.json with `gh pr view <n> --json "
-                           "state,headRefOid,reviews,mergeable,body` (handover.md, \"When DONE may be written\")")
+                           "state,headRefOid,reviews,mergeable,body,comments` (handover.md, \"When DONE may be written\")")
         elif not os.path.isfile(body_path):
             missing.add("D-PR-BODY", "$EV/pr-body.md is missing: the PR body is kept there (handover.md, \"PR body\")")
         elif not same_body(pr["body"], read(body_path, "PR body")):
@@ -3262,6 +3604,12 @@ def build(args):
 
     # review
     plan_facts = approved_plan(args.journal, journal)
+    effort_need = effort_needed(receipt_tier, receipt, plan_facts[0])
+    for check in seat_checks:
+        why = effort_problem(check.get("run_cmdline"), str(check.get("agent") or ""), effort_need) \
+            if isinstance(check.get("run_cmdline"), list) else "its check records no `run_cmdline`"
+        if why:
+            missing.add("D-EFFORT", f"the review of {check.get('agent') or 'a seat'} does not count: {why}")
     if reviewed:
         missing.add("D-MERGED", *merged_unsupported(merged, args.ev, sha256(args.receipt), receipt_tier, standins))
         missing.add("D-SEAT-INPUTS", *seat_inputs(seat_checks, receipt_tier, plan_facts))
@@ -3390,7 +3738,11 @@ def build(args):
                 missing.add("D-ONE-REVIEWER", f"only one independent reviewer ({who}) reviewed the diff: a human reviews it on the PR "
                                "and closes `needs_human: review the diff — only …` by its id")
         elif merged["result"] not in PASSING:
-            if reviewed:
+            drift = [str(q) for q in merged.get("needs_human") or [] if str(q).startswith(SPEC_DRIFT_ASK)]
+            if reviewed and drift and merged["result"] == "REWORK":     # review.md section 11: a stop, not a rework
+                missing.add("D-RESULT", f"merged review result is REWORK on a SPEC-DRIFT after the one re-plan: write "
+                                        f"`needs_human: {drift[0]}` and stop (state: blocked)")
+            elif reviewed:
                 missing.add("D-RESULT", f"merged review result is {merged['result']}")
         elif any_standin:                      # a stand-in sat beside one independent reviewer
             blockers.add("M-ONE-REVIEWER", "one reviewer: " + ONE_INDEPENDENT + " (a stand-in sat)")
@@ -3476,8 +3828,8 @@ def build(args):
         if name not in bound:
             missing.add("D-FILES", f"the adjudication or rebuttal answer {name} is not bound to its run (`bound` of the merged result)")
     mech_path = os.path.join(args.ev, "mech-score.json")
-    if not reviewed:
-        pass
+    if not reviewed or receipt_tier in ("XS", "S"):
+        pass                    # tiers XS and S compute no `effective` (review.md §9): no mechanical score is read
     elif not os.path.isfile(mech_path):
         missing.add("D-MECH", "mech-score.json (the mech_score.py output) is not in the evidence directory")
     else:
@@ -3508,20 +3860,35 @@ def build(args):
     if not areas_line:
         missing.add("D-AREA-RUN", "the receipt has no `risk areas:` line")
     for area in areas:
-        numbered = glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log"))
+        numbered = area_logs(args.ev, area)
         unavailable = os.path.isfile(os.path.join(args.ev, f"prod-{area}-unavailable.log"))
         # Every area on the receipt needs its run (production.md §2); UI's evidence is the receipt's measures line.
         if area != "UI" and not numbered and not unavailable:
             missing.add("D-AREA-RUN", f"area {area} is on the receipt and " + ("always requires a run" if area in production_always
                                                                      else "needs its run") +
-                           f" (production.md §2): no prod-{area}-<n>.log or prod-{area}-unavailable.log in the "
-                           "evidence directory")
+                           f" (production.md §2): no {AREA_LOG.get(area, f'prod-{area}-<n>.log')} or "
+                           f"prod-{area}-unavailable.log in the evidence directory")
         if area in NO_AUTO_MERGE_AREAS:
             blockers.add("M-AREA", f"area {area} (production.md §4)")
     reasons = re.search(r"^tier reasons:(.*)$", receipt, re.M)
     promoted = sorted(set(PROMOTED.findall(reasons.group(1) if reasons else "")))
     for area in promoted:
         blockers.add("M-AREA", f"area {area}, promoted by the plan (production.md §4)")
+    # DEP: the scanner's parsed log and the licence check (gate.md), and a new dependency or major bump (I3)
+    missing.add("D-DEP", *dep_problems(args.ev, receipt_json, "DEP" in areas, nh))
+    new_deps = receipt_json.get("new_deps") if isinstance(receipt_json, dict) else None
+    if isinstance(new_deps, list) and new_deps:
+        listed = "; ".join(map(str, new_deps))
+        blockers.add("M-DEP", f"new dependency or major bump: {listed[:200]}: a human merges")
+        if not any(DEP_ASKED.match(line["text"]) for line in nh):
+            missing.add("D-APPROVER", f"no `needs_human: approve dependency change: {listed[:120]}` line — "
+                                      f"{FORGE_APPROVAL}")
+    for ask in handover_asks(receipt_json, nh):
+        missing.add("D-APPROVER", f"the receipt hands `{ask[:120]}` to a human, and no journal line says it — "
+                                  f"{FORGE_APPROVAL}")
+    for line in nh:
+        if LICENCE_ASKED.match(line["text"]):
+            blockers.add("M-HUMAN-STEP", f"a human step on this change {line['id']}: {line['text']}")
     blockers.add("M-RISK", *merge_risk(receipt))
     # a migration rehearsed on fewer rows than data_rehearsal_rows says nothing of the production lock
     if NOT_AT_VOLUME.search(receipt) and not any(b.startswith("merge risk DATA: cannot tell") for b in blockers):
@@ -3562,7 +3929,7 @@ def build(args):
         missing.add("D-WATCH", f"area {' and '.join(watched)}: no `needs_human: post-merge watch "
                        "of <signals> for <duration>` line hands the watch after the merge to a human")
     for area, done_elsewhere in sorted(elsewhere.items()):
-        if glob.glob(os.path.join(args.ev, f"prod-{area}-[0-9]*.log")):
+        if area_logs(args.ev, area):
             continue
         blockers.add("M-ELSEWHERE", f"area {area}: the required run could not be done here (prod-{area}-unavailable.log)"
                         + (f"; a human ran it elsewhere ({done_elsewhere['id']})" if done_elsewhere else ""))
@@ -3692,6 +4059,14 @@ def build(args):
                          str(vote.get("question")) in raised, check.get("prompt_sha256")))
         except (BadInput, ValueError, AttributeError):
             continue
+    # a PLAN sent with a vote is the approved plan or a draft a challenger checked (by sha256)
+    plans = {m.group(1) for prefix, text in journal if prefix == "plan_approved"
+             for m in [re.search(r"\bsha256=([0-9a-f]{64})\b", text)] if m}
+    for path in glob.glob(os.path.join(glob.escape(args.ev), "plan-check-w*-r*-*.json")):
+        try:
+            plans.add(str(json.loads(read(path, "plan check")).get("plan_sha256")))
+        except (BadInput, ValueError, AttributeError):
+            continue
     decided = set()
     for at, (prefix, text) in enumerate(journal):
         if prefix != "decision":
@@ -3709,6 +4084,18 @@ def build(args):
                                 + f": {fields[0].strip()[:80]}: a human merges")
         reasons = big_reasons(text)
         reads_big = [why for why in reasons if why != "class big"]
+        ruling = RULING.match(fields[0])
+        if ruling and re.search(r"(?<![\w-])class\s*[:=]\s*small\b", text, re.I) \
+                and not set(reasons) - {what for what, _ in BIG_TEXT}:
+            # a cross-challenger ruling (plan.md §7): one ruler's vote, no vote_self:, its own form; its question
+            # quotes the issue, so BIG_TEXT does not make it big
+            decided.add(ruling.group(1))
+            for ident, why in ruling_problems(ruling.group(1), text, fields, files, vote_selfs, author_providers,
+                                              lambda path, agent: vote_checked(path, agent, journal, args.excluded,
+                                                                               journal_text, ruling.group(1), plans,
+                                                                               effort_need)):
+                missing.add(ident, why)
+            continue
         if not reasons:
             continue
         question = re.search(r"\bQ\d+\b", fields[0])
@@ -3748,7 +4135,7 @@ def build(args):
         for (q, r, agent), path in sorted(files.items()):
             if q != name or r != rnd or agent == author:
                 continue
-            why = "; ".join(vote_checked(path, agent, journal, args.excluded, journal_text, name))
+            why = "; ".join(vote_checked(path, agent, journal, args.excluded, journal_text, name, plans, effort_need))
             vote, conservative = (None, None) if why else vote_in(path, name, options)
             if why:
                 missing.add("D-VOTE", f"{who}: the vote of {agent} does not count: {why}")
@@ -3767,6 +4154,7 @@ def build(args):
                   and ((early and len(own) == 1) or own[-1][0] < calls[0])):
                 why, run = vote_run(answer, agent, journal, args.excluded)
                 why += [w for w in [run and prompt_bound(run, digest, "check_plan.py check")] if w]
+                why += [w for w in [run and effort_problem(read_run(run)[2], agent, effort_need)] if w]
                 why = "; ".join(why)
                 if why:
                     missing.add("D-VOTE", f"{who}: the in-round vote of {agent} does not count: {why}")
@@ -3868,7 +4256,8 @@ def build(args):
     if args.verdict:
         for problem in report_problems(os.path.join(args.ev, "report.md"), receipt_tier, first_line,
                                        one_challenger(journal_text), report_language(config, journal),
-                                       state == "blocked", any_standin, slug, resolved, approvals, approvers):
+                                       state == "blocked", any_standin, slug, resolved, approvals, approvers,
+                                       relaxed if isinstance(relaxed, dict) else None):
             blockers.add("M-REPORT", f"report: {problem}")
     return {"report": "NOT DONE" if missing else "DONE", "report_first_line": first_line,
             # the `handover:` line's token: DONE_WITH_WATCH keeps a later session from reading a held watch as done
@@ -3887,7 +4276,7 @@ def build(args):
             "needs_human": [{"id": line["id"], "text": line["text"], "closed_by": line["closed_by"]} for line in nh],
             "needs_human_open": [f"{line['id']}: {line['text']}" for line in nh if line["closed_by"] is None],
             "unblocked_unknown_ids": unknown_ids, "unblocked_without_id": without_id, "approvals": approvals,
-            "approvers": approvers,
+            "approvers": approvers, "config_relaxed": relaxed if isinstance(relaxed, dict) else None,
             "red_signal_amended": amended}
 
 
@@ -3993,6 +4382,8 @@ def pii_text(data, path, depth=0):
 def main(argv):
     if argv[:1] == ["pii-scan"]:
         return pii_scan(argv[1:])
+    if argv[:1] == ["push-check"]:
+        return push_check(argv[1:])
     if argv[:1] == ["report-check"]:
         try:
             return report_check(argv[1:])

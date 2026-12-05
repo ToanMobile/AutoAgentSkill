@@ -55,7 +55,8 @@ call_index(journal_lines, run=None, answer=None) -> the index of the newest
 parse_prompt(text, root=None) -> (nonce, blocks,
 spilled), rebuild(station, blocks, nonce, spilled=None, **opts) -> the exact
 text the CLI writes, prompt_block(name, source_text) -> (body, notes): the
-body a source file becomes inside its markers, read_budget_of(text).
+body a source file becomes inside its markers, read_budget_of(text),
+station_allows(station, name) -> bool (STATION_BLOCKS).
 
 The rules come from `templates/<station>.rules.md` of this skill, never from a
 file the author writes. A template is fixed text plus include lines
@@ -70,11 +71,18 @@ the RECEIPT block: `if area UI` holds when its `risk areas:` line names UI,
 `if mobile` when its `store:` line is not `not applicable`; with no RECEIPT
 block, or no such line, the condition holds (more rules, never fewer).
 `if block NAME` holds when a block of that name is given.
-After the template, the script adds the line `Read budget: <n>` (required for
-plan and review: exit 2 without --read-budget), for --agent agy (or its
-synonym antigravity, the name every other script uses) the region
-`agy-no-search` of references/reviewers.md, and its region `closing` unless
-the template already includes it (once, never twice).
+After the template, the script adds, for --agent agy (or its synonym
+antigravity, the name every other script uses) the region `agy-no-search` of
+references/reviewers.md, its region `closing` unless the template already
+includes it (once, never twice), and last the line `Read budget: <n>`
+(required for plan and review: exit 2 without --read-budget).
+
+Layout: the rules first (the same text for every call of one station, agent
+and receipt), then the blocks in BLOCK_ORDER whatever the order given (REQUEST,
+REQUEST_REF[_<n>], SPEC, DECISIONS, PLAN, PLAN_LISTS, any other block, RECEIPT,
+AREA_EVIDENCE, PROOF, CI_CHECKS, DONE_CHECK, DIFF, PIECE, PRIOR_FINDINGS,
+REVIEW_SUMMARY, FINDINGS, REASK, QUESTION), then the closing sentence with the
+call's nonce.
 --station plan also needs --selfcheck FILE, the saved output of
 `check_plan.py selfcheck` for this plan: exit 2 unless it carries
 `"tool": "check_plan.py selfcheck"`, its `contract_sha256` is the contract
@@ -92,6 +100,9 @@ docs-only adopted PR stays tier S unless its diff touches code).
 --station review needs the blocks REQUEST, SPEC, PLAN, RECEIPT and DIFF, tier
 XS included (exit 2 otherwise): the table of reviewers.md step 1, and the
 blocks `check_review.py check --prompt` finds in the prompt.
+--station vote takes only the blocks of STATION_BLOCKS["vote"] (QUESTION,
+REQUEST, REQUEST_REF[_<n>], SPEC, DECISIONS, PLAN) and needs QUESTION and
+REQUEST (exit 2).
 --station merge (the independent merge verdict) needs the same SPEC block and
 takes exactly the blocks SPEC, DIFF, RECEIPT, CI_CHECKS and DONE_CHECK, plus
 REVIEW_SUMMARY when given, and no other (exit 2): DIFF numbered by
@@ -147,8 +158,10 @@ the file the hunk belongs to (an unquoted value counts in a config file):
   - a credential or SEC-002 anywhere else in the block (a file header)
     refuses.
 
-Size. A --station prompt may be at most --max-bytes (default 90000) bytes:
-Grok keeps only about 100 KB of a --prompt-file in the message. Over it, with
+Size. A --station prompt may be at most STATION_MAX_BYTES of its station
+(90000; 60000 for vote, rebuttal and images) bytes, or a lower --max-bytes
+(a higher one is a usage error): Grok keeps only about 100 KB of a
+--prompt-file in the message. Over it, with
 --spill-dir (a directory named `.aas/blocks` inside the receiver's checkout),
 the largest of the blocks DIFF, AREA_EVIDENCE and REQUEST_REF* are moved, one
 at a time, largest first, until the prompt fits: each is written, scanned and
@@ -201,11 +214,38 @@ MERGE_OPTIONAL = ("REVIEW_SUMMARY",)
 # --station review: the blocks of reviewers.md step 1 that every review gets, tier XS included (its reviewer answers
 # PLAN-TEST and PLAN-COMPLETENESS); check_review.py check finds them in the prompt it was given.
 REVIEW_REQUIRED = ("REQUEST", "SPEC", "PLAN", "RECEIPT", "DIFF")
+# The blocks a station takes, no other (REQUEST_REF_<n> counts as REQUEST_REF; a station not named takes any block),
+# and those it needs. done_check.py reads the vote list from here.
+STATION_BLOCKS = {"vote": ("QUESTION", "REQUEST", "REQUEST_REF", "SPEC", "DECISIONS", "PLAN"),
+                  "merge": MERGE_REQUIRED + MERGE_OPTIONAL}
+STATION_REQUIRED = {"vote": ("QUESTION", "REQUEST"), "merge": MERGE_REQUIRED, "review": REVIEW_REQUIRED}
+# The default --max-bytes of each station; --max-bytes may only lower it (Grok keeps about 100 KB of a prompt file).
+STATION_MAX_BYTES = {"plan": MAX_BYTES, "review": MAX_BYTES, "adjudication": MAX_BYTES, "merge": MAX_BYTES,
+                     "t3": MAX_BYTES, "images": 60_000, "rebuttal": 60_000, "vote": 60_000}
+# Layout: the rules (the same text for every call of a station) first, then the blocks from the most stable to the
+# most variable, the closing sentence with the call's nonce last. A block not listed goes at None, in the order given.
+BLOCK_ORDER = ("REQUEST", "REQUEST_REF", "SPEC", "DECISIONS", "PLAN", "PLAN_LISTS", None, "RECEIPT", "AREA_EVIDENCE",
+               "PROOF", "CI_CHECKS", "DONE_CHECK", "DIFF", "PIECE", "PRIOR_FINDINGS", "REVIEW_SUMMARY", "FINDINGS",
+               "REASK", "QUESTION")
+REF_N = re.compile(r"^REQUEST_REF_([1-9]\d*)$")
 AGENTS = ("claude", "grok", "agy", "antigravity")
 BUDGET_STATIONS = ("plan", "review")
 INCLUDE = re.compile(r"^@include\s+(\S+)\s+([\w-]+)(?:\s+if\s+(area\s+[A-Z]+|mobile|block\s+[A-Za-z0-9_]+))?\s*$")
 REGION_MARK = re.compile(r"<!--\s*/?rules:[\w-]+\s*-->")
 SPILLABLE = ("DIFF", "AREA_EVIDENCE", "REQUEST_REF")
+
+
+def station_allows(station, name):
+    """True when --station `station` takes a block named `name` (STATION_BLOCKS)."""
+    allowed = STATION_BLOCKS.get(station)
+    return allowed is None or ("REQUEST_REF" if REF_N.match(name) else name) in allowed
+
+
+def block_rank(name):
+    """The sort key of a block in the prompt (BLOCK_ORDER); REQUEST_REF_<n> after REQUEST_REF, by n."""
+    ref = REF_N.match(name)
+    key = "REQUEST_REF" if ref else name
+    return (BLOCK_ORDER.index(key if key in BLOCK_ORDER else None), int(ref.group(1)) if ref else 0)
 
 
 class Refused(Exception):
@@ -412,12 +452,12 @@ def station_rules(station, agent, budget, blocks):
                 continue
         closing = closing or (os.path.normpath(file) == "references/reviewers.md" and name == "closing")
         out.append(text)
-    if budget is not None:
-        out += ["", f"Read budget: {budget}"]
     if agent == "agy":
         out += ["", region("references/reviewers.md", "agy-no-search")]
     if not closing:                       # a template that includes the closing itself keeps it where it put it
         out += ["", region("references/reviewers.md", "closing")]
+    if budget is not None:                # the one line that changes from call to call ends the rules
+        out += ["", f"Read budget: {budget}"]
     return "\n".join(out).strip() + "\n"
 
 
@@ -496,10 +536,24 @@ def receipt_tier(blocks):
     return found.group(1) if found else None
 
 
+def station_blocks(station, blocks):
+    """Refused (exit 2) when a block STATION_REQUIRED names is missing, or STATION_BLOCKS does not allow one given
+    (vote and merge; review keeps its own message, review_blocks)."""
+    names = [name for name, _ in blocks]
+    missing = [name for name in STATION_REQUIRED.get(station, ()) if name not in names]
+    if missing:
+        raise Refused(2, f"refused: --station {station} needs the blocks {', '.join(missing)}")
+    extra = [name for name in names if not station_allows(station, name)]
+    if extra:
+        raise Refused(2, f"refused: --station {station} takes only the blocks "
+                         f"{', '.join(STATION_BLOCKS[station]).replace('REQUEST_REF', 'REQUEST_REF[_<n>]')}, "
+                         f"not {', '.join(extra)}")
+
+
 def review_blocks(blocks):
     """Refused (exit 2) unless --station review has every block of REVIEW_REQUIRED."""
     names = [name for name, _ in blocks]
-    missing = [name for name in REVIEW_REQUIRED if name not in names]
+    missing = [name for name in STATION_REQUIRED["review"] if name not in names]
     if missing:
         tier = receipt_tier(blocks) if "RECEIPT" in names else None
         raise Refused(2, f"refused: --station review needs the blocks {', '.join(missing)} (reviewers.md step 1"
@@ -510,14 +564,7 @@ def merge_blocks(blocks):
     """Refused (exit 2) unless the blocks of --station merge are exactly SPEC, DIFF, RECEIPT, CI_CHECKS and
     DONE_CHECK (REVIEW_SUMMARY optional), DIFF is numbered, CI_CHECKS is the JSON list of `gh pr checks --json`
     and DONE_CHECK is done_check.py's JSON object."""
-    names = [name for name, _ in blocks]
-    missing = [name for name in MERGE_REQUIRED if name not in names]
-    if missing:
-        raise Refused(2, f"refused: --station merge needs the blocks {', '.join(missing)}")
-    extra = [name for name in names if name not in MERGE_REQUIRED + MERGE_OPTIONAL]
-    if extra:
-        raise Refused(2, f"refused: --station merge takes only the blocks {', '.join(MERGE_REQUIRED + MERGE_OPTIONAL)}, "
-                         f"not {', '.join(extra)}")
+    station_blocks("merge", blocks)
     checks = done = None
     try:
         checks = json.loads(block_text(blocks, "CI_CHECKS"))
@@ -629,10 +676,10 @@ def wrap(name, body, nonce):
 
 
 def compose(rules_text, wrapped, nonce, notes):
-    """The prompt bytes: the rules, each wrapped block (or the spill note in `notes` that replaces it), the
-    closing sentence."""
+    """The prompt bytes: the rules, each wrapped block in BLOCK_ORDER (or the spill note in `notes` that replaces
+    it), the closing sentence."""
     parts = [rules_text.rstrip(), ""]
-    for name, block in wrapped:
+    for name, block in sorted(wrapped, key=lambda pair: block_rank(pair[0])):
         parts += [notes[name] if name in notes else block, ""]
     return ("\n".join(parts + [CLOSING.format(nonce=nonce)]) + "\n").encode("utf-8")
 
@@ -708,6 +755,8 @@ def station_checks(station, blocks, selfcheck=None, need_selfcheck=True):
         merge_blocks(blocks)
     if station == "review":
         review_blocks(blocks)
+    if station == "vote":
+        station_blocks(station, blocks)
     if station in ("plan", "review", "merge"):
         spec_has_ac(station, blocks, selfcheck_tier(selfcheck) if station == "plan" and selfcheck else None)
 
@@ -1202,7 +1251,10 @@ def main(argv):
             if not os.path.normpath(spill_dir).replace(os.sep, "/").endswith(".aas/blocks"):
                 raise usage("--spill-dir must be the .aas/blocks directory of the receiver's checkout")
         if station:
-            limit = int(opts["--max-bytes"]) if opts["--max-bytes"] else MAX_BYTES
+            limit = STATION_MAX_BYTES[station]
+            if opts["--max-bytes"] and int(opts["--max-bytes"]) > limit:
+                raise usage(f"--max-bytes {opts['--max-bytes']} is over the {station} cap of {limit}: it may only lower it")
+            limit = int(opts["--max-bytes"]) if opts["--max-bytes"] else limit
         for what, path in ([("the rules file", rules)] if rules else []) + [(f"block {n}", p) for n, p in blocks]:
             if os.path.isfile(out) and same_file(out, path):
                 raise usage(f"--out is the same file as {what}")

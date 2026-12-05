@@ -4,9 +4,9 @@ The working process of [AutoAgentFactory](https://github.com/ToanMobile/AutoAgen
 
 Three agents rotate: **Claude Code**, **Grok CLI** and **Antigravity CLI**. The agent that takes the task is the author; the other two challenge the plan, review the code and vote on big decisions. The author never approves their own work.
 
-Antigravity is opt-in: its web search cannot be switched off, so it is called only with `web_search_ok: antigravity`. Without it the reviewers are Claude and Grok, so a task authored by one of them has one independent reviewer: it reaches `DONE` after a human closes the review line, and `land: merge` never merges it. Preflight prints the independence level (`independence: 2|1|0`) and, below 2, the `.aas/config` line that would raise it.
+Reviewers and challengers run at `high` effort on tiers M and L or when the plan touches security, data or authentication, else `medium`, never low; Antigravity keeps its default. Antigravity is opt-in: its web search cannot be switched off, so it is called only with `web_search_ok: antigravity`. Without it the reviewers are Claude and Grok, so a task authored by one of them has one independent reviewer: it reaches `DONE` after a human closes the review line, and `land: merge` never merges it. Preflight prints the independence level (`independence: 2|1|0`) and, below 2, the `.aas/config` line that would raise it.
 
-**macOS only.** Reviewer calls run inside a `sandbox-exec` profile (read-only, no shell tools, no localhost, no network clients). On any other OS preflight stops at once with `needs_human: run this task on macOS`.
+**macOS only.** Reviewer calls run inside a `sandbox-exec` profile: read-only, no shell tools, no name lookup, out only through a port-443 proxy that refuses localhost and private addresses. On any other OS preflight stops at once with `needs_human: run this task on macOS`.
 
 ## The workflow
 
@@ -73,9 +73,9 @@ States: `ready` (stations 0–1) → `running` (2–3) → `gating` (4–5) → 
 | — | Helper scripts for the deterministic parts: preflight and the reviewer sandbox, task lock, plan self-check, static checks, locked files, store check, the one rule for safe docs (`_docs.py`), oracle and mutants, gate receipt, web UI measures (`ui_measure.mjs`), diff fingerprint, prompt builder, command runner, budget, the one journal reader (`_journal.py`), repo memory, reviewer-answer check, mechanical score, the DONE check with its report check and personal-data scan, the friction retro, the next-step driver | `scripts/` |
 | — | The rules each reviewer receives, per station (plan, review, vote, adjudication, rebuttal, T3, images, merge), assembled by `build_prompt.py --station` | `templates/` |
 
-**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (adopted as a task if it did not open it) is updated from the base, gated, reviewed, waits for green CI and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. `next_step.py` drives the queue (its own journal and lock, one `land_item:` line per PR, a final queue report). A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. Code from a PR by someone other than you (or a bot in `trusted_authors`) is not run until a human writes the `approved by` line. `.aas/config` is never edited.
+**Merging open PRs.** Ask "merge #611 → #621" and the agent lands them one at a time: each PR (adopted as a task if it did not open it) is updated from the base, gated, reviewed, waits for green CI and gets an independent `APPROVE_MERGE` before `gh pr merge --match-head-commit`. `next_step.py` drives the queue (its own journal and lock, one `land_item:` line per PR, a final queue report). A `BLOCK` is fixed and asked again, never overruled; a PR on the no-auto-merge list stops for a human. Code from a PR by someone other than you (or a bot in `trusted_authors`) is not run until a human approves. `.aas/config` is never edited.
 
-`scripts/next_step.py` is the driver: run it at every station boundary and do what it prints (the next commands filled in, the checklist step, the independence level). `next_step.py run` executes the station's mechanical commands itself (gate, oracle, mutants, receipt; never a push, a `gh` write or an agent call) and stops at the first failure with its reason. `next_step.py do journal|ro-state|bundle` writes a checked journal line, the reviewers' read-only state script, or a ready reviewer call. `references/checklists.md` lists each tier's commands on one page.
+`scripts/next_step.py` is the driver: run it at every station boundary and do what it prints (the next commands filled in, the checklist step, the independence level). `next_step.py run` does every step that needs no judgement, at every station: the mechanical journal lines, preflight, the gate, the calls to the other agents (both reviewers at once), push-check, push, PR, CI, evidence, `done_check.py`, and the merge only under `land: merge` with `merge_ok: true`; it stops for the spec, the plan, the code, the findings or a human. `next_step.py do spec|journal|ro-state|bundle` builds the `spec:` line, writes a checked journal line, the reviewers' read-only state script, or a ready reviewer call. `references/checklists.md` lists each tier's steps on one page.
 
 Every friction (a refused command, a re-asked reviewer, a wait) is a `friction:` journal line; `retro.py` sums them at station 7 and the report links the result.
 
@@ -85,7 +85,7 @@ The skill is written in English. The agent reports in the language of your reque
 
 ## Requirements
 
-- macOS (reviewer calls are confined with `sandbox-exec`; other systems are refused).
+- macOS (other systems are refused).
 - `git`, `bash`, `python3` 3.9 or newer (the one macOS ships is enough).
 - At least two of the three CLIs, logged in: `claude`, `grok`, `agy` (`agy` only with `web_search_ok: antigravity`). Reviews are fully independent only with three providers.
 - `gh` if you want the agent to open pull requests.
@@ -155,17 +155,17 @@ prod: always                # answer every production-standard area for every ta
 report_lang: vi             # write the handover report and PR body in Vietnamese; `en` for English (default: auto = the language of your request)
 providers: claude, grok     # which providers may receive the request, the plan and the diff (default: claude, grok)
 web_search_ok: antigravity  # allow Antigravity, whose web search cannot be switched off (default: not allowed)
-approvers: alice, bob       # logins whose PR comment or review naming N<k> is the only accepted approval of a hand-off (SEC false positive, load test, store demo, legal review, UI measure, install); counted like trusted_authors
-evidence: local             # keep proof images and the evidence bundle on this machine (default: branch = push them to `aas-evidence/<slug>`; on a public or unknown-visibility repo only after `done_check.py pii-scan` finds no email, phone number or secret)
+approvers: alice, bob       # logins whose PR comment or review naming N<k> is the only accepted approval of a human hand-off; without this key no approval counts and such a task stays NOT DONE
+evidence: local             # keep proof images and the evidence bundle here (default: branch = push them to `aas-evidence/<slug>`, on a public repo only after a clean `done_check.py pii-scan`)
 worktree_copy_files: local.properties, app/libs/*.aar   # gitignored local files copied (never linked) into each task worktree and the oracle's temporary worktrees
 android_target_sdk_floor: 36  # the store check's minimum targetSdk (default: a dated value in store_check.py)
 ci_wait_minutes: 30         # how long station 6 waits for the PR's CI checks before it writes `CI: running` (default: 30)
 timing_sensitive_tests: *Benchmark*, test_latency_*   # tests whose failure may be retried (at most 3 runs, recorded on the receipt); a glob matches the full test id or its last part
-gate_total_minutes: 90      # the longest a gate command (`cmd-*`) may run before it is killed (default: 60); a command killed at the cap stops with `needs_human: set gate_total_minutes: <n> in .aas/config`; oracle, mutation and CI waits are capped at 60 minutes, and a kill there stops for a human too
-gate_cmd: make test         # a gate command the agent may run; others come only from machine-readable files (package.json, Makefile, CI workflows, pyproject, …), never from prose; a full-mode gate takes only a CI workflow line, a gate_cmd line or the stack's standard runner
-trusted_authors: dependabot[bot], renovate[bot]   # bots whose PRs the agent may run (gate, oracle, install) without a human's `approved by` line; like continuous_deploy, it counts only while .aas/config is the file preflight recorded and the task's diff does not touch it
+gate_total_minutes: 90      # the longest a gate command may run (default: 60); a kill at the cap, or at the oracle's or mutation's 60-minute cap, stops for a human
+gate_cmd: make test         # a gate command the agent may run; others come only from machine-readable files, never prose; full mode takes only a CI line, a gate_cmd line or the standard runner
+trusted_authors: dependabot[bot], renovate[bot]   # bots whose PRs the agent may run (gate, oracle, install) without a human's approval; like every key that relaxes a check, it counts only when committed on the base and untouched by the diff
 task_wall_hours: 12         # stop a task open longer than this wall-clock time (default and maximum: 24)
-count_pattern: ^(\d+) tests? passed   # how the gate counts the tests of a run whose runner prints no summary it reads, writes no JUnit XML report and prints no TAP (the first group is the count; one line only)
+count_pattern: ^(\d+) tests? passed   # how the gate counts tests when the runner prints no summary, JUnit XML or TAP it reads (first group; one line only)
 continuous_deploy: no       # the base does not deploy on merge although it holds a PaaS or GitOps file (vercel.json, fly.toml, Argo CD, Flux…); without it a human merges; counted like trusted_authors
 gate_home: real             # run gate, oracle and install commands with your real HOME (default: private = a HOME holding only toolchain caches, never credential files)
 perf_budget_pct: 5          # the one PERF threshold: the gate blocks, and reviewers raise P1, when the head is more than this many percent slower than the base (default: 10)
@@ -173,7 +173,7 @@ data_rehearsal_rows: 500000 # a migration rehearsed on a table with fewer rows i
 coverage_cmd: npx diff-cover coverage.xml   # your changed-lines coverage command; with it (or diff-cover in CI) a gate with no changed-lines figure is UNVERIFIED (default: none, coverage is measured or nothing)
 ```
 
-Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data or rehearsed below production volume, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously or whose deployment its files do not show, an irreversible big decision, a big decision that changes an acceptance criterion or user-visible behaviour (an unconfirmed reading of the request included), a performance change until a human runs its load test, a change whose post-merge watch is handed to a human, a review with one independent reviewer or a seat that answered only at low effort, a UI change whose images no independent reviewer could view, a store problem already in the base that the change does not touch (it is handed to its own task), and a tier XS or S task.
+Even with `land: merge`, some tasks always stop at the PR for a human to merge: a migration on real data or rehearsed below production volume, money, authentication and authorisation, a new category of personal data, a breaking API change, infrastructure, a rollout without a default-off flag, a base that deploys continuously or whose deployment its files do not show, an irreversible big decision, a new dependency or major version bump, a big decision that changes an acceptance criterion or user-visible behaviour (an unconfirmed reading of the request included), a performance change until a human runs its load test, a change whose post-merge watch is handed to a human, a review with one independent reviewer or a seat that answered only at low effort, a UI change whose images no independent reviewer could view, a store problem already in the base that the change does not touch (it is handed to its own task), and a tier XS or S task.
 
 **Keep the machine awake while a task runs** (`caffeinate -i -s`, plugged in): a sleeping Mac breaks the reviewers' connections, and a closed lid on battery sleeps regardless.
 
@@ -186,7 +186,7 @@ The skill keeps the process and the rules of aaf. It lacks four things only a pr
 - **No sandbox for the author and no command hook.** The agent keeps the hard rules itself; only the reviewer calls are sandboxed.
 - **No signed receipt.** The gate receipt is text; its value is that anyone can rerun the same commands on the same commit.
 - **No background process.** No task queue and no 24/7 loop; one agent session works one task.
-- **No proof that a human approved.** The agent runs with your credentials and writes the journal, so a human approval is a line it types, unless `approvers:` names who may approve: then a hand-off counts only with their PR comment. The guards catch an agent's mistakes and over-reach, not a malicious author; the report lists every approval with the request it closes.
+- **Approvals are checked on the forge.** The agent writes the journal, so a typed approval proves nothing: a hand-off counts only with a PR comment or review by a login in `approvers:` (never the agent's own `gh` user). The guards catch an agent's mistakes and over-reach, not a malicious author; the report lists every approval with the request it closes.
 
 Because there is no sandbox, a few places here are **stricter** than aaf: git hooks, `.mcp.json` and `.npmrc` are human-only files, and an agent never starts another agent in write mode.
 

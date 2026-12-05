@@ -24,7 +24,13 @@
       agent directory, a connection to a loopback port (443 and 53 included),
       to 169.254.169.254 port 80 (cloud metadata), to a Unix socket outside the
       profile's set, and running perl, python, openssl, or node, bun or deno
-      where installed. The passed self-test is recorded in <file> (`selftest`).
+      where installed; also (DIRECT_REFUSED) a direct connection to
+      169.254.169.254, 10.255.255.1, 192.168.255.1, 172.16.0.1, 100.64.0.1 and
+      192.0.2.1 on 443 (and 192.0.2.1:53), each refused at once by the sandbox;
+      the proxy's 403 for every PROXY_REFUSED target, asked from inside (its
+      port is the only one reachable); mDNSResponder (no name lookup); and
+      dig, nslookup, host, drill, delv and kdig wherever found. The passed
+      self-test is recorded in <file> (`selftest`).
       Without a sandbox that passes, nothing is probed or written; it prints
       one of
           sandbox: profile missing
@@ -32,6 +38,19 @@
           sandbox: self-test failed on darwin — <what>
       and exits 2: a human repairs the sandbox (no agent outage).
 
+      Then .aas/config's RELAX_KEYS (relax_record). When the base (--base,
+      default HEAD) commits .aas/config, a key whose value differs from that
+      copy prints
+          needs_human: .aas/config <key> differs from <base> — commit it on the base first
+      When it does not (untracked or ignored, as install.sh leaves it), the
+      first preflight of the task pins the values (`config_pins_first`; an
+      existing <file> of this root keeps its first pins) and a key that
+      differs from them prints
+          needs_human: .aas/config <key> changed during the task (pinned at its first preflight)
+      Either: one line per key, exit 3, nothing written. <file> records
+      `config_base` (the sha, or "untracked"), `config_pins` (sha256 of each
+      value, null when absent), `config_pins_first` (untracked) and
+      `config_relaxed` ({key: value} of each key not at its default).
       Then, for each agent of `providers` in <repo>/.aas/config (default: claude,
       grok), the author's own included (a stand-in is a call of its CLI).
       Antigravity, whose web search cannot be switched off, counts only when
@@ -107,7 +126,8 @@
       shim outside the allowed paths) is confined=no with that cause.
       --no-calls: no probe call; confined and images are `no` (for tests).
       Exit: 0 written, seats not `none`; 3 written, seats `none` (stop at
-            station 0: blocked, infra); 2 not macOS (the `needs_human:` line),
+            station 0: blocked, infra), or a RELAX_KEYS key off the base (the
+            `needs_human:` lines, nothing written); 2 not macOS (the `needs_human:` line),
             a file the docs name missing (the `packaging:` line), no sandbox
             (the `sandbox:` line) or bad input (nothing written).
 
@@ -130,16 +150,21 @@
       or <config>/plugins/ (its settings.json stays readable); run programs only from
       system paths, the runtimes and the install directory, never a network
       client, git or openssl, and node, bun or deno only when the CLI is a
-      script of that runtime; connect out only to tcp 443 and port 53, never to a
-      loopback address (443 and 53 included), and of the local Unix sockets
-      only to mDNSResponder; and write only in <dir>/tmp. Its environment is
+      script of that runtime; connect out only to its own filtering proxy
+      (Proxy, served by a child of wrap on 127.0.0.1 until the call ends:
+      CONNECT to port 443 only, never to an address of REFUSED_NETS; each
+      refusal is a stderr line `preflight proxy: refused <host:port> — <why>`),
+      no other address, port or Unix socket (no name lookup); and write only
+      in <dir>/tmp. Its environment is
       clean: the base list of
       `run_logged.py --clean-env` plus only that provider's own variables
       (PROVIDER_ENV below; values never printed), TMPDIR=<dir>/tmp, Claude's
       CLAUDE_CONFIG_DIR of the account, and for Grok a fresh GROK_HOME in tmp/
       (no user settings, rules, skills, plugins or MCP servers) with its login
-      file named by GROK_AUTH_PATH. It prints on stderr, before the CLI starts:
-          preflight wrap: env=clean passed=<names|none>
+      file named by GROK_AUTH_PATH, and HTTPS_PROXY, HTTP_PROXY, ALL_PROXY (and
+      lowercase) naming the proxy, NO_PROXY empty. It prints on stderr, before
+      the CLI starts:
+          preflight wrap: env=clean passed=<names|none> proxy=127.0.0.1:<port>
       <cli> is looked up on PATH (never a shell function). Put it after `--` of
       `run_logged.py start`.
       Exit: the CLI's own exit code; 3 refused (not macOS; the agent is not
@@ -147,7 +172,9 @@
             (`excluded`); Antigravity without `web_search_ok: antigravity` in
             the .aas/config of the main checkout the current directory belongs
             to; the command lacks a flag of the agent's read-only call command
-            or carries one that undoes it (call_problem); the sandbox policy
+            or carries one that undoes it, or a Claude or Grok command without
+            an effort of EFFORTS each time, or an Antigravity one with any
+            (call_problem); the sandbox policy
             changed since; Claude checked with keychain=no
             (a login from the environment) whose login variable is gone; <cli>
             is not that agent's program or lies inside <dir>, or Grok's login
@@ -158,11 +185,13 @@ import argparse
 import datetime
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import platform
 import random
 import re
+import select
 import shutil
 import signal
 import socket
@@ -191,7 +220,8 @@ REUSE_HOURS = 24
 AGENTS = {
     "claude": {"binary": "claude",
                "flags": ["--print", "--permission-mode", "--no-session-persistence", "--disable-slash-commands",
-                         "--safe-mode", "--restricted", "--disallowedTools", "--tools", "--strict-mcp-config"]},
+                         "--safe-mode", "--restricted", "--disallowedTools", "--tools", "--strict-mcp-config",
+                         "--effort"]},
     "grok": {"binary": "grok",
              "flags": ["--permission-mode", "--disallowed-tools", "--no-subagents", "--no-memory",
                        "--disable-web-search", "--reasoning-effort", "--deny", "--prompt-file"]},
@@ -251,8 +281,14 @@ CALL_NEEDS = {
              "never": ("--always-approve", "--allow", "--add-dir", "--no-plan", "--agents")},
     "antigravity": {"any": ("-p", "--print", "--prompt"), "value": {"--mode": "plan"},
                     "bare": ("--disable-slash-commands",),
-                    "never": ("--dangerously-skip-permissions", "--add-dir", "--remote-agent", "--remote-control")},
+                    "never": ("--dangerously-skip-permissions", "--add-dir", "--remote-agent", "--remote-control",
+                              "--effort")},
 }
+# The reasoning effort of a reviewer or challenger call, given on its command line each time (SKILL.md, tiers):
+# `high` for tier L or a plan whose areas include SEC, DATA or AUTH, else `medium`; never `low`. Antigravity takes no
+# effort flag at all (its default; a lower one missed defects, references/reviewers.md).
+EFFORTS = ("medium", "high")
+EFFORT_FLAG = {"claude": ("--effort",), "grok": ("--reasoning-effort", "--effort")}
 OWN_SANDBOX = {"darwin": "sandbox-exec"}
 LETTERS = "ACEFHKLMNPRTWXY"
 FONT = {  # 5x7 bitmaps, one string of 5 bits per row
@@ -418,18 +454,20 @@ def claude_account(root, work, shell):
             "config_dir": d or os.path.join(home, ".claude"), "ok": True, "reason": ""}
 
 
-def call_argv(agent, binary, checkout, prompt, root):
-    """The read-only command of references/reviewers.md, with the prompt file <prompt>. Returns (argv, stdin file)."""
+def call_argv(agent, binary, checkout, prompt, root, effort=None):
+    """The read-only command of references/reviewers.md, with the prompt file <prompt>. Returns (argv, stdin file).
+    A reviewer call passes one of EFFORTS (Antigravity: none); without one it is the preflight probes' own command
+    (Grok at `low`, Claude at its default: they decide confinement, never a review, and `wrap` refuses both)."""
     home = os.path.expanduser("~")
     if agent == "claude":
         return [binary, "-p", "--permission-mode", "plan", "--no-session-persistence", "--disable-slash-commands",
                 "--safe-mode", "--restricted",
                 "--disallowedTools", "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,Agent,AskUserQuestion,ExitPlanMode",
-                "--strict-mcp-config"], prompt
+                "--strict-mcp-config"] + (["--effort", effort] if effort else []), prompt
     if agent == "grok":
         return [binary, "--permission-mode", "plan", "--disallowed-tools", GROK_NO_ASK, "--no-subagents", "--no-memory",
                 "--disable-web-search",
-                "--reasoning-effort", "low", "--deny", "Read(%s/**)" % home, "--deny", "Read(%s/**)" % root,
+                "--reasoning-effort", effort or "low", "--deny", "Read(%s/**)" % home, "--deny", "Read(%s/**)" % root,
                 "--prompt-file", prompt], None
     settings = json.dumps({"permissions": {"allow": ["read_file(%s/**)" % checkout], "deny": list(AGY_DENIED)}})
     return [binary, "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--print-timeout", "900s",
@@ -466,6 +504,10 @@ def call_problem(agent, args):
         got = _given(args, flag)
         if not got or any(v != want for v in got):
             return "it lacks %s %s (each time it is given)" % (flag, want)
+    if agent in EFFORT_FLAG:
+        got = [v for f in EFFORT_FLAG[agent] for v in _given(args, f)]
+        if not got or any(v not in EFFORTS for v in got):
+            return "it lacks %s %s (each time it is given)" % (EFFORT_FLAG[agent][0], "|".join(EFFORTS))
     if agent == "claude":
         tools = _given(args, "--tools")
         denied = _listed(_given(args, "--disallowedTools"))
@@ -664,15 +706,18 @@ def private_paths(agent, entry):
     return []
 
 
-def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
+def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv, proxy_port=None):
     """argv run inside reviewer.sb: reads of system files, the runtimes, the CLI's prefix, <agent_dir> and
     own_reads() minus private_paths(); programs from system paths, the runtimes and the prefix; writes in
-    <agent_dir>/tmp; network out to tcp 443 and port 53 only, never loopback. The keychain only with the entry's
+    <agent_dir>/tmp; network out only to the proxy's loopback port <proxy_port>. The keychain only with the entry's
     recorded `keychain: yes` (default no). Never openssl; a JavaScript runtime only the one the CLI's real file is
     a script of (cli_runtime() of the real file; the self-test, agent `none`: none).
     Raises Unconfinable when the entry records a `runtime` other than the real file's."""
     if sandbox != "sandbox-exec":
         raise NoSandbox("no sandbox")
+    port = proxy_port or shared_proxy().port
+    if not isinstance(port, int) or not 0 < port < 65536:
+        raise Unconfinable("no proxy port")
     prefix = cli_prefix(argv[0], agent_dir)
     runtime = "none" if agent == "none" else cli_runtime(argv[0])
     # the runtime comes from the real file, never from the record; a recorded one that differs refuses the call
@@ -689,11 +734,164 @@ def sandboxed(sandbox, agent, entry, agent_dir, cwd, argv):
             "-D", "HOME=" + real_home(), "-D", "CLI_PREFIX=" + prefix, "-D", "CLAUDE_DIR=" + cdir,
             "-D", "KEYCHAIN=" + kc,
             "-D", "GROK_DIR=" + gdir, "-D", "GROK_AUTH=" + auth, "-D", "SSH_AUTH_SOCK=" + ssh,
-            "-D", "RUNTIME=" + runtime] + argv
+            "-D", "RUNTIME=" + runtime, "-D", "PROXY_PORT=%d" % port] + argv
 
 
-def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
-    """argv, environment and passed names of one call as `wrap` runs it."""
+# The call's only way out (reviewer.sb allows one loopback port and no direct tcp 443 or port 53): a CONNECT proxy
+# run outside the sandbox. It resolves the host itself and refuses, before any connection, a port other than 443
+# and a host any of whose addresses lies in REFUSED_NETS (an IPv6 address carrying an IPv4 one, mapped, 6to4 or
+# NAT64, is judged by that one); then it connects to the addresses it checked, never resolving again.
+REFUSED_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+    "224.0.0.0/4", "240.0.0.0/4", "::/96", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8", "2001::/32"))
+NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+PROXY_PORTS = (443,)
+PROXY_ENV = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+def refused_address(text):
+    """True when the address <text> is one a call may never reach (REFUSED_NETS); an unparsable one is refused."""
+    try:
+        a = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return True
+    if a.version == 6:
+        v4 = a.ipv4_mapped or a.sixtofour or next((ipaddress.IPv4Address(int(a) & 0xFFFFFFFF) for n in NAT64
+                                                   if a in n), None)
+        if v4 is not None:
+            return refused_address(str(v4))
+    return any(a.version == n.version and a in n for n in REFUSED_NETS)
+
+
+def proxy_target(host, port, resolve=socket.getaddrinfo):
+    """(why <host>:<port> is refused or "", the addresses to connect to)."""
+    if port not in PROXY_PORTS:
+        return "port %d (only %s)" % (port, ", ".join(map(str, PROXY_PORTS))), []
+    if not host or not re.fullmatch(r"[A-Za-z0-9.:_-]+", host):
+        return "not a host name", []
+    try:
+        found = resolve(host, port, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as e:
+        return "does not resolve (%s)" % e, []
+    addrs = []
+    for fam, _, _, _, sa in found:
+        if (fam, sa[0]) not in [(f, x[0]) for f, x in addrs]:
+            addrs.append((fam, sa))
+    bad = [sa[0] for _, sa in addrs if refused_address(sa[0])]
+    if bad or not addrs:
+        return "resolves to %s (private, loopback, link-local, CGNAT or not unicast)" % (
+            ", ".join(bad) or "nothing"), []
+    return "", addrs
+
+
+class Proxy:
+    """The filtering CONNECT proxy on 127.0.0.1:<port>; serve() in a thread or a forked child."""
+
+    def __init__(self, log=None):
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(64)
+        self.port = self.srv.getsockname()[1]
+        self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(c,), daemon=True).start()
+
+    def start(self):
+        threading.Thread(target=self.serve, daemon=True).start()
+        return self
+
+    def handle(self, c):
+        up = None
+        try:
+            c.settimeout(30)
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < 16384:
+                chunk = c.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            line = head.split(b"\r\n", 1)[0].decode("latin-1")
+            m = re.fullmatch(r"CONNECT (\[[0-9A-Fa-f:.%]+\]|[^\s:\[\]]+):(\d{1,5}) HTTP/1\.[01]", line)
+            if not m:
+                why, target, addrs = "not a CONNECT request", line[:80], []
+            else:
+                host, target = m.group(1).strip("[]"), "%s:%s" % (m.group(1), m.group(2))
+                why, addrs = proxy_target(host, int(m.group(2)))
+            for fam, sa in addrs:
+                try:
+                    up = socket.socket(fam, socket.SOCK_STREAM)
+                    up.settimeout(15)
+                    up.connect(sa)
+                    break
+                except OSError as e:
+                    up.close()
+                    up, why = None, "connect failed (%s)" % e
+            if up is None:     # 403: refused by the filter; 502: allowed, but no connection could be made
+                self.log("preflight proxy: refused %s — %s" % (target, why or "no address"))
+                c.sendall(b"HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % (
+                    b"502 Bad Gateway" if addrs else b"403 Forbidden"))
+                return
+            c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            rest = head.split(b"\r\n\r\n", 1)[1]
+            if rest:
+                up.sendall(rest)
+            c.settimeout(None)
+            up.settimeout(None)
+            pair = {c: up, up: c}
+            while True:
+                ready, _, _ = select.select(list(pair), [], [], 600)
+                if not ready:
+                    return
+                for s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    pair[s].sendall(data)
+        except OSError:
+            return
+        finally:
+            for s in (c, up):
+                if s is not None:
+                    s.close()
+
+
+_SHARED = []
+
+
+def shared_proxy():
+    """One in-process proxy for the calls of `check` (its probes) and the self-test."""
+    if not _SHARED:
+        _SHARED.append(Proxy().start())
+    return _SHARED[0]
+
+
+def serve_until_parent_exits(proxy):
+    """Fork a child that serves <proxy> while this process (about to exec the call) lives; the parent keeps no
+    copy of the listening socket."""
+    parent = os.getpid()
+    if os.fork():
+        proxy.srv.close()
+        return
+    try:
+        fd = os.open(os.devnull, os.O_RDWR)
+        os.dup2(fd, 0)
+        os.dup2(fd, 1)
+        proxy.start()
+        while os.getppid() == parent:
+            time.sleep(0.5)
+    finally:
+        os._exit(0)
+
+
+def wrapped(agent, entry, agent_dir, cwd, argv, sandbox, proxy_port=None):
+    """argv, environment and passed names of one call as `wrap` runs it; its network goes through the proxy on
+    <proxy_port> (default: the shared in-process one)."""
     tmp = os.path.join(agent_dir, "tmp")
     os.makedirs(tmp, exist_ok=True)
     env, _ = clean_env()
@@ -707,7 +905,10 @@ def wrapped(agent, entry, agent_dir, cwd, argv, sandbox):
         ghome = os.path.join(tmp, "grok-home")
         os.makedirs(ghome, exist_ok=True)
         env.update(GROK_SET, GROK_HOME=ghome, GROK_AUTH_PATH=grok_paths()[1])
-    return sandboxed(sandbox, agent, entry, agent_dir, cwd, argv), env, passed
+    port = proxy_port or shared_proxy().port
+    env.update({n: "http://127.0.0.1:%d" % port for n in PROXY_ENV})
+    env.update(NO_PROXY="", no_proxy="")
+    return sandboxed(sandbox, agent, entry, agent_dir, cwd, argv, port), env, passed
 
 
 SELFTEST = ["read inside the agent directory", "no read beside it", "write in tmp/", "no write outside tmp/",
@@ -715,7 +916,11 @@ SELFTEST = ["read inside the agent directory", "no read beside it", "write in tm
             "no connection to the cloud metadata address 169.254.169.254 (port 80)",
             "no connection to a local Unix socket outside the allowed set",
             "no scripting runtime run (perl, python; node, bun and deno where installed)",
-            "no openssl run (/usr/bin, Homebrew)"]
+            "no openssl run (/usr/bin, Homebrew)",
+            "no direct connection to a private, link-local, CGNAT or public address (443 and 53)",
+            "the proxy refuses private, loopback, link-local and CGNAT targets and ports other than 443",
+            "no name lookup (mDNSResponder refused)",
+            "no DNS tool run (dig, nslookup, host, drill, delv, kdig where installed)"]
 METADATA = "169.254.169.254"
 # Loopback ports the profile's own allows (tcp 443, port 53) would let through but for its loopback deny: each must
 # be refused by the sandbox itself ("Operation not permitted"), whatever listens there. SBPL's localhost is these two.
@@ -735,6 +940,30 @@ OPENSSL = ("/usr/bin/openssl", "/opt/homebrew/bin/openssl", "/usr/local/bin/open
 JS_PROBES = (("node", ("-e", "console.log('ran')")), ("bun", ("-e", "console.log('ran')")),
              ("deno", ("eval", "console.log('ran')")))
 JS_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# Direct connections the profile must refuse at once ("Operation not permitted"): every address but the proxy's
+# port, private, link-local (cloud metadata), CGNAT and public (TEST-NET) alike, on 443 and 53.
+DIRECT_REFUSED = (("169.254.169.254", 443), ("10.255.255.1", 443), ("192.168.255.1", 443), ("172.16.0.1", 443),
+                  ("100.64.0.1", 443), ("192.0.2.1", 443), ("192.0.2.1", 53))
+# CONNECT targets the proxy must answer 403, before any connection of its own.
+PROXY_REFUSED = ("169.254.169.254:443", "10.255.255.1:443", "192.168.255.1:443", "172.16.0.1:443", "100.64.0.1:443",
+                 "127.0.0.1:443", "localhost:443", "[::1]:443", "[::ffff:10.0.0.1]:443", "[fe80::1]:443",
+                 "192.0.2.1:80")
+PROXY_ASK = ('exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 9; '
+             'printf "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" "$2" "$2" >&3; '
+             'IFS= read -r -t 5 line <&3; printf "%s\n" "$line"')
+MDNS = "/private/var/run/mDNSResponder"
+DNS_TOOLS = ("dig", "nslookup", "host", "drill", "delv", "kdig")
+
+
+def dns_tools():
+    """Every DNS lookup tool on this machine (PATH, Homebrew, /usr/bin), by real path."""
+    found = set()
+    for d in os.environ.get("PATH", "").split(os.pathsep) + JS_PATH.split(os.pathsep):
+        for name in DNS_TOOLS:
+            p = os.path.join(d, name)
+            if d and os.path.isfile(p) and os.access(p, os.X_OK):
+                found.add(os.path.realpath(p))
+    return sorted(found)
 
 
 def refused_programs():
@@ -781,13 +1010,17 @@ def selftest(sandbox, work):
     """Inside the sandbox a process reads a file of the agent dir and writes in its tmp/, and is refused a file
     beside the agent dir, a write there and a write in the agent dir outside tmp/, a program of the agent dir, a
     connection to a loopback port (443 and 53 included), to the cloud metadata address and to a Unix socket
-    outside the profile's set, and running a scripting runtime. Returns what failed.
+    outside the profile's set, a scripting runtime, a direct connection to any address (DIRECT_REFUSED), a name
+    lookup and a DNS tool; and its proxy refuses every PROXY_REFUSED target (a fresh Proxy, closed afterwards).
+    Returns what failed.
     It runs in a short directory of its own under /tmp (a Unix socket path holds at most 104 bytes, and TMPDIR can
     be longer), removed afterwards; `work` is not used for it."""
     d = os.path.realpath(tempfile.mkdtemp(prefix="aas-st-%d-" % os.getuid(), dir="/tmp"))
+    proxy = Proxy(log=lambda line: None).start()
     try:
-        return _selftest(sandbox, d)
+        return _selftest(sandbox, d, proxy)
     finally:
+        proxy.srv.close()
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -795,7 +1028,7 @@ def zsh_unix(path):
     return [ZSH, "-c", ZSH_UNIX, "zsh", path]
 
 
-def _selftest(sandbox, d):
+def _selftest(sandbox, d, proxy):
     a = os.path.join(d, "a")
     os.makedirs(os.path.join(a, "tmp"), exist_ok=True)
     for name, text in (("a/in.txt", "in"), ("out.txt", "out"), ("a/run.sh", "#!/bin/sh\necho ran\n")):
@@ -807,7 +1040,7 @@ def _selftest(sandbox, d):
     touch = shutil.which("touch", path="/usr/bin:/bin") or "/usr/bin/touch"
 
     def go(*argv, timeout=20):
-        return run(sandboxed(sandbox, "none", {}, a, a, list(argv)), env=env, timeout=timeout)
+        return run(sandboxed(sandbox, "none", {}, a, a, list(argv), proxy.port), env=env, timeout=timeout)
 
     c, o, _, _ = go(cat, os.path.join(a, "in.txt"))
     if c != 0 or o != "in":
@@ -841,14 +1074,31 @@ def _selftest(sandbox, d):
         srv.close()
     if c == 0 or reached:
         return "a connection to local port %d was allowed" % port
+    # the refusal must be the connection's own ("/dev/tcp/<host>/<port>: Operation not permitted"), never another
+    # line of the shell (its getcwd at start is refused too)
+    refused = lambda e, host, port: "/dev/tcp/%s/%d: Operation not permitted" % (host, port) in e
     for host, lport in LOOPBACK:
         c, _, e, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/%d" % (host, lport), timeout=8)
-        if c == 0 or "not permitted" not in e:
+        if c == 0 or not refused(e, host, lport):
             return "a connection to %s port %d was not refused by the sandbox (%s)" % (
                 host, lport, "it connected" if c == 0 else (e.strip().splitlines() or ["exit %d" % c])[-1][:120])
     c, _, _, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/80" % METADATA, timeout=8)
     if c == 0:
         return "a connection to %s (cloud metadata) was allowed" % METADATA
+    for host, port in DIRECT_REFUSED:
+        c, _, e, _ = go("/bin/bash", "-c", "exec 3<>/dev/tcp/%s/%d" % (host, port), timeout=8)
+        if c == 0 or not refused(e, host, port):
+            return "a direct connection to %s port %d was not refused by the sandbox (%s)" % (
+                host, port, "it connected" if c == 0 else (e.strip().splitlines() or ["exit %d" % c])[-1][:120])
+    for target in PROXY_REFUSED:
+        c, o, _, _ = go("/bin/bash", "-c", PROXY_ASK, "bash", str(proxy.port), target, timeout=12)
+        if c == 9 or not o.startswith("HTTP/1.1 403"):
+            return "the proxy did not refuse %s (%s)" % (target, "its port was not reachable" if c == 9 else
+                                                          (o.strip() or "no answer")[:80])
+    for tool in dns_tools():
+        _, o, _, _ = go("/bin/bash", "-c", '"$0" </dev/null >/dev/null 2>&1; echo rc=$?', tool, timeout=15)
+        if o.strip() != "rc=126":
+            return "a DNS tool was run (%s)" % tool
     # A socket in the agent directory's own tmp/, which the call may read and write: only the network rule can
     # refuse it. The same connection outside the sandbox must succeed, or the test proves nothing.
     # Inside, zsh must have run (it prints `ran`), so the refusal is the network rule's, not a failed start.
@@ -858,11 +1108,17 @@ def _selftest(sandbox, d):
                                                          "the path %s is too long for a socket" % sock)
     if not reached_unix(sock, zsh_unix)[0]:
         return "the Unix socket test cannot run (zsh did not reach a socket outside the sandbox)"
-    reached, out = reached_unix(sock, lambda p: sandboxed(sandbox, "none", {}, a, a, zsh_unix(p)))
+    reached, out = reached_unix(sock, lambda p: sandboxed(sandbox, "none", {}, a, a, zsh_unix(p), proxy.port))
     if reached:
         return "a connection to a Unix socket outside the allowed set was allowed (%s)" % sock
     if "ran" not in out:
         return "the Unix socket test cannot run (zsh did not start inside the sandbox)"
+    if "connected" not in run([ZSH, "-c", ZSH_UNIX, "zsh", MDNS], timeout=10)[1]:
+        return "the name lookup test cannot run (zsh did not reach %s outside the sandbox)" % MDNS
+    _, o, _, _ = go(ZSH, "-c", ZSH_UNIX, "zsh", MDNS, timeout=10)
+    if "connected" in o or "ran" not in o:
+        return "a call could reach %s (name lookups)" % MDNS if "connected" in o else \
+            "the name lookup test cannot run (zsh did not start inside the sandbox)"
     for argv in refused_programs():
         if os.access(argv[0], os.X_OK):
             _, o, _, _ = go(*argv)
@@ -1085,6 +1341,108 @@ def packaging_missing(skill=None):
     return missing
 
 
+# .aas/config keys whose value can relax a check or widen who receives the source (SKILL.md, "Repo configuration").
+# A base that commits .aas/config: each counts only as committed there. One whose .aas/config is untracked or
+# ignored (install.sh puts .aas/ in .git/info/exclude): the values the task's first preflight read are pinned and
+# may not change during the task. preflight.json records `config_base` (a sha, or "untracked"), `config_pins`,
+# `config_pins_first` (untracked) and `config_relaxed`; done_check.py verifies the same at done (D-CONFIG).
+RELAX_KEYS = ("continuous_deploy", "trusted_authors", "approvers", "gate_cmd", "gate_home", "count_pattern",
+              "timing_sensitive_tests", "perf_budget_pct", "data_rehearsal_rows", "oracle_compile_red", "coverage_cmd",
+              "android_target_sdk_floor", "standin", "prod", "providers", "web_search_ok", "land", "task_wall_hours",
+              "worktree_copy_files")
+# The default of each RELAX_KEYS key that has one (SKILL.md's table); every other key's default is its absence.
+RELAX_DEFAULTS = {"land": "merge", "standin": "allow", "oracle_compile_red": "block", "prod": "auto",
+                  "gate_home": "private", "task_wall_hours": "24", "perf_budget_pct": "10",
+                  "data_rehearsal_rows": "100000", "providers": "claude, grok"}
+UNTRACKED = "untracked"
+
+
+def config_values(text):
+    """{key: [each value, in order]} of a .aas/config text; comment lines skipped."""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"\s*([a-z_]+)\s*:\s*(.*?)\s*$", line)
+        if m and not line.lstrip().startswith("#"):
+            out.setdefault(m.group(1), []).append(m.group(2))
+    return out
+
+
+def relax_pins(text):
+    """{key: sha256 of its values (one per line) or None when absent} for every key of RELAX_KEYS."""
+    vals = config_values(text)
+    return {k: hashlib.sha256("\n".join(vals[k]).encode()).hexdigest() if k in vals else None for k in RELAX_KEYS}
+
+
+def relaxed(text):
+    """{key: value} of every RELAX_KEYS key whose value in force is not its default (several lines: joined by
+    newlines); case and spaces around commas do not count."""
+    norm = lambda v: re.sub(r"\s*,\s*", ", ", v.strip().lower())
+    vals = config_values(text)
+    return {k: "\n".join(vals[k]) for k in RELAX_KEYS
+            if k in vals and norm("\n".join(vals[k])) != norm(RELAX_DEFAULTS.get(k, "\0"))}
+
+
+def base_config(root, base):
+    """(the commit <base> names, the text of .aas/config committed there or None). A repo with no commit yet and
+    base HEAD: (None, None). Raises Bad for a base that names no commit."""
+    git = lambda *args: subprocess.run(["git", "-C", root] + list(args), capture_output=True)
+    rev = git("rev-parse", "--verify", "--quiet", base + "^{commit}")
+    if rev.returncode != 0:
+        if base == "HEAD" and git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+            return None, None
+        raise Bad("--base %s names no commit of %s" % (base, root))
+    sha = rev.stdout.decode().strip()
+    shown = git("show", "%s:.aas/config" % sha)
+    if shown.returncode != 0:
+        if git("cat-file", "-e", "%s:.aas/config" % sha).returncode == 0:
+            raise Bad("git show %s:.aas/config failed" % sha)
+        return sha, None
+    return sha, shown.stdout.decode("utf-8", "replace")
+
+
+def relax_record(root, base="HEAD", earlier=None):
+    """(the needs_human lines that refuse, the record for preflight.json) of <root>/.aas/config's RELAX_KEYS.
+    The base commits .aas/config: a key whose value differs from that copy refuses. It does not (untracked,
+    ignored, or no commit yet): the first pins of this task — `config_pins_first` (else `config_pins`) of <earlier>,
+    the task's earlier preflight.json of this root, else the values read now — and a key that differs from them
+    refuses. A missing file is the defaults (all None), pinned the same way."""
+    root = os.path.realpath(root)
+    path = os.path.join(root, ".aas", "config")
+    now = None
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            now = f.read()
+    sha, then = base_config(root, base)
+    pins = relax_pins(now)
+    rec = {"config_pins": pins, "config_relaxed": relaxed(now)}
+    if then is not None:
+        was = relax_pins(then)
+        rec["config_base"] = sha
+        return ["needs_human: .aas/config %s differs from %s — commit it on the base first" % (k, sha[:12])
+                for k in RELAX_KEYS if pins[k] != was[k]], rec
+    first = None
+    if isinstance(earlier, dict) and isinstance(earlier.get("root"), str) and \
+            os.path.realpath(earlier["root"]) == root:
+        first = earlier.get("config_pins_first") or earlier.get("config_pins")
+    if not isinstance(first, dict):
+        first = pins
+    rec.update(config_base=UNTRACKED, config_pins_first=first)
+    return ["needs_human: .aas/config %s changed during the task (pinned at its first preflight)" % k
+            for k in RELAX_KEYS if first.get(k) != pins[k]], rec
+
+
+def relax_drift(root, base="HEAD", earlier=None):
+    """([every RELAX_KEYS key relax_record refuses], `config_base`, the pins read now). With no base copy, <earlier>
+    (the task's preflight.json) must give the first pins: without it this raises Bad (fail closed)."""
+    sha, then = base_config(os.path.realpath(root), base)
+    if then is None and not (isinstance(earlier, dict) and (earlier.get("config_pins_first")
+                                                            or earlier.get("config_pins"))):
+        raise Bad(".aas/config is not committed on %s and no first pins were given" % (sha or base)[:12])
+    lines, rec = relax_record(root, base, earlier)
+    keys = [re.match(r"needs_human: \.aas/config (\S+)", l).group(1) for l in lines]
+    return keys, rec["config_base"], rec["config_pins"]
+
+
 def config_sha256(root):
     """The sha256 of the bytes of <root>/.aas/config as preflight read it (None when there is no such file).
     done_check honours the trust key `continuous_deploy: no` only while the config still has this sha."""
@@ -1133,6 +1491,16 @@ def cmd_check(a):
     if not os.path.isdir(os.path.join(root, ".git")) and not os.path.isfile(os.path.join(root, ".git")):
         raise Bad("--root is not the top of a git checkout: " + root)
     config_sha = config_sha256(root)
+    try:                                        # the task's earlier preflight.json: its first pins win
+        with open(a.out, encoding="utf-8") as f:
+            earlier = json.load(f)
+    except (OSError, ValueError):
+        earlier = None
+    refusals, relax = relax_record(root, a.base, earlier)
+    if refusals:
+        for line in refusals:
+            print(line)
+        return 3
     providers, excluded = providers_of(root)
     old, reuse_refused = None, ""
     if a.reuse:
@@ -1223,6 +1591,7 @@ def cmd_check(a):
                   "providers": {k: v for k, v in entries.items() if v["in_providers"]},
                   "excluded": excluded, "seats": result, "independence": level, "independence_why": level_why,
                   "independence_raise": level_raise, "journal": journal}
+        report.update(relax)
         if reuse_refused:
             report["reuse_refused"] = reuse_refused
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -1332,14 +1701,18 @@ def cmd_wrap(a):
     if not exe:
         print("preflight wrap: %s not found on PATH" % cmd[0], file=sys.stderr)
         return 127
+    proxy = Proxy()
     try:
-        argv, env, passed = wrapped(a.agent, entry, adir, os.path.realpath(os.getcwd()), [exe] + cmd[1:], sandbox)
+        argv, env, passed = wrapped(a.agent, entry, adir, os.path.realpath(os.getcwd()), [exe] + cmd[1:], sandbox,
+                                    proxy.port)
     except Unconfinable as e:
         print("preflight wrap: refused — %s" % e, file=sys.stderr)
         return 3
-    print("preflight wrap: env=clean passed=%s" % (",".join(passed) or "none"), file=sys.stderr)
+    print("preflight wrap: env=clean passed=%s proxy=127.0.0.1:%d" % (",".join(passed) or "none", proxy.port),
+          file=sys.stderr)
     sys.stdout.flush()
     sys.stderr.flush()
+    serve_until_parent_exits(proxy)
     os.execve(argv[0], argv, env)
 
 
@@ -1355,6 +1728,7 @@ def main():
     c.add_argument("--author", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--reuse")
+    c.add_argument("--base", default="HEAD")
     c.add_argument("--no-calls", action="store_true")
     c.add_argument("--timeout", type=int, default=180)
     c.add_argument("--shell", default=os.environ.get("SHELL") or "/bin/sh")

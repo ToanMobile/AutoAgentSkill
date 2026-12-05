@@ -44,7 +44,7 @@ Evidence is `[ran]` only when it comes from a command run through `run_logged.py
 | `OBS` | A test or captured output showing the new logs and metrics, with sensitive fields masked | The diff adds a path that logs, or changes logs or metrics |
 | `SEC` | The tests for the refused cases | Always |
 | `MONEY` | The repeated-call, concurrent-request and rounding tests | Always |
-| `DEP` | The stack's audit tool; for a new dependency, also the stack's licence checker (DEP below) | Always |
+| `DEP` | A parsed scanner run and a licence log (DEP below) | Always |
 | `INFRA` | The read-only planner or renderer | Always |
 | `PRIV` | A test that each new personal-data field is covered by the account-deletion path and the data-export path | The diff adds a field that holds personal data |
 | `ROLLOUT` | The tests run with the flag off (the old behaviour, unchanged) and with it on; without a flag mechanism, the rollback rehearsal: the tests run on the revert of the change (`git revert --no-commit` in a temporary worktree) | Always |
@@ -163,8 +163,8 @@ The receipt lists every `prod-*` file with its sha256, and reviewers receive the
 
 - Before adding: can the standard library or code already in the repo do it.
 - A new dependency must be: still maintained, licensed compatibly with the repo, version-pinned and present in the lockfile, and free of known critical or high vulnerabilities in the pinned version.
-- Run the stack's audit tool (`cargo audit`, `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`…) and record the exit code; save the output as `$EV/prod-DEP-<n>.log`. A **new** dependency also gets the stack's licence checker (`cargo deny check licenses`, `license-checker --production --summary` when installed (never fetched with `npx`), `pip-licenses`, `go-licenses report`), saved as its own `prod-DEP-<n>.log`; a licence the repo's licence or its policy file does not allow means the dependency is not added. No licence checker on this machine: save the attempt as `$EV/prod-DEP-licence-unavailable.log` and write `needs_human: run a licence check for DEP-licence — <dependency>` (the form `done_check.py` pairs with that log); that line keeps the task `NOT DONE` until a human closes it, and the task is never auto-merged. An advisory of critical or high severity against the version you add means that version is not added: pick a fixed version or another approach.
-- **No audit tool on this machine is not a note, it is missing evidence.** Do not install a tool globally to get it. Save the failed attempt as `$EV/prod-DEP-unavailable.log` and write `needs_human: run a dependency audit for <manifest>`. This is not a failure to climb the ladder with: the gate computes a provisional result without the audit, and if the rest is `CLEAR` the review runs and the PR is opened; the report is `NOT DONE` and the change is never auto-merged (`gate.md` step 10; `unblock.md`, "Gate results that are not ladder cases"). Finish every other part of the task.
+- The scan and licence evidence are defined once, in `gate.md` §7, "Dependency audit": a known JSON scanner run through `run_logged.py`, saved as `$EV/prod-DEP-audit.log` and parsed (no parsed scan: the receipt is not `CLEAR` on `DEP`), and a licence log `$EV/prod-DEP-licence.log` or `$EV/prod-DEP-licence-unavailable.log` with `needs_human: licence review: <dependency>`. Never install a tool globally to get one. A licence the repo or its policy file does not allow, or a critical or high advisory against the version you add, means that version is not added.
+- A new dependency or a major bump (the receipt's `new dependencies:`) also needs `needs_human: approve dependency change: <list>`, closed only by a forge-verified approval (`handover.md`, "When `DONE` may be written"), and never auto-merges (§4).
 - Installing never runs a package's lifecycle scripts (`SKILL.md`, station 2). A dependency that cannot be tested without them is installed by a human (`needs_human:`), and that task is never auto-merged (`done_check.py` lists it in `merge_blockers`).
 - Lockfiles are produced by the package manager, never edited by hand (`handover.md`, Commits).
 - Clients: state the increase in package size.
@@ -221,7 +221,9 @@ Even when the repo sets `land: merge`, a task that matches any line below **stop
 - `ROLLOUT` without a default-off flag;
 - `PERF` measured only indicatively (`PERF: indicative` on the receipt, §2);
 - any change on a base that deploys continuously, or one where that is not confirmed;
-- an irreversible big decision (a `decision:` line with `class: big` and `reversible: no`).
+- an irreversible big decision (a `decision:` line with `class: big` and `reversible: no`);
+- a new dependency or a major version bump (`new_deps` on the receipt; merge blocker `M-DEP`, even when approved);
+- a push of the task branch that would deploy: `done_check.py push-check` before the first push finds a CI trigger for it that runs a deploy job, and the task stops with its `needs_human: push of <branch> deploys via <file> — <event>`.
 
 **Detected from the diff, not declared.** The conditional lines above are not taken from the plan's word. `gate_receipt.py` prints `merge risk: SEC <..>; DATA <..>; API <..>; ROLLOUT <..>; RELY <..>; OBS <..>`, each area `found <evidence path:line>`, `none` or `cannot tell` (the patterns: `gate.md` step 2, "Merge risk"). `found` or `cannot tell` for any area is a merge blocker, `merge risk <AREA>: <evidence>` (`done_check.py`); so is an area the plan marks `"promoted": true`, and `SEC` whenever it is active.
 

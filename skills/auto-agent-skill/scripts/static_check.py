@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Gate step 3: static checks on the lines a branch adds.
+"""Gate step 3: static checks on the lines a branch adds and removes.
 
 Usage: static_check.py <base-sha> [<head>] [--repo DIR] [--production-path PATH]... [--journal FILE] [--json]
 
 Reads `git diff -U0 <base> <head>` of the repository at --repo DIR (default:
 the current directory; from $ROOT pass the task worktree, "$WT") and reports
-rule hits on added lines only.
+rule hits on added lines; GUARD-001, SEC-001 and a removed Prisma model also
+on removed lines.
 Prints `production paths: <paths|none>`, then `RULE severity path:line` per
 finding, then one summary line; the matched text is never printed, so a
 secret does not end up in a log or receipt.
@@ -13,7 +14,26 @@ secret does not end up in a log or receipt.
 Rules: SEC-001 (critical) SEC-002 (critical; warn in a test file only for a
 fixture placeholder value)
 LAZY-001 (critical) ERR-001 (critical) ERR-UNWRAP (critical) DATA-002
-(critical) LOG-001 TEST-SKIP UI-001 ALLOW-001.
+(critical) GUARD-001 (critical) LOG-001 TEST-SKIP UI-001 ALLOW-001.
+
+Removed lines (a file on both sides; a deleted file's code went whole), as
+`RULE critical <base path>:<base line> removed=<kind>`: GUARD-001 for a
+production line holding a guard (removed_findings: `auth` an auth,
+permission, CSRF, TLS-verify, secure-cookie or rate-limit check, or an
+admin/owner/role test in a condition; `error` a catch/except/rescue, `if err
+!= nil`, throw/raise, an error return, finally/defer; `validation` validate,
+assert/require/check(, sanitize/escape, ValueError, IllegalArgument…;
+`unwrap` a None/nil/null test, if let/guard let, `?.`, `??`, ok-check,
+unwrap_or/orElse…) the diff does not replace: not the same code (whitespace
+aside) on an added line anywhere, not a guard of the same kind among the
+added lines of the same hunk, not the guard's own name (6 or more word
+characters) on an added line anywhere; a guard under a definition, or a
+decorator above one, that its hunk removes with no definition added is not
+counted, nor a stub (`raise NotImplementedError`, `todo!()` …). Test
+files, docs, comment lines skip it. SEC-001 `removed=secret`
+for a removed line holding a credential that no added line holds again (it
+stays in the history: rotate it), any file. A human sets either aside on the
+receipt (gate_receipt.py).
 
 DATA-002 (critical; expand/contract) is a migration step that loses or locks
 stored data, on a line the diff adds to a production file (not a test file,
@@ -42,7 +62,21 @@ not docs, not a comment line):
   DropTable) under the create rule above;
   Prisma: a model of a changed .prisma file that keeps fewer columns than on
   base (a scalar field removed or renamed, its @map changed), reported at
-  `model <Name> {`.
+  `model <Name> {`; a model of a changed or deleted .prisma file whose name
+  and table (`@@map`) no .prisma file of the head holds, reported at its base
+  line with `removed=model`;
+  a lock on a table that holds rows (not one the same file creates;
+  lock_changes): `ADD [COLUMN] c <type> … NOT NULL` with no DEFAULT,
+  identity or serial, on any engine; when the head names PostgreSQL
+  (is_postgres) also CREATE INDEX, DROP INDEX, REINDEX and REFRESH
+  MATERIALIZED VIEW without CONCURRENTLY, ADD FOREIGN KEY or CHECK without
+  NOT VALID, ADD UNIQUE or PRIMARY KEY without USING INDEX, ADD COLUMN with a
+  volatile DEFAULT or GENERATED … STORED, VACUUM FULL, CLUSTER, LOCK TABLE,
+  SET TABLESPACE, and in a migration file Rails add_index without
+  `algorithm: :concurrently`, add_foreign_key without `validate: false`,
+  add_column `null: false` without `default:`, Django AddIndex/AddConstraint,
+  Alembic create_index without postgresql_concurrently=True and add_column
+  nullable=False without server_default.
 The statement is read in the HEAD file (`ALTER TABLE t` on a context line
 counts for an added `DROP c`). No aaf:allow marker turns it off. A --json
 finding carries `names`, the table and column it changes. With --journal
@@ -303,8 +337,7 @@ def added_lines(base, head):
     `--- ` line and before that file's first hunk. Inside a hunk every line
     that starts with `+` is content, whatever follows the `+`.
     """
-    diff = git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-               "--src-prefix=a/", "--dst-prefix=b/", "-M", base, head, "--")
+    diff = diff_text(base, head)
     path, old, line_no, in_header, after_minus = None, None, 0, False, False
     for raw in diff.split("\n"):
         if raw.startswith("diff --git "):
@@ -327,6 +360,45 @@ def added_lines(base, head):
 
 
 OLD_PATH = {}  # new path -> path on the base (None for a new file), filled by added_lines()
+DIFFS = {}
+
+
+def diff_text(base, head):
+    """`git diff -U0 -M <base> <head>` of REPO, read once."""
+    key = (REPO, base, head)
+    if key not in DIFFS:
+        DIFFS[key] = git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                         "--src-prefix=a/", "--dst-prefix=b/", "-M", base, head, "--")
+    return DIFFS[key]
+
+
+def hunks(base, head):
+    """[(base path, head path, [(base line, text) removed], [(head line, text) added])], one per hunk of a file
+    that is on both sides (a deleted file's code went whole, a new file removes nothing)."""
+    found, old, new, current, in_header = [], None, None, None, False
+    for raw in diff_text(base, head).split("\n"):
+        if raw.startswith("diff --git "):
+            old, new, current, in_header = None, None, None, True
+        elif in_header and raw.startswith("--- "):
+            old = header_path(raw)
+        elif in_header and raw.startswith("+++ "):
+            new = header_path(raw)
+        elif raw.startswith("@@"):
+            in_header = False
+            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", raw)
+            current = None
+            if m and old and new:
+                current = (old, new, [], [], [int(m.group(1)), int(m.group(2))])
+                found.append(current)
+        elif in_header or current is None:
+            continue
+        elif raw.startswith("-"):
+            current[2].append((current[4][0], raw[1:].rstrip("\r")))
+            current[4][0] += 1
+        elif raw.startswith("+"):
+            current[3].append((current[4][1], raw[1:].rstrip("\r")))
+            current[4][1] += 1
+    return [h[:4] for h in found]
 
 
 def base_output_line(base, path, pattern, cache):
@@ -819,6 +891,90 @@ def sql_changes(text, stop=";", sql=True, created=frozenset(), base_valid=lambda
     return hits, valid
 
 
+# Lock risks (DATA-002 too): a statement that holds a long lock on a table that already has rows (not one the same
+# file creates). Any engine: `ADD [COLUMN] c <type> … NOT NULL` with no DEFAULT (fails on a table with rows, or
+# rewrites it). On PostgreSQL only: CREATE [UNIQUE] INDEX, DROP INDEX, REINDEX and REFRESH MATERIALIZED VIEW without
+# CONCURRENTLY; ADD … FOREIGN KEY or CHECK without NOT VALID; ADD UNIQUE / PRIMARY KEY without USING INDEX; ADD COLUMN
+# with a volatile DEFAULT or GENERATED … STORED (a table rewrite); VACUUM FULL, CLUSTER, LOCK TABLE, SET TABLESPACE.
+SQL_INDEX = re.compile(r"(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+" +
+                       SQL_IDENT + r")?\s+ON\s+(?:ONLY\s+)?(" + SQL_NAME + r")")
+CODE_INDEX = re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+" +
+                        SQL_IDENT + r")?\s+ON\s+(?:ONLY\s+)?(" + SQL_NAME + r")")
+PG_STATEMENT = re.compile(r"(?i)\b(?:DROP\s+INDEX|REINDEX(?:\s+\(\w+\))?\s+(?:INDEX|TABLE|SCHEMA|DATABASE))\b"
+                          r"(?!\s+CONCURRENTLY)|\bREFRESH\s+MATERIALIZED\s+VIEW\b(?!\s+CONCURRENTLY)|"
+                          r"\bVACUUM\s+(?:\(\s*)?FULL\b|\bCLUSTER\s+" + SQL_IDENT + r"|\bLOCK\s+TABLE\b")
+VOLATILE_DEFAULT = re.compile(r"(?i)\bDEFAULT\s+\(?\s*(?:random|gen_random_uuid|uuid_generate_v[14]|clock_timestamp|"
+                              r"timeofday|nextval)\s*\(|\bGENERATED\s+ALWAYS\s+AS\s*\(.*\bSTORED\b")
+FILLED = re.compile(r"(?i)\bDEFAULT\b|\bGENERATED\b|\bIDENTITY\b|\b(?:BIG|SMALL)?SERIAL\d?\b|\bAUTO_?INCREMENT\b")
+# Migration DSLs on PostgreSQL: Rails add_index without algorithm: :concurrently, add_foreign_key without validate:
+# false, add_column … null: false without default:; Django AddIndex / AddConstraint (not …Concurrently); Alembic
+# create_index without postgresql_concurrently=True, add_column(… nullable=False) without server_default.
+LOCK_CALLS = [
+    ((".rb",), re.compile(r"\badd_index\b(?![^\n]*algorithm:\s*:concurrently)|\badd_foreign_key\b(?![^\n]*validate:"
+                          r"\s*false)|\badd_column\b(?=[^\n]*null:\s*false)(?![^\n]*default:)"), True),
+    ((".py",), re.compile(r"\bmigrations\s*\.\s*Add(?:Index|Constraint)\s*\(|\bop\s*\.\s*create_index\s*\("
+                          r"(?![^)]*postgresql_concurrently\s*=\s*True)|\bop\s*\.\s*add_column\s*\((?=(?:[^()]|"
+                          r"\([^()]*\))*nullable\s*=\s*False)(?!(?:[^()]|\([^()]*\))*server_default)"), True),
+]
+
+
+def is_postgres(head, cache={}):
+    """True when the head names PostgreSQL in a config, manifest, schema or migration file (a `postgres` URL or
+    adapter, the `pg`/`psycopg`/`asyncpg`/`postgres` driver, a Prisma `provider = "postgresql"`) or a migration
+    uses CONCURRENTLY."""
+    key = (REPO, head)
+    if key not in cache:
+        done = subprocess.run(["git", "-C", REPO, "grep", "-l", "-I", "-i", "-E",
+                               r"postgres|psycopg|asyncpg|concurrently|\"pg\"|'pg'", head, "--",
+                               "*.yml", "*.yaml", "*.toml", "*.json", "*.prisma", ".env*", "*.env", "*.properties",
+                               "*.ini", "*.cfg", "*.conf", "Gemfile", "*.gemspec", "*.gradle", "*.gradle.kts",
+                               "pom.xml", "go.mod", "requirements*.txt", "Pipfile", "setup.py", "*.sql", "*.psql",
+                               "*.pgsql", "*.exs", "Cargo.toml", "*.csproj", "docker-compose*", "compose*"],
+                              capture_output=True)
+        cache[key] = bool(done.stdout.strip())
+    return cache[key]
+
+
+def lock_changes(text, stop, sql, created, postgres):
+    """{offset: names} of `text` (comments blanked) where a statement takes a long lock on a table that has rows:
+    the rules above; a table in `created` (the same file creates it) is empty and exempt."""
+    hits = {}
+    if postgres:
+        for m in (SQL_INDEX if sql else CODE_INDEX).finditer(text):
+            if bare_name(m.group(1)) not in created:
+                hits[m.start()] = {bare_name(m.group(1))}
+        for m in PG_STATEMENT.finditer(text):
+            if sql or m.group(0).isupper():
+                hits[m.start()] = set()
+    for alter in SQL_ALTER.finditer(text):
+        table = bare_name(alter.group(1))
+        if table in created:
+            continue
+        ends = [k for k in (text.find(ch, alter.end()) for ch in stop) if k >= 0]
+        body = text[alter.end():min(ends) if ends else len(text)]
+        for s0 in [0] + [k + 1 for k in _top_commas(body)]:
+            nxt = [k for k in _top_commas(body) if k >= s0]
+            clause = body[s0:nxt[0] if nxt else len(body)].strip()
+            add = re.match(r"(?i)ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|FOREIGN\b|CHECK\b|UNIQUE\b|"
+                           r"PRIMARY\b|INDEX\b|KEY\b)(" + SQL_IDENT + r")\s+\w", clause)
+            at = alter.end() + s0 + (len(body[s0:]) - len(body[s0:].lstrip()))
+            if add and re.search(r"(?i)\bNOT\s+NULL\b", clause) and not FILLED.search(clause):
+                hits[at] = {table, bare_name(add.group(1))}
+            elif not postgres:
+                continue
+            elif add and VOLATILE_DEFAULT.search(clause):
+                hits[at] = {table, bare_name(add.group(1))}
+            elif re.match(r"(?i)ADD\s+(?:CONSTRAINT\s+" + SQL_IDENT + r"\s+)?(?:FOREIGN\s+KEY|CHECK)\b", clause) and \
+                    not re.search(r"(?i)\bNOT\s+VALID\b", clause):
+                hits[at] = {table} | data_names(clause)
+            elif re.match(r"(?i)ADD\s+(?:CONSTRAINT\s+" + SQL_IDENT + r"\s+)?(?:UNIQUE|PRIMARY\s+KEY)\b", clause) and \
+                    not re.search(r"(?i)\bUSING\s+INDEX\b", clause):
+                hits[at] = {table}
+            elif re.match(r"(?i)SET\s+TABLESPACE\b", clause):
+                hits[at] = {table}
+    return hits
+
+
 def prisma_fields(text):
     """{model: ({column}, line of `model X {`, table)} of a Prisma schema: a field's column is its `@map("…")` or
     its name; a relation field (its type is a model of the schema, or it carries @relation) has no column; the
@@ -829,7 +985,7 @@ def prisma_fields(text):
             models.add(m.group(2))
         close = text.find("\n}", m.end())
         close = len(text) if close < 0 else close
-        blocks.append((m.group(1), m.group(2), text.count("\n", 0, m.start()) + 1, text[m.end():close]))
+        blocks.append((m.group(1), m.group(2), text.count("\n", 0, m.start(1)) + 1, text[m.end():close]))
     fields = {}
     for kind, name, line, body in blocks:
         if kind != "model":
@@ -854,7 +1010,8 @@ def show(rev, path):
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
 
 
-DATA_HINT = re.compile(r"(?i)drop|renam|remov|change|truncat|alter|modify|delete|nullable|type_|not\s+null|\btype\b")
+DATA_HINT = re.compile(r"(?i)drop|renam|remov|change|truncat|alter|modify|delete|nullable|type_|not\s+null|\btype\b|"
+                       r"index|constraint|foreign|add_column|vacuum|cluster|lock\s+table|refresh|tablespace")
 
 
 def _code(path, text):
@@ -942,6 +1099,17 @@ def data_changes(base, head, path, added):
     code = _code(path, text)
     created = created_tables(head, path, code)
     hits = sql_changes(code, ";" if sql else ";\"'`", sql, created, lambda: base_not_valid(base))[0]
+    postgres = is_postgres(head)
+    for at, names in lock_changes(code, ";" if sql else ";\"'`", sql, created, postgres).items():
+        hits.setdefault(at, set()).update(names)
+    if migration and postgres:
+        for exts, rx, _pg in LOCK_CALLS:
+            if low.endswith(exts):
+                for m in rx.finditer(code):
+                    seg = _call_segment(code, m.start(), m.end())
+                    names = data_names(seg)
+                    if not names & created:
+                        hits.setdefault(m.start(), set()).update(names)
     for rx in calls:
         for m in rx.finditer(code):
             hits.setdefault(m.start(), set()).update(data_names(_call_segment(code, m.start(), m.end())))
@@ -974,6 +1142,38 @@ def prisma_dropped(base, head, old_path, path):
                 names = {g.lower() for g in gone} | {model.lower(), new[model][2].lower(), old[model][2].lower()}
                 found.append((new[model][1], gone, names))
     return sorted(found)
+
+
+def prisma_models_removed(base, head, production):
+    """[(base path, base line of `model X {`, [columns], names)] for each model of a changed or deleted Prisma
+    schema of the base that no Prisma file of the head still holds: neither the model's name nor its table (its
+    `@@map`) is a model or table on head (a model moved to another file of a multi-file schema, or renamed with the
+    same `@@map`, keeps its table). `names`: the model, its table and its columns."""
+    raw = git("diff", "--name-status", "-z", "-M", base, head, "--").split("\0")
+    olds, i = [], 0
+    while i < len(raw) - 1:
+        status = raw[i]
+        if status[:1] in ("R", "C"):
+            old, i = raw[i + 1], i + 3
+        else:
+            old, i = raw[i + 1], i + 2
+        if status[:1] in ("M", "R", "D") and old.lower().endswith(".prisma") and not in_skip_dir(old) and \
+                not (is_test(old) and old not in production):
+            olds.append(old)
+    if not olds:
+        return []
+    kept = set()
+    for path in git("ls-tree", "-r", "--name-only", "-z", head).split("\0"):
+        if path.lower().endswith(".prisma") and not in_skip_dir(path) and not (is_test(path) and
+                                                                                 path not in production):
+            for model, (_cols, _line, table) in prisma_fields(show(head, path) or "").items():
+                kept |= {model.lower(), table.lower()}
+    found = []
+    for old in olds:
+        for model, (columns, line, table) in sorted(prisma_fields(show(base, old) or "").items()):
+            if model.lower() not in kept and table.lower() not in kept:
+                found.append((old, line, sorted(columns), {model.lower(), table.lower()} | {c.lower() for c in columns}))
+    return found
 
 
 EXPAND_REF = re.compile(r"^(?:PR\s*#(\d+)|#(\d+)|([a-z0-9][a-z0-9-]{0,39}))(?=\s|$)")
@@ -1187,6 +1387,126 @@ def ui_literal(text):
     return False
 
 
+# ---- GUARD-001 and SEC-001 on removed lines ------------------------------------------------------------------------
+# A guard a production line of the base held, by kind; the first pattern that matches the line's code names it.
+WEAK_AUTH = r"\b(?:current_?user|currentUser|is_?admin|isAdmin|is_?owner|isOwner|is_?authenticated|isAuthenticated|" \
+            r"is_?staff|is_?superuser|role|roles|permissions?|logged_?in|loggedIn|session)\b"
+GUARDS = [
+    ("auth", re.compile(
+        r"\b(?:login_required|permission_required|user_passes_test|staff_member_required|admin_required|"
+        r"require_?auth\w*|requireAuth\w*|requires_?auth\w*|require_?(?:user|admin|login|role)\w*|"
+        r"requireUser|requireAdmin|requireLogin|requireRole|authenticate\w*|ensure_?authenticated|"
+        r"ensureAuthenticated|ensure_?logged_?in|authori[sz]e\w*|Authori[sz]e\w*|PreAuthorize|PostAuthorize|Secured|"
+        r"RolesAllowed|has_?perm\w*|hasPermission|has_?role|hasRole|hasAuthority|hasAnyRole|check_?permission\w*|"
+        r"checkPermission\w*|policy_scope|verify_authenticity_token|protect_from_forgery|csrf\w*|Csrf\w*|"
+        r"verify_?jwt\w*|jwt_required|verify_?token\w*|verifyToken\w*|jwt\s*\.\s*verify|passport\s*\.\s*authenticate|"
+        r"rate_?limit\w*|rateLimit\w*|throttle\w*|verify\s*=\s*True|rejectUnauthorized\s*:\s*true|"
+        r"httpOnly\s*:\s*true|secure\s*:\s*true)\b")),
+    ("auth", re.compile(r"^\s*(?:if|unless|elif|elsif|else\s+if|guard|when|assert|require|abort|deny)\b.*" + WEAK_AUTH +
+                        r"|" + WEAK_AUTH + r".*\b(?:raise|throw|abort|deny|forbid\w*|401|403|Unauthori[sz]ed|"
+                        r"Forbidden)\b")),
+    ("error", re.compile(
+        r"\bcatch\b|\bexcept\b[^:]*:|\brescue\b|\bif\s+err\s*!=\s*nil\b|\.\s*catch\s*\(|\brecover\s*\(\s*\)|"
+        r"\bon_?[Ee]rror\b|\breturn\s+Err\s*\(|\breturn\b[^;\n]*,\s*err\b|\bthrow\b|\braise\b|\bpanic\s*\(|"
+        r"\bfinally\b|\bdefer\b")),
+    ("validation", re.compile(
+        r"\b(?:validat\w*|Validat\w*|assert\w*|precondition\w*|Precondition\w*|sanitiz\w*|Sanitiz\w*|"
+        r"escape\w*|htmlspecialchars|strip_tags|bleach|ValueError|TypeError|RangeError|IllegalArgument\w*|"
+        r"IllegalState\w*|ArgumentException|ArgumentNullException|ArgumentOutOfRange\w*|Invalid\w*|"
+        r"BadRequest\w*|UnprocessableEntity|safeParse|is_?valid|isValid|max_?length|maxLength|min_?length|minLength|"
+        r"allow_?list|allowlist|whitelist|requireNonNull|checkNotNull|checkArgument|checkState)\b|"
+        r"\b(?:require|check|assert)\s*\(|\bschema\s*\.\s*(?:parse|validate)\b")),
+    ("unwrap", re.compile(
+        r"\bif\s+let\b|\bguard\s+let\b|\bwhile\s+let\b|\?\?|\?\.|\?:|\bis\s+(?:not\s+)?None\b|"
+        r"[!=]==?\s*(?:null|nil|None|undefined)\b|\b(?:null|nil|undefined)\s*[!=]==?|\bunwrap_or\w*|\bok_or\w*|"
+        r"\bisPresent\b|\bisEmpty\b|\bifPresent\w*|\borElse\w*|\bgetOrElse\b|\bgetOrDefault\b|"
+        r",\s*ok\s*:?=|\bif\s*!?\s*ok\b|\blet\s+Some\b|\bNone\s*=>|\bletNotNull\b|\bhas_?key\b|"
+        r"\bhasOwnProperty\b")),
+]
+# A line that opens a definition: a guard inside a definition the same hunk removes went with its code.
+DEF_LINE = re.compile(
+    r"^\s*(?:(?:export|public|private|protected|internal|static|async|override|open|final|suspend|inline|"
+    r"pub(?:\s*\([^)]*\))?|unsafe|abstract|default|extern\s+\S+)\s+)*"
+    r"(?:def|function|fn|func|fun|class|struct|enum|impl|interface|trait|module|object|sub|procedure)\b|"
+    r"^\s*(?:[\w<>\[\],.?]+\s+)+\w+\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\{?\s*$|"
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)")
+DECORATOR = re.compile(r"^\s*(?:@|\[)\w")
+# A stub the change replaces is no guard: `raise NotImplementedError`, `todo!()`, UnsupportedOperationException …
+STUB = re.compile(r"(?i)NotImplemented|UnsupportedOperation|\btodo!|\bunimplemented!|not\s+(?:yet\s+)?implemented")
+
+
+def norm_code(path, text):
+    """The code of one line, string literals and comments blanked, all whitespace removed."""
+    return re.sub(r"\s+", "", code_only(path, text))
+
+
+def guard_of(path, text):
+    """(kind, token) of the first guard the line's code holds, or None. Strings and comments are not code; a name
+    in a decorator or annotation (`@login_required`, `[Authorize]`) counts."""
+    code = code_only(path, text)
+    if DECORATOR.match(text):
+        code = text
+    if STUB.search(text):
+        return None
+    for kind, rx in GUARDS:
+        m = rx.search(code)
+        if m:
+            return kind, m.group(0).strip()
+    return None
+
+
+def removed_findings(base, head, production):
+    """GUARD-001 (critical) for each removed production line that holds a guard (an auth or permission check, a
+    validation, an error branch, an unwrap guard) the diff does not replace; SEC-001 (critical) for each removed line
+    that holds a credential no added line holds again (still in the base's history: rotate it). Findings name the
+    base path and line, with `removed=<kind|secret>`.
+    Replaced: the same code (whitespace aside) is an added line anywhere in the diff (a move); an added line of the
+    same hunk holds a guard of the same kind (rewritten in place); the guard's name, when it is a word of 6 or more
+    characters (`login_required`, `validate_email`), is on an added line anywhere (moved into a helper or a
+    middleware). Not counted: a guard under a definition, or a decorator above one, that the same hunk removes
+    (the code it guarded went with it), test files (unless --production-path), docs, comment lines, lockfiles and
+    build directories (SEC-001 still reads those)."""
+    found = hunks(base, head)
+    added_code, added_text = set(), []
+    for _old, new, _rem, add in found:
+        for _n, text in add:
+            added_code.add(norm_code(new, text))
+            added_text.append(text)
+    added_all = "\n".join(added_text)
+    findings = []
+    for old, new, removed, added in found:
+        skip = in_skip_dir(old) or is_lockfile(old)
+        for n, text in removed:
+            if any(re.search(p, text) for p in SEC_001) and not any(
+                    m.group(0) in added_all for p in SEC_001 for m in re.finditer(p, text)):
+                findings.append({"rule": "SEC-001", "severity": "critical", "path": old, "line": n,
+                                 "removed": "secret"})
+        if skip or old.lower().endswith(DOC_EXT) or (is_test(old) and old not in production and
+                                                      new not in production):
+            continue
+        hunk_kinds = {g[0] for g in (guard_of(new, t) for _n, t in added if not is_comment(t)) if g}
+        # a definition this hunk removes and does not write again (no definition among its added lines)
+        def_gone = not any(DEF_LINE.search(code_only(new, t)) for _n, t in added)
+        gone_def = False
+        for k, (n, text) in enumerate(removed):
+            if is_comment(text) or not text.strip():
+                continue
+            if def_gone and DEF_LINE.search(code_only(old, text)) and norm_code(old, text) not in added_code:
+                gone_def = True
+            guard = guard_of(old, text)
+            if not guard:
+                continue
+            kind, token = guard
+            above_def = def_gone and DECORATOR.match(text) and any(
+                DEF_LINE.search(code_only(old, t)) and norm_code(old, t) not in added_code for _m, t in removed[k + 1:])
+            if gone_def or above_def or norm_code(old, text) in added_code or kind in hunk_kinds or (
+                    re.fullmatch(r"\w{6,}", token) and re.search(r"(?<!\w)" + re.escape(token) + r"(?!\w)",
+                                                                added_all)):
+                continue
+            findings.append({"rule": "GUARD-001", "severity": "critical", "path": old, "line": n, "removed": kind})
+    return findings
+
+
 class Unreadable(Exception):
     """--journal cannot be read (exit 1)."""
 
@@ -1226,6 +1546,7 @@ def check(base, head, production=frozenset()):
     base_files, rust_tests, unwrap_files = {}, {}, {}
     data_lines, data_hint = {}, set()  # DATA-002: path -> {added line numbers}; the paths worth reading
     OLD_PATH.clear()
+    DIFFS.clear()
     tokens = None   # the design-token files on head, read once when a UI file has an added line
 
     for path, line_no, text in added_lines(base, head):
@@ -1329,12 +1650,16 @@ def check(base, head, production=frozenset()):
         for line_no, names in sorted(data_changes(base, head, path, data_lines[path]).items()):
             findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no,
                              "names": sorted(names)})
+    findings += removed_findings(base, head, production)
     for path, old in sorted(OLD_PATH.items()):
         if old and path.lower().endswith(".prisma") and not (is_test(path) and path not in production) \
                 and not in_skip_dir(path):
             for line_no, columns, names in prisma_dropped(base, head, old, path):
                 findings.append({"rule": "DATA-002", "severity": "critical", "path": path, "line": line_no,
                                  "columns": columns, "names": sorted(names)})
+    for old, line_no, columns, names in prisma_models_removed(base, head, production):
+        findings.append({"rule": "DATA-002", "severity": "critical", "path": old, "line": line_no,
+                         "columns": columns, "names": sorted(names), "removed": "model"})
     return findings, suppressions
 
 
@@ -1396,6 +1721,8 @@ def main(argv):
                 tail = f" base={f['base_line']}"
             elif "expand" in f:
                 tail = f" expand={f['expand']}"
+            elif "removed" in f:
+                tail = f" removed={f['removed']}"
             print(f"{f['rule']} {f['severity']} {f['path']}:{f['line']}{tail}")
         for note in notes:
             print(note)
