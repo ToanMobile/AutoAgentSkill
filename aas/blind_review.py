@@ -24,7 +24,7 @@ from .sandbox import build_reviewer_sandbox_cmd, is_macos
 
 __all__ = [
     "AcStatus", "PROMOTE_RE", "ReviewFinding", "ReviewResult", "SeatResult",
-    "build_review_prompt", "extract_json_block", "prepare_clean_checkout",
+    "build_grok_cli_cmd", "build_review_prompt", "extract_json_block", "prepare_clean_checkout",
     "refresh_grok_token", "run_blind_review", "select_reviewers", "validate_seat_response",
 ]
 
@@ -196,7 +196,8 @@ def build_review_prompt(
         "5. EDGE_BUG: null/empty/bounds/off-by-one/race/deadlock/leak/unhandled exception.\n"
         "6. CALLERS_BROKEN: broken signature, import, contract, or caller.\n"
         "7. SECURITY_SECRET: exposed secret/token/credential, injection, traversal, or auth bypass.\n\n"
-        f"HOLDOUT TEST: {holdout_note}\n\n"
+        f"HOLDOUT TEST: {holdout_note}\n"
+        "TOOL BUDGET: The complete numbered diff is inline below. Only read surrounding repo files when strictly necessary (at most 5 tool calls), then emit the single JSON verdict immediately.\n\n"
         "OUTPUT: Reply with ONLY one JSON object with these 6 keys"
         + (" plus `prior_fixes` ({id: 'path:line verification'})" if prior_block else "")
         + ":\n"
@@ -529,6 +530,31 @@ def _resolve_claude_config_dir(repo: Path) -> str:
     return os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"))
 
 
+def build_grok_cli_cmd(
+    exe: str,
+    *,
+    effort: str,
+    real_home: str,
+    repo: str | Path,
+    prompt_file: str | Path,
+    diff_only: bool = False,
+    max_turns: int = 10,
+) -> list[str]:
+    """Build headless Grok CLI command with bounded turns and optional diff-only single-turn retry."""
+    use_diff_only = diff_only or effort == "diff-only"
+    tools = "" if use_diff_only else "read_file,grep,list_dir"
+    turns = "1" if use_diff_only else str(max(1, int(max_turns)))
+    reasoning = "medium" if use_diff_only else ("high" if effort == "high" else "medium")
+    return [
+        exe, "--permission-mode", "plan", "--tools", tools,
+        "--max-turns", turns,
+        "--disallowed-tools", _GROK_NO_ASK, "--no-subagents", "--no-memory",
+        "--disable-web-search", "--reasoning-effort", reasoning,
+        "--deny", f"Read({real_home}/**)", "--deny", f"Read({os.path.realpath(str(repo))}/**)",
+        "--prompt-file", str(prompt_file),
+    ]
+
+
 def _call_provider_sandboxed(
     provider: str, prompt: str, checkout_dir: Path, effort: str, *, repo: Path, agent_dir: Path, timeout_sec: int,
 ) -> str:
@@ -569,13 +595,10 @@ def _call_provider_sandboxed(
         ghome = tmp_dir / "grok-home"
         ghome.mkdir(exist_ok=True)
         env.update(_GROK_NO_MCP, GROK_HOME=str(ghome), GROK_AUTH_PATH=grok_auth)
-        cli_cmd = [
-            exe, "--permission-mode", "plan", "--tools", "read_file,grep,list_dir",
-            "--disallowed-tools", _GROK_NO_ASK, "--no-subagents", "--no-memory",
-            "--disable-web-search", "--reasoning-effort", "high" if effort == "high" else "medium",
-            "--deny", f"Read({real_home}/**)", "--deny", f"Read({os.path.realpath(str(repo))}/**)",
-            "--prompt-file", str(prompt_file),
-        ]
+        cli_cmd = build_grok_cli_cmd(
+            exe, effort=effort, real_home=real_home, repo=repo,
+            prompt_file=prompt_file, diff_only=(effort == "diff-only"),
+        )
     elif base == "antigravity":
         keychain = True
         settings = json.dumps({"permissions": {"allow": [f"read_file({checkout_dir}/**)"], "deny": _AGY_DENY}})
@@ -683,6 +706,15 @@ def run_blind_review(
             ):
                 retry_prompt = prompt + "\n\nIMPORTANT: Your previous response was not valid JSON. Output ONLY one raw JSON object matching the exact schema."
                 seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, retry_prompt, effort, checkout_dir)
+
+            if (
+                is_transport
+                and seat_name == "grok"
+                and "timed out" in seat.raw_error.lower()
+                and config.reviewer_fallback
+            ):
+                diff_only_prompt = prompt + "\n\nIMPORTANT: Tools are disabled for this retry. Review strictly from the inline numbered diff above and emit the single JSON verdict immediately."
+                seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, diff_only_prompt, "diff-only", checkout_dir)
 
             if is_transport and config.reviewer_fallback:
                 fb_name = (

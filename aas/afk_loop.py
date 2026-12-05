@@ -601,7 +601,14 @@ def summarize_metrics(metrics_path: str | Path) -> dict[str, Any]:
     total_sec = round(sum(float(r.get("elapsed_s", 0.0) or 0.0) for r in rows), 2)
     total_rounds = sum(int(r.get("rounds", 0) or 0) for r in rows)
     fail_stages: dict[str, int] = {}
+    by_mode: dict[str, int] = {}
+    by_repo: dict[str, int] = {}
     for r in rows:
+        mode = str(r.get("mode") or "afk")
+        by_mode[mode] = by_mode.get(mode, 0) + 1
+        repo_name = str(r.get("repo") or "").strip()
+        if repo_name:
+            by_repo[repo_name] = by_repo.get(repo_name, 0) + 1
         if r.get("ok") is not True:
             st = str(r.get("fail_stage") or r.get("status") or "unknown")
             fail_stages[st] = fail_stages.get(st, 0) + 1
@@ -616,16 +623,24 @@ def summarize_metrics(metrics_path: str | Path) -> dict[str, Any]:
         "avg_elapsed_s": round(total_sec / total, 1) if total else 0.0,
         "avg_rounds": round(total_rounds / total, 2) if total else 0.0,
         "fail_stages": fail_stages,
+        "by_mode": by_mode,
+        "by_repo": by_repo,
     }
 
 
 def format_metrics_report(summary: dict[str, Any]) -> str:
-    """Render a concise human-readable AFK telemetry report."""
+    """Render a concise human-readable AFK & verify telemetry report."""
     lines = [
-        f"AAS AFK Report — tasks: {summary['total']} | done: {summary['done']} ({summary['done_pct']}%) | blocked: {summary['blocked']}",
+        f"AAS Report — tasks: {summary['total']} | done: {summary['done']} ({summary['done_pct']}%) | blocked: {summary['blocked']}",
         f"Cost: total=${summary['total_usd']:.2f} | avg/task=${summary['avg_usd_per_task']:.2f} | avg/done=${summary['avg_usd_per_done']:.2f}",
         f"Speed: avg_elapsed={summary['avg_elapsed_s']}s | avg_rounds={summary['avg_rounds']}",
     ]
+    if summary.get("by_mode"):
+        modes = ", ".join(f"{k}={v}" for k, v in sorted(summary["by_mode"].items()))
+        lines.append(f"By mode: {modes}")
+    if summary.get("by_repo"):
+        repos = ", ".join(f"{k}={v}" for k, v in sorted(summary["by_repo"].items()))
+        lines.append(f"By repo: {repos}")
     if summary.get("fail_stages"):
         parts = ", ".join(f"{k}={v}" for k, v in sorted(summary["fail_stages"].items()))
         lines.append(f"Failures by stage: {parts}")

@@ -5,8 +5,10 @@ import argparse
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
+import time
 from typing import Any, Sequence
 
 from . import __version__
@@ -18,7 +20,22 @@ from .oracle import RunCmdFn, run_warm_oracle
 from .receipt import DEFAULT_HMAC_KEY_PATH, ensure_hmac_key, sign_receipt, write_receipt
 from .sandbox import selftest_author_sandbox, selftest_reviewer_sandbox
 
-__all__ = ["build_retry_feedback", "main", "run_selftest", "verify_task"]
+__all__ = ["build_retry_feedback", "compact_oracle_stage", "main", "run_selftest", "verify_task"]
+
+
+def compact_oracle_stage(oracle_stage: dict[str, Any], *, max_files: int = 20) -> dict[str, Any]:
+    """Keep exact JUnit counts and file_count while capping serialized XML path list to avoid 300KB+ receipts."""
+    out = dict(oracle_stage)
+    for key in ("head_junit", "red_junit"):
+        junit = out.get(key)
+        if isinstance(junit, dict):
+            files = junit.get("files")
+            if isinstance(files, list):
+                compacted = dict(junit)
+                compacted["file_count"] = int(junit.get("file_count") or len(files))
+                compacted["files"] = files[:max_files]
+                out[key] = compacted
+    return out
 
 
 def run_selftest(core_dir: str | Path | None = None) -> tuple[bool, dict[str, Any]]:
@@ -173,7 +190,7 @@ def verify_task(
             timeout_sec=cfg.round_timeout_sec,
             anti_flake=anti_flake, run_cmd_fn=run_cmd_fn,
         )
-        oracle_stage = asdict(oracle_res)
+        oracle_stage = compact_oracle_stage(asdict(oracle_res))
 
     # Step 4: Blind Cross-Provider Review
     if skip_review:
@@ -252,8 +269,39 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--prior-findings", default=None, help="Prior findings JSON file path or JSON array string")
     run.add_argument("--base-test-count", type=int, default=None, help="Minimum expected JUnit test count")
     run.add_argument("--no-anti-flake", action="store_true", help="Disable second oracle anti-flake rerun")
+    run.add_argument("--core-dir", default=None, help="Core dir for metrics.jsonl (default: $AAS_HOME or ~/.aas)")
+    run.add_argument("--no-metrics", action="store_true", help="Skip appending verify summary to metrics.jsonl")
     run.add_argument("--json", dest="as_json", action="store_true", help="Print full signed receipt as JSON")
     return parser
+
+
+def _append_verify_metric(core_dir: Path, signed: dict[str, Any], spec: str, elapsed_s: float) -> None:
+    stages = signed.get("stages") or {}
+    fail_stage = ""
+    if not signed.get("ok"):
+        for name in ("spec", "guard", "mobile_guard", "oracle", "blind_review"):
+            if not (stages.get(name) or {}).get("ok", True):
+                fail_stage = name
+                break
+    row = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "mode": "verify",
+        "repo": Path(str(signed.get("repo") or ".")).name,
+        "spec": str(spec),
+        "ok": bool(signed.get("ok")),
+        "status": "pass" if signed.get("ok") else "fail",
+        "fail_stage": fail_stage,
+        "findings_count": len(signed.get("findings") or []),
+        "rounds": 1,
+        "spent_usd": 0.0,
+        "elapsed_s": round(elapsed_s, 2),
+    }
+    try:
+        core_dir.mkdir(parents=True, exist_ok=True)
+        with open(core_dir / "metrics.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -275,12 +323,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: invalid --prior-findings: {exc}", file=sys.stderr)
         return 2
 
+    t0 = time.monotonic()
     signed = verify_task(
         args.repo, args.base, args.spec,
         config_path=args.config, expected_spec_sha=args.expected_spec_sha, head_ref=args.head,
         skip_review=args.skip_review, prior_findings=prior, base_test_count=args.base_test_count,
         anti_flake=not args.no_anti_flake, hmac_key_path=args.hmac_key, receipt_out=args.receipt_out,
     )
+    if not args.no_metrics:
+        core_root = Path(args.core_dir).expanduser() if args.core_dir else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
+        _append_verify_metric(core_root, signed, args.spec, time.monotonic() - t0)
     if args.as_json:
         print(json.dumps(signed, indent=2, sort_keys=True))
     else:

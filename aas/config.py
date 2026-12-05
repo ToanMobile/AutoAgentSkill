@@ -264,6 +264,25 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
     return RepoConfig(reviewer_retry_malformed=True, reviewer_fallback=True)
 
 
+def _main_repo_name(repo_path: Path) -> str | None:
+    """If repo_path is a git worktree, return the parent main repository directory name."""
+    dot_git = repo_path / ".git"
+    if not dot_git.is_file():
+        return None
+    try:
+        first = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    if not first.lower().startswith("gitdir:"):
+        return None
+    raw_dir = first.split(":", 1)[1].strip()
+    gitdir = Path(raw_dir) if Path(raw_dir).is_absolute() else (repo_path / raw_dir).resolve()
+    # Standard worktree layout: <main_repo>/.git/worktrees/<slot>
+    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return gitdir.parent.parent.parent.name
+    return None
+
+
 def resolve_repo_config(
     repo: str | Path,
     *,
@@ -279,9 +298,14 @@ def resolve_repo_config(
     except OSError:
         repo_name = repo_path.name
     core_root = Path(core_dir) if core_dir is not None else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
-    external_cfg = core_root / "repos" / repo_name / "verify.toml"
-    if external_cfg.is_file():
-        return load_config(external_cfg)
+    candidates = [repo_name]
+    parent_name = _main_repo_name(repo_path)
+    if parent_name and parent_name not in candidates:
+        candidates.append(parent_name)
+    for name in candidates:
+        external_cfg = core_root / "repos" / name / "verify.toml"
+        if external_cfg.is_file():
+            return load_config(external_cfg)
     in_repo_cfg = repo_path / "verify.toml"
     if in_repo_cfg.is_file():
         return load_config(in_repo_cfg)

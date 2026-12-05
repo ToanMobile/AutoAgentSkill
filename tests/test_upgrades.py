@@ -19,12 +19,13 @@ from aas.afk_loop import (
     record_metric,
     summarize_metrics,
 )
-from aas.blind_review import run_blind_review
-from aas.config import RepoConfig, load_spec
+from aas.blind_review import build_grok_cli_cmd, run_blind_review
+from aas.config import RepoConfig, load_spec, resolve_repo_config
 from aas.guard import run_guard
-from aas.oracle import CmdResult, run_warm_oracle
+from aas.oracle import CmdResult, JUnitSummary, run_warm_oracle, scope_gradle_test_cmd
 from aas.receipt import sign_receipt
 from aas.sandbox import build_author_sandbox_cmd, is_macos
+from aas.verify import compact_oracle_stage, main as verify_main
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -114,7 +115,7 @@ class TestReviewerResilienceAndFallback(unittest.TestCase):
             )
             res = run_blind_review(repo, base, spec, ["src/app.py"], {}, cfg, call_provider_fn=fake_call)
             self.assertTrue(res.ok)
-            self.assertEqual(seen, ["grok", "claude-adversarial"])
+            self.assertEqual(seen, ["grok", "grok", "claude-adversarial"])
             self.assertTrue(res.fallback_used)
             self.assertTrue(res.force_pr_only)
 
@@ -193,6 +194,165 @@ class TestAuthorOfflineSandboxAndMetrics(unittest.TestCase):
             report = format_metrics_report(summary)
             self.assertIn("done: 2 (66.7%)", report)
             self.assertIn("blind_review=1", report)
+
+    def test_grok_cli_max_turns_and_diff_only_retry_on_timeout(self) -> None:
+        cmd_tools = build_grok_cli_cmd(
+            "/usr/local/bin/grok", effort="high", real_home="/Users/x",
+            repo="/tmp/repo", prompt_file="/tmp/prompt.txt", diff_only=False,
+        )
+        self.assertIn("--max-turns", cmd_tools)
+        self.assertIn("read_file,grep,list_dir", cmd_tools)
+
+        cmd_diff_only = build_grok_cli_cmd(
+            "/usr/local/bin/grok", effort="high", real_home="/Users/x",
+            repo="/tmp/repo", prompt_file="/tmp/prompt.txt", diff_only=True,
+        )
+        self.assertIn("--max-turns", cmd_diff_only)
+        idx = cmd_diff_only.index("--tools")
+        self.assertEqual(cmd_diff_only[idx + 1], "")
+
+        with tempfile.TemporaryDirectory() as td:
+            repo, base = _make_repo(Path(td))
+            spec_p = Path(td) / "SPEC.md"
+            spec_p.write_text("# Task\n- AC-1: returns 2\n", encoding="utf-8")
+            spec = load_spec(spec_p)
+            guard = run_guard(repo, base, prod_roots=["src/"], test_roots=["tests/"])
+            calls: list[tuple[str, str]] = []
+
+            def fake_provider(prov: str, prompt: str, checkout: Path, effort: str) -> str:
+                calls.append((prov, effort))
+                if len(calls) == 1:
+                    raise RuntimeError("grok timed out after 480s")
+                return json.dumps({
+                    "verdict": "PASS",
+                    "diff_fingerprint": guard.diff_fingerprint,
+                    "files_checked": ["src/app.py"],
+                    "ac_matrix": [{"ac_id": "AC-1", "met": True, "evidence": "src/app.py:1"}],
+                    "findings": [],
+                })
+
+            cfg = RepoConfig(providers=["claude", "grok"], author_provider="claude", reviewer_fallback=True)
+            res = run_blind_review(
+                repo, base, spec, guard.prod_files, {"guard_ok": True}, cfg,
+                call_provider_fn=fake_provider,
+            )
+            self.assertTrue(res.ok, res.errors)
+            self.assertEqual(calls[0][0], "grok")
+            self.assertEqual(calls[1], ("grok", "diff-only"))
+            self.assertFalse(res.force_pr_only)
+
+    def test_scope_gradle_test_cmd_multi_module_and_root_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wt = Path(td) / "OfficeReader"
+            for rel in (
+                "settings.gradle.kts",
+                "gradlew",
+                "core/common/build.gradle.kts",
+                "core/data/build.gradle.kts",
+                "feature/tools/build.gradle.kts",
+            ):
+                p = wt / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("// stub\n", encoding="utf-8")
+
+            base_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"]
+            base_globs = ["**/build/test-results/**/*.xml"]
+
+            scoped_cmd, scoped_globs = scope_gradle_test_cmd(
+                wt, base_cmd, base_globs,
+                changed_files=[
+                    "core/common/src/main/Foo.kt",
+                    "core/data/src/test/BarTest.kt",
+                ],
+            )
+            self.assertEqual(
+                scoped_cmd,
+                ["./gradlew", ":core:common:testDebugUnitTest", ":core:data:testDebugUnitTest", "--rerun", "--no-daemon"],
+            )
+            self.assertEqual(
+                scoped_globs,
+                ["core/common/build/test-results/**/*.xml", "core/data/build/test-results/**/*.xml"],
+            )
+
+            # Root build file change -> keep full root test command
+            full_cmd, full_globs = scope_gradle_test_cmd(
+                wt, base_cmd, base_globs,
+                changed_files=["gradle/libs.versions.toml", "core/common/src/main/Foo.kt"],
+            )
+            self.assertEqual(full_cmd, base_cmd)
+            self.assertEqual(full_globs, base_globs)
+
+            # Already module-scoped command -> unchanged
+            explicit = ["./gradlew", ":app:testDebugUnitTest", "--no-daemon"]
+            ex_cmd, ex_globs = scope_gradle_test_cmd(wt, explicit, base_globs, changed_files=["core/common/src/main/Foo.kt"])
+            self.assertEqual(ex_cmd, explicit)
+            self.assertEqual(ex_globs, base_globs)
+
+    def test_resolve_repo_config_inherits_from_git_worktree_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_repo = root / "OfficeReader"
+            main_repo.mkdir()
+            _git(main_repo, "init")
+            _git(main_repo, "config", "user.email", "t@example.com")
+            _git(main_repo, "config", "user.name", "Test")
+            (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+            _git(main_repo, "add", ".")
+            _git(main_repo, "commit", "-m", "init")
+
+            wt = root / "OfficeReader-wt" / "pro-ads-pr1"
+            wt.parent.mkdir(parents=True)
+            _git(main_repo, "worktree", "add", "-b", "task/pr1", str(wt), "HEAD")
+
+            core = root / "aas-core"
+            cfg_dir = core / "repos" / "OfficeReader"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "verify.toml").write_text('stack = "android"\nmax_rounds = 4\n', encoding="utf-8")
+
+            resolved = resolve_repo_config(wt, core_dir=core)
+            self.assertEqual(resolved.stack, "android")
+            self.assertEqual(resolved.max_rounds, 4)
+
+    def test_verify_cli_records_metrics_and_compacts_junit_files(self) -> None:
+        # 1. Compaction caps JUnit XML file list while preserving exact file_count
+        big_files = [f"/repo/m{i}/TEST-{i}.xml" for i in range(150)]
+        oracle_stage = compact_oracle_stage({
+            "ok": True,
+            "red_proof": "behavioral",
+            "head_junit": {"tests": 1000, "failures": 0, "errors": 0, "skipped": 0, "files": big_files},
+            "red_junit": {"tests": 10, "failures": 1, "errors": 0, "skipped": 0, "files": big_files[:30]},
+            "errors": [],
+        })
+        self.assertEqual(oracle_stage["head_junit"]["file_count"], 150)
+        self.assertEqual(len(oracle_stage["head_junit"]["files"]), 20)
+        self.assertEqual(oracle_stage["red_junit"]["file_count"], 30)
+        self.assertEqual(len(oracle_stage["red_junit"]["files"]), 20)
+
+        # 2. verify.main writes telemetry entry to <core_dir>/metrics.jsonl
+        with tempfile.TemporaryDirectory() as td:
+            repo, base = _make_repo(Path(td))
+            (repo / "src" / "app.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
+            (repo / "tests" / "test_app.py").write_text(
+                "import unittest\nfrom src.app import add\nclass T(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(1, 2), 4)\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "real behavioral change")
+            spec_p = Path(td) / "SPEC.md"
+            spec_p.write_text("# Task\n- AC-1: returns a + b + 1\n", encoding="utf-8")
+            cfg_p = Path(td) / "verify.toml"
+            cfg_p.write_text('test_cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"]\n', encoding="utf-8")
+            core = Path(td) / "core"
+            rc = verify_main([
+                "run", "--repo", str(repo), "--base", base, "--spec", str(spec_p),
+                "--config", str(cfg_p), "--skip-review", "--no-anti-flake", "--core-dir", str(core),
+                "--hmac-key", str(core / ".hmac_key"),
+            ])
+            self.assertEqual(rc, 0)
+            summary = summarize_metrics(core / "metrics.jsonl")
+            self.assertEqual(summary["total"], 1)
+            self.assertEqual(summary["done"], 1)
+            self.assertEqual(summary["by_mode"].get("verify"), 1)
 
 
 if __name__ == "__main__":

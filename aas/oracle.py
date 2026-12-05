@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 __all__ = [
     "CmdResult", "JUnitSummary", "OracleResult",
     "apply_cache_bust", "collect_junit", "parse_junit_xml",
-    "run_cmd", "run_warm_oracle", "try_three_op_sabotage",
+    "run_cmd", "run_warm_oracle", "scope_gradle_test_cmd", "try_three_op_sabotage",
 ]
 
 RunCmdFn = Callable[..., Any]
@@ -244,6 +244,76 @@ def apply_cache_bust(cmd: list[str]) -> list[str]:
     return out
 
 
+_GRADLE_ROOT_BUILD_FILES = frozenset({
+    "settings.gradle", "settings.gradle.kts",
+    "build.gradle", "build.gradle.kts",
+    "gradle.properties", "gradle/libs.versions.toml",
+})
+
+
+def _find_gradle_subproject(worktree: Path, rel_path: str) -> str | None:
+    """Walk up from a changed file to find its nearest Gradle subproject relative path."""
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if norm in _GRADLE_ROOT_BUILD_FILES or norm.startswith(("buildSrc/", "gradle/")):
+        return None
+    parts = Path(norm).parts
+    for depth in range(len(parts) - 1, 0, -1):
+        cand_rel = "/".join(parts[:depth])
+        cand_dir = worktree / cand_rel
+        if (cand_dir / "build.gradle.kts").is_file() or (cand_dir / "build.gradle").is_file():
+            return cand_rel
+    return None
+
+
+def scope_gradle_test_cmd(
+    worktree: Path,
+    test_cmd: Sequence[str],
+    junit_globs: Sequence[str],
+    changed_files: Sequence[str],
+) -> tuple[list[str], list[str]]:
+    """Scope unqualified root Gradle test tasks to only changed subprojects in multi-module repos."""
+    cmd, globs = list(test_cmd), list(junit_globs)
+    if not cmd or not changed_files:
+        return cmd, globs
+    head = Path(cmd[0]).name.lower()
+    if head not in {"gradlew", "gradlew.bat", "gradle"}:
+        return cmd, globs
+    wt = Path(worktree)
+    if not ((wt / "settings.gradle.kts").is_file() or (wt / "settings.gradle").is_file()):
+        return cmd, globs
+    # Keep explicit module-scoped tasks untouched
+    if any((not tok.startswith("-")) and ":" in tok for tok in cmd[1:]):
+        return cmd, globs
+    task_indices = [i for i, tok in enumerate(cmd[1:], 1) if not tok.startswith("-")]
+    if not task_indices:
+        return cmd, globs
+    modules: set[str] = set()
+    for rel in changed_files:
+        mod = _find_gradle_subproject(wt, rel)
+        if mod is None:
+            return cmd, globs
+        modules.add(mod)
+    if not modules:
+        return cmd, globs
+    sorted_mods = sorted(modules)
+    scoped_cmd: list[str] = [cmd[0]]
+    for idx, tok in enumerate(cmd[1:], 1):
+        if idx in task_indices:
+            for mod in sorted_mods:
+                gradle_mod = ":" + mod.replace("/", ":")
+                scoped_cmd.append(f"{gradle_mod}:{tok}")
+        else:
+            scoped_cmd.append(tok)
+    scoped_globs: list[str] = []
+    for pat in globs:
+        if pat.startswith("**/build/test-results/"):
+            suffix = pat[len("**/"):]
+            scoped_globs.extend(f"{mod}/{suffix}" for mod in sorted_mods)
+        else:
+            scoped_globs.append(pat)
+    return scoped_cmd, scoped_globs
+
+
 def _clear_pyc(worktree: Path, rel_paths: Sequence[str]) -> None:
     """Remove stale .pyc files for modified/restored Python modules (prevents 1s mtime cache hits)."""
     for rel in rel_paths:
@@ -392,7 +462,8 @@ def run_warm_oracle(
 ) -> OracleResult:
     """Warm in-place oracle: HEAD green -> Red->Green proof (or 3-op sabotage) -> anti-flake rerun."""
     wt, runner, globs = Path(worktree), run_cmd_fn or run_cmd, list(junit_globs)
-    eff_test = apply_cache_bust(list(test_cmd)) if cache_bust else list(test_cmd)
+    scoped_test, globs = scope_gradle_test_cmd(wt, list(test_cmd), globs, [*prod_files, *test_files])
+    eff_test = apply_cache_bust(scoped_test) if cache_bust else scoped_test
     targeted = _parse_cmd(targeted_test_cmd)
     eff_red = (apply_cache_bust(targeted) if cache_bust else targeted) if targeted else eff_test
     head_junit: JUnitSummary | None = None
