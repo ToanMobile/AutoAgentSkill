@@ -1,261 +1,245 @@
 #!/usr/bin/env bash
-# AutoAgentSkill installer: copies the auto-agent-skill skill into a repository
-# (or into the user-level skill folders) so Claude Code, Grok CLI and
-# Antigravity CLI all load the same copy. Running it again updates what an
-# earlier run installed and never overwrites a copy that was edited by hand.
+# AAS-Lite Hardened global installer (~/.aas-lite)
+# Never copies 129k lines into target repos; optionally symlinks ONLY the tiny
+# ~150-line skills/aas-lite directory into ~/.claude/skills and ~/.agents/skills.
 set -euo pipefail
 
-NAME="auto-agent-skill"
-ARGS=("$@")
-SRC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$SRC_ROOT/skills/$NAME"
-STAMP=".aas-install"
-MARK_BEGIN="<!-- auto-agent-skill:begin -->"
-MARK_END="<!-- auto-agent-skill:end -->"
-HOOK_MARK="auto-agent-skill-reminder"
-
-REPO="" GLOBAL=0 LINK=0 ACTIVATE="" PULL=1 FORCE=0 UNINSTALL=0 DRY=0 HOSTS="claude,agents,agent"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_DIR="${AAS_LITE_HOME:-$HOME/.aas-lite}"
+SKILL_LINKS=("$HOME/.claude/skills/aas-lite" "$HOME/.agents/skills/aas-lite" "$HOME/.agent/skills/aas-lite")
+WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0
+REPOS=()
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [options]
-
-  (no option)        install into the git repository of the current directory.
-                     Already installed there: update it. The newest version of
-                     this checkout is pulled first (git pull --ff-only), then every
-                     installed copy is replaced; activation stays as the target has it
-  --repo <path>      install into that repository instead
-  --global           install into the user-level skill folders instead of a repo
-  --host <list>      repo folders to write, comma-separated: claude, agents, agent
-                     (default: claude,agents,agent)
-  --link             symlink to this checkout instead of copying (stays in sync)
-  --activate         add the always-on rule to CLAUDE.md / AGENTS.md / GEMINI.md and a
-                     Claude Code UserPromptSubmit reminder hook, so every session is
-                     told to follow the skill (default for a repo install)
-  --no-activate      copy the skill only; the agent uses it when the request matches
-                     its description or you type /auto-agent-skill (default with --global)
-  --no-pull          update from this checkout as it is, without pulling
-  --force            also replace or remove a copy that was edited by hand; the
-                     edited copy is moved to a backup folder and its path is printed
-  --uninstall        remove what this installer added
-  --dry-run          print what would happen, change nothing
-  -h, --help         this text
-
-Exit codes: 0 ok, 1 usage or environment error, 3 a copy edited by hand was left alone.
+Usage: ./install.sh [--link-skill] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
+  --link-skill    Symlink ONLY skills/aas-lite into ~/.claude/skills, ~/.agents/skills & ~/.agent/skills
+  --repo <path>   Register a repository in ~/.aas-lite/repos/<name>/ (verify.toml + queue/, outside author scope)
+  --clean-legacy  With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
+  --writable      Keep ~/.aas-lite/aas_lite writable (default: chmod -R a-w read-only)
+  --selftest      Run verify.py selftest after installing
+  --uninstall     Remove ~/.aas-lite and aas-lite skill symlinks
 EOF
 }
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo) [ $# -ge 2 ] || { echo "error: --repo needs a path" >&2; exit 1; }; REPO="$2"; shift 2 ;;
-    --host) [ $# -ge 2 ] || { echo "error: --host needs a list" >&2; exit 1; }; HOSTS="$2"; shift 2 ;;
-    --global) GLOBAL=1; shift ;;
-    --link) LINK=1; shift ;;
-    --activate) ACTIVATE=1; shift ;;
-    --no-activate) ACTIVATE=0; shift ;;
-    --uninstall) UNINSTALL=1; shift ;;
-    --no-pull) PULL=0; shift ;;
-    --force) FORCE=1; shift ;;
-    --dry-run) DRY=1; shift ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "error: unknown option: $1" >&2; usage >&2; exit 1 ;;
+    --writable)     WRITABLE=1 ;;
+    --uninstall)    UNINSTALL=1 ;;
+    --selftest)     SELFTEST=1 ;;
+    --link-skill)   LINK_SKILL=1 ;;
+    --clean-legacy) CLEAN_LEGACY=1 ;;
+    --repo)         shift; [[ $# -gt 0 ]] || { echo "error: --repo requires a path" >&2; exit 2; }; REPOS+=("$1") ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
+  shift
 done
 
-[ -f "$SRC/SKILL.md" ] || { echo "error: skill source not found at $SRC" >&2; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required" >&2; exit 1; }
-
-say() { printf '%s\n' "$*"; }
-run() { if [ "$DRY" = 1 ]; then say "  (dry-run) $*"; else "$@"; fi; }
-
-# SHA-256 in `<hex>  <name>` form: shasum (macOS, Perl) or sha256sum (coreutils, minimal Linux).
-# Both print the same line, so a stamp written with one matches a hash taken with the other.
-if command -v shasum >/dev/null 2>&1 && shasum -a 256 </dev/null >/dev/null 2>&1; then
-  SHA256="shasum -a 256"
-elif command -v sha256sum >/dev/null 2>&1; then
-  SHA256="sha256sum"
-else
-  echo "error: shasum or sha256sum is required" >&2; exit 1
-fi
-
-# Content hash of a skill folder, ignoring the install stamp.
-tree_hash() {
-  # $SHA256 is unquoted on purpose: "shasum -a 256" is a command and its arguments.
-  ( cd "$1" && find . -type f ! -name "$STAMP" ! -name '.DS_Store' ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z \
-      | xargs -0 $SHA256 | $SHA256 | cut -d' ' -f1 )
-}
-
-SKIPPED=0
-
-# Is this copy as the installer wrote it? A copy with other content was edited
-# by hand (or was not written by this installer).
-untouched() {
-  [ "$(tree_hash "$1")" = "$(cat "$1/$STAMP" 2>/dev/null || true)" ]
-}
-
-# Remove one installed copy. A hand-edited one is moved to a backup folder, so
-# --force never destroys work.
-remove_one() {
-  local dest="$1" keep
-  if [ -L "$dest" ]; then run rm "$dest"; return; fi
-  if ! untouched "$dest"; then
-    if [ "$DRY" = 1 ]; then say "  (dry-run) move the hand-edited $dest to a backup folder"; return; fi
-    keep="$(mktemp -d "${TMPDIR:-/tmp}/aas-edited.XXXXXX")"
-    mv "$dest" "$keep/"
-    say "! $dest was edited by hand; that copy is kept at $keep/$NAME"
-    return
-  fi
-  run rm -rf "$dest"
-}
-
-install_one() {
-  local dest="$1" want again=""
-  want="$(tree_hash "$SRC")"
-  if [ -L "$dest" ]; then
-    if [ "$LINK" = 1 ] && [ "$(readlink "$dest")" = "$SRC" ]; then say "= $dest (link, up to date)"; return; fi
-    remove_one "$dest"; again=" (updated)"
-  elif [ -d "$dest" ]; then
-    if [ "$LINK" = 0 ] && [ "$(tree_hash "$dest")" = "$want" ]; then say "= $dest (up to date)"; return; fi
-    if ! untouched "$dest" && [ "$FORCE" = 0 ]; then
-      say "! $dest was edited by hand; left alone (--force replaces it and keeps your copy in a backup folder)"; SKIPPED=1; return
-    fi
-    remove_one "$dest"; again=" (updated)"
-  elif [ -e "$dest" ]; then
-    say "! $dest exists and is not a folder; left alone"; SKIPPED=1; return
-  fi
-  run mkdir -p "$(dirname "$dest")"
-  if [ "$LINK" = 1 ]; then
-    run ln -s "$SRC" "$dest"; say "+ $dest -> $SRC$again"
-  else
-    run cp -R "$SRC" "$dest"
-    # Caches and Finder files are not part of the skill.
-    [ "$DRY" = 1 ] || { find "$dest" -type d -name '__pycache__' -prune -exec rm -rf {} + ; find "$dest" -type f \( -name '.DS_Store' -o -name '*.pyc' \) -delete; }
-    [ "$DRY" = 1 ] || printf '%s\n' "$want" > "$dest/$STAMP"
-    say "+ $dest$again"
-  fi
-}
-
-uninstall_one() {
-  local dest="$1"
-  [ -L "$dest" ] || [ -d "$dest" ] || return 0
-  if [ ! -L "$dest" ] && ! untouched "$dest" && [ "$FORCE" = 0 ]; then
-    say "! $dest was edited by hand; left alone (--force removes it and keeps your copy in a backup folder)"; SKIPPED=1; return
-  fi
-  remove_one "$dest"; say "- $dest"
-  # Drop the folders this installer created, if nothing else lives in them.
-  [ "$DRY" = 1 ] || { rmdir "$(dirname "$dest")" 2>/dev/null && rmdir "$(dirname "$(dirname "$dest")")" 2>/dev/null; } || true
-}
-
-# Add, refresh or remove the marked rule block in one instruction file.
-rule_block() {
-  local file="$1" mode="$2" skill_path="$3"
-  [ "$DRY" = 1 ] && { say "  (dry-run) $mode rule block in $file"; return; }
-  python3 "$SRC_ROOT/lib/rule_block.py" "$file" "$mode" "$MARK_BEGIN" "$MARK_END" "$skill_path"
-  say "$( [ "$mode" = remove ] && echo '-' || echo '+' ) rule block: $file"
-}
-
-# Add or remove the Claude Code UserPromptSubmit reminder in a settings.json.
-claude_hook() {
-  local file="$1" mode="$2"
-  [ "$DRY" = 1 ] && { say "  (dry-run) $mode reminder hook in $file"; return; }
-  python3 "$SRC_ROOT/lib/claude_hook.py" "$file" "$mode" "$HOOK_MARK"
-  say "$( [ "$mode" = remove ] && echo '-' || echo '+' ) reminder hook: $file"
-}
-
-DESTS=() RULE_FILES=() HOOK_FILE="" SKILL_HINT=""
-
-if [ "$GLOBAL" = 1 ]; then
-  [ -z "$REPO" ] || { echo "error: use either --global or --repo" >&2; exit 1; }
-  CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  DESTS+=("$CLAUDE_HOME/skills/$NAME")
-  [ "$CLAUDE_HOME" = "$HOME/.claude" ] || [ ! -d "$HOME/.claude" ] || DESTS+=("$HOME/.claude/skills/$NAME")
-  DESTS+=("$HOME/.agents/skills/$NAME")
-  [ ! -d "$HOME/.gemini" ] || DESTS+=("$HOME/.gemini/config/skills/$NAME")
-  RULE_FILES+=("$CLAUDE_HOME/CLAUDE.md")
-  [ ! -d "$HOME/.gemini" ] || RULE_FILES+=("$HOME/.gemini/GEMINI.md")
-  HOOK_FILE="$CLAUDE_HOME/settings.json"
-  SKILL_HINT="~/.agents/skills/$NAME"
-  say "Target: user-level skill folders"
-else
-  REPO="${REPO:-$PWD}"
-  ROOT="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" || { echo "error: $REPO is not inside a git repository" >&2; exit 1; }
-  IFS=',' read -r -a HOST_LIST <<< "$HOSTS"
-  for host in "${HOST_LIST[@]}"; do
-    case "$host" in
-      claude) DESTS+=("$ROOT/.claude/skills/$NAME") ;;
-      agents) DESTS+=("$ROOT/.agents/skills/$NAME") ;;
-      agent)  DESTS+=("$ROOT/.agent/skills/$NAME") ;;
-      *) echo "error: unknown host '$host' (use claude, agents, agent)" >&2; exit 1 ;;
-    esac
-  done
-  RULE_FILES+=("$ROOT/CLAUDE.md" "$ROOT/AGENTS.md")
-  [ ! -f "$ROOT/GEMINI.md" ] || RULE_FILES+=("$ROOT/GEMINI.md")
-  HOOK_FILE="$ROOT/.claude/settings.json"
-  SKILL_HINT=".agents/skills/$NAME"
-  case ",$HOSTS," in *,agents,*) ;; *) SKILL_HINT="${DESTS[0]#"$ROOT"/}" ;; esac
-  say "Target: $ROOT"
-fi
-
-INSTALLED=0
-for dest in "${DESTS[@]}"; do if [ -e "$dest" ] || [ -L "$dest" ]; then INSTALLED=1; fi; done
-
-# Already installed: this run is an update, so get the newest version of this
-# checkout first. A pull that fails (no network, no upstream, local changes in
-# the way) is not fatal: the version that is here gets installed.
-if [ "$INSTALLED" = 1 ] && [ "$UNINSTALL" = 0 ] && [ "$PULL" = 1 ] && git -C "$SRC_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-  if [ "$DRY" = 1 ]; then
-    say "  (dry-run) git -C $SRC_ROOT pull --ff-only"
-  else
-    before="$(git -C "$SRC_ROOT" rev-parse HEAD 2>/dev/null || true)"
-    if git -C "$SRC_ROOT" pull --ff-only --quiet 2>/dev/null; then
-      if [ "$(git -C "$SRC_ROOT" rev-parse HEAD)" != "$before" ]; then
-        say "Pulled a newer version of $SRC_ROOT."
-        # This script may have changed too: run the new one.
-        exec bash "$SRC_ROOT/install.sh" ${ARGS[@]+"${ARGS[@]}"} --no-pull
+if [[ "$UNINSTALL" -eq 1 ]]; then
+  for link in "${SKILL_LINKS[@]}"; do
+    if [[ -L "$link" ]]; then
+      target="$(readlink "$link" || true)"
+      if [[ "$target" == "$INSTALL_DIR"* || "$target" == *"/skills/aas-lite" ]]; then
+        rm -f "$link" && echo "Removed symlink: $link"
       fi
-    else
-      say "! could not pull a newer version (no network, no upstream, or local changes in the way); updating from this checkout as it is"
     fi
-  fi
-fi
-
-# Activation when neither --activate nor --no-activate was given: an update keeps
-# what the target has; a new repo install activates; a user-level install touches
-# every repository on the machine, so there it stays opt-in.
-if [ -z "$ACTIVATE" ]; then
-  ACTIVATE=0
-  if [ "$INSTALLED" = 1 ]; then
-    for file in "${RULE_FILES[@]}"; do
-      if [ -f "$file" ] && grep -qF "$MARK_BEGIN" "$file"; then ACTIVATE=1; fi
-    done
-    if [ -f "$HOOK_FILE" ] && grep -qF "$HOOK_MARK" "$HOOK_FILE"; then ACTIVATE=1; fi
-  elif [ "$GLOBAL" = 0 ]; then
-    ACTIVATE=1
-  fi
-fi
-
-# What an earlier run added to the instruction files and the settings file.
-deactivate() {
-  local file
-  for file in "${RULE_FILES[@]}"; do
-    if [ -f "$file" ] && grep -qF "$MARK_BEGIN" "$file"; then rule_block "$file" remove "$SKILL_HINT"; fi
   done
-  if [ -f "$HOOK_FILE" ] && grep -qF "$HOOK_MARK" "$HOOK_FILE"; then claude_hook "$HOOK_FILE" remove; fi
-}
-
-if [ "$UNINSTALL" = 1 ]; then
-  for dest in "${DESTS[@]}"; do uninstall_one "$dest"; done
-  deactivate
-else
-  for dest in "${DESTS[@]}"; do install_one "$dest"; done
-  if [ "$ACTIVATE" = 1 ]; then
-    for file in "${RULE_FILES[@]}"; do rule_block "$file" add "$SKILL_HINT"; done
-    claude_hook "$HOOK_FILE" add
-  else
-    deactivate
-    say "Not activated: the agent uses the skill only when the request matches it or you type /$NAME. Run again with --activate to tell every session."
+  if [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" || "$INSTALL_DIR" == "$HOME" ]]; then
+    echo "error: refusing to remove unsafe INSTALL_DIR='$INSTALL_DIR'" >&2; exit 1
   fi
+  if [[ -d "$INSTALL_DIR" ]]; then
+    chmod -R u+w "$INSTALL_DIR" 2>/dev/null || true
+    rm -rf "$INSTALL_DIR"
+    echo "Removed $INSTALL_DIR"
+  else
+    echo "Nothing to remove: $INSTALL_DIR does not exist"
+  fi
+  exit 0
 fi
 
-if [ "$SKIPPED" = 1 ]; then exit 3; fi
-say "Done. Version $(cat "$SRC_ROOT/VERSION" 2>/dev/null || echo unknown)."
+if [[ ! -d "$SCRIPT_DIR/aas_lite" || ! -f "$SCRIPT_DIR/skills/aas-lite/SKILL.md" ]]; then
+  echo "error: run install.sh from the AutoAgentSkill-lite repository root" >&2; exit 1
+fi
+
+mkdir -p "$INSTALL_DIR/skills"
+for sub in aas_lite skills/aas-lite; do
+  if [[ -d "$INSTALL_DIR/$sub" ]]; then
+    chmod -R u+w "$INSTALL_DIR/$sub" 2>/dev/null || true
+    rm -rf "$INSTALL_DIR/$sub"
+  fi
+done
+
+cp -R "$SCRIPT_DIR/aas_lite" "$INSTALL_DIR/aas_lite"
+find "$INSTALL_DIR/aas_lite" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "$INSTALL_DIR/aas_lite" -type f -name "*.pyc" -delete 2>/dev/null || true
+cp -R "$SCRIPT_DIR/skills/aas-lite" "$INSTALL_DIR/skills/aas-lite"
+for f in VERSION verify.toml.example verify.py afk_loop.py; do
+  [[ -f "$SCRIPT_DIR/$f" ]] && cp "$SCRIPT_DIR/$f" "$INSTALL_DIR/$f"
+done
+
+HMAC_KEY="$INSTALL_DIR/.hmac_key"
+if [[ ! -f "$HMAC_KEY" ]]; then
+  python3 -B -c '
+import os, secrets, sys
+p = sys.argv[1]
+fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "wb") as fh: fh.write(secrets.token_bytes(32))
+except BaseException:
+    try: os.unlink(p)
+    except OSError: pass
+    raise
+' "$HMAC_KEY"
+  echo "Created HMAC key: $HMAC_KEY (mode 600)"
+else
+  chmod 600 "$HMAC_KEY"
+  echo "Kept existing HMAC key: $HMAC_KEY (mode 600)"
+fi
+
+if [[ "$WRITABLE" -eq 0 ]]; then
+  chmod -R a-w "$INSTALL_DIR/aas_lite"
+  LOCK_STATUS="read-only (a-w)"
+else
+  LOCK_STATUS="writable (--writable)"
+fi
+
+if [[ "$LINK_SKILL" -eq 1 ]]; then
+  for link in "${SKILL_LINKS[@]}"; do
+    mkdir -p "$(dirname "$link")"
+    if [[ -e "$link" && ! -L "$link" ]]; then
+      echo "error: $link exists and is not a symlink; remove it manually first" >&2; exit 1
+    fi
+    ln -sfn "$INSTALL_DIR/skills/aas-lite" "$link"
+    echo "Linked skill: $link -> $INSTALL_DIR/skills/aas-lite"
+  done
+fi
+
+VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
+echo "Installed AAS-Lite Hardened v$VER into $INSTALL_DIR [$LOCK_STATUS]"
+
+if [[ "${#REPOS[@]}" -gt 0 ]]; then
+  for rpath in "${REPOS[@]}"; do
+    rreal="$(cd "$rpath" 2>/dev/null && pwd -P)" || { echo "error: repo not found: $rpath" >&2; exit 1; }
+    rname="$(basename "$rreal")"
+    rcfg_dir="$INSTALL_DIR/repos/$rname"
+    mkdir -p "$rcfg_dir/queue"
+    python3 -B - "$rreal" "$rcfg_dir/verify.toml" "$CLEAN_LEGACY" <<'PY'
+import json, os, shutil, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+cfg_out = Path(sys.argv[2])
+clean_legacy = sys.argv[3] == "1"
+
+# Detect stack
+if (repo / "Assets").is_dir() and (repo / "ProjectSettings").is_dir():
+    stack = "unity"
+    prod_roots = ["Assets/"]
+    test_roots = ["Assets/Tests/", "Assets/Editor/Tests/"]
+    cow_dirs = ["Library", ".claude/settings.local.json"]
+    test_cmd = []
+    junit_globs = ["test-results/*.xml"]
+    heavy = True
+    finos = False
+elif (repo / "gradlew").is_file() or any(repo.glob("*/gradlew")):
+    stack = "android"
+    prod_roots = ["app/src/main/", "core/", "feature/", "shared/src/"]
+    test_roots = ["app/src/test/", "src/test/"]
+    cow_dirs = [".gradle", "local.properties", "build", ".claude/settings.local.json"]
+    if (repo / "CarConnect" / "gradlew").is_file():
+        cow_dirs.extend(["CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/build", "CarConnect/app/build", "CarConnect/app/libs", "shared/build"])
+    test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo / "gradlew").is_file() else []
+    junit_globs = ["**/build/test-results/**/*.xml"]
+    heavy = True
+    finos = False
+elif (repo / "package.json").is_file() or "finos" in str(repo).lower():
+    stack = "web"
+    prod_roots = ["src/", "app/"]
+    test_roots = ["tests/", "__tests__/"]
+    cow_dirs = ["node_modules", ".claude/settings.local.json"]
+    test_cmd = ["npm", "test"] if (repo / "package.json").is_file() else []
+    junit_globs = ["test-results/*.xml"]
+    heavy = False
+    finos = "finos" in str(repo).lower()
+else:
+    stack = "auto"
+    prod_roots = ["src/"]
+    test_roots = ["tests/"]
+    cow_dirs = [".claude/settings.local.json"]
+    test_cmd = []
+    junit_globs = []
+    heavy = False
+    finos = False
+
+if not cfg_out.exists():
+    toml_lines = [
+        f'# AAS-Lite Hardened v1.0.0 immutable repo config for {repo.name}',
+        f'# Stored outside author write scope: {cfg_out}',
+        f'stack = "{stack}"',
+        f'land_mode = "pr"',
+        f'finos_mode = {"true" if finos else "false"}',
+        f'heavy_build = {"true" if heavy else "false"}',
+        f'providers = ["claude", "grok"]',
+        f'author_provider = "claude"',
+        f'reviewer_timeout_sec = 480',
+        f'reviewer_retry_malformed = true',
+        f'reviewer_fallback = true',
+        f'max_skipped_tests = 0',
+        f'prod_roots = {json.dumps(prod_roots)}',
+        f'test_roots = {json.dumps(test_roots)}',
+        f'cow_dirs = {json.dumps(cow_dirs)}',
+        f'test_cmd = {json.dumps(test_cmd)}',
+        f'junit_xml_globs = {json.dumps(junit_globs)}',
+        "",
+    ]
+    cfg_out.write_text("\n".join(toml_lines), encoding="utf-8")
+    print(f"Registered repo [{stack}]: {repo.name} -> {cfg_out}")
+else:
+    print(f"Kept existing repo config: {cfg_out}")
+
+if clean_legacy:
+    removed = []
+    for rel in (".claude/skills/auto-agent-skill", ".agents/skills/auto-agent-skill", ".agent/skills/auto-agent-skill"):
+        p = repo / rel
+        if p.exists() or p.is_symlink():
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+            removed.append(rel)
+    settings_p = repo / ".claude" / "settings.json"
+    if settings_p.is_file():
+        try:
+            data = json.loads(settings_p.read_text(encoding="utf-8"))
+            ups = (data.get("hooks") or {}).get("UserPromptSubmit")
+            if isinstance(ups, list):
+                new_ups = [
+                    item for item in ups
+                    if "auto-agent-skill-reminder" not in json.dumps(item)
+                ]
+                if len(new_ups) != len(ups):
+                    if new_ups:
+                        data["hooks"]["UserPromptSubmit"] = new_ups
+                    else:
+                        data["hooks"].pop("UserPromptSubmit", None)
+                        if not data["hooks"]:
+                            data.pop("hooks", None)
+                    settings_p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    removed.append(".claude/settings.json[auto-agent-skill-reminder]")
+        except (OSError, ValueError):
+            pass
+    if removed:
+        print(f"  Cleaned legacy v0.11.1 in {repo.name}: {', '.join(removed)}")
+PY
+  done
+fi
+
+if [[ "$SELFTEST" -eq 1 ]]; then
+  echo "Running verifier selftest..."
+  if [[ -f "$INSTALL_DIR/aas_lite/verify.py" ]]; then
+    PYTHONPATH="$INSTALL_DIR" python3 -B -m aas_lite.verify selftest
+  elif [[ -f "$INSTALL_DIR/verify.py" ]]; then
+    PYTHONPATH="$INSTALL_DIR" python3 -B "$INSTALL_DIR/verify.py" selftest
+  else
+    PYTHONPATH="$INSTALL_DIR" python3 -B -c "from aas_lite.sandbox import run_sandbox_selftests; ok, msgs = run_sandbox_selftests(); print('\n'.join(msgs)); raise SystemExit(0 if ok else 1)"
+  fi
+fi

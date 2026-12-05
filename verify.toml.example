@@ -1,0 +1,89 @@
+# AAS-Lite Hardened repository configuration (copy to `verify.toml` at repo root).
+# Supports flat or [sectioned] TOML using only Python 3.9+ standard library.
+
+[stack]
+# "auto" | "android" | "unity" | "web" | "python" | "rust"
+stack = "auto"
+build_cmd = []
+test_cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"]
+targeted_test_cmd = "python3 -m unittest {test}"
+junit_xml_globs = ["**/TEST-*.xml", "**/junit*.xml"]
+heavy_build = false
+android_target_sdk_floor = 35
+
+[paths]
+prod_roots = ["src/", "app/src/main/", "Assets/"]
+test_roots = ["tests/", "test/", "app/src/test/", "Assets/Tests/"]
+protected_paths = [
+  ".github/",
+  "verify.toml",
+  "keystore.properties",
+  "local.properties",
+  "google-services.json",
+]
+extra_protected_paths = []
+# Directories cloned via APFS Copy-on-Write (`cp -cR`) into task worktrees on macOS
+cow_dirs = ["Library", ".gradle", "node_modules", "Pods"]
+
+[policy]
+# "pr" | "merge" (automatically forced to "pr" when finos_mode or no_auto_merge is true)
+land_mode = "pr"
+finos_mode = false
+no_auto_merge = false
+web_search_ok = false
+cooldown_sec = 0
+
+[agents]
+providers = ["claude", "grok"]
+author_provider = "claude"
+max_rounds = 3
+max_turns_per_round = 40
+max_budget_usd = 4.0
+round_timeout_sec = 720
+reviewer_timeout_sec = 360
+
+# ---------------------------------------------------------------------------
+# Preset: Android (Gradle + Kotlin/Java)
+# ---------------------------------------------------------------------------
+# stack = "android"
+# build_cmd = ["./gradlew", "assembleDebug", "--no-daemon"]
+# test_cmd = ["./gradlew", "testDebugUnitTest", "--no-daemon"]
+# targeted_test_cmd = "./gradlew testDebugUnitTest --tests {test} --no-daemon"
+# junit_xml_globs = ["**/build/test-results/**/TEST-*.xml"]
+# prod_roots = ["app/src/main/", "core/src/main/"]
+# test_roots = ["app/src/test/", "core/src/test/"]
+# cow_dirs = [".gradle"]
+# heavy_build = true
+# android_target_sdk_floor = 35
+# round_timeout_sec = 900
+
+# ---------------------------------------------------------------------------
+# Preset: Unity 3D (EditMode / PlayMode batch tests)
+# ---------------------------------------------------------------------------
+# stack = "unity"
+# build_cmd = ["Unity", "-batchmode", "-nographics", "-quit", "-projectPath", "."]
+# test_cmd = ["Unity", "-batchmode", "-nographics", "-runTests", "-testPlatform", "EditMode", "-testResults", "TestResults.xml"]
+# targeted_test_cmd = "Unity -batchmode -nographics -runTests -testFilter {test} -testResults TestResults.xml"
+# junit_xml_globs = ["TestResults.xml", "Logs/*Results*.xml"]
+# prod_roots = ["Assets/Scripts/"]
+# test_roots = ["Assets/Tests/"]
+# extra_protected_paths = ["ProjectSettings/ProjectVersion.txt", "Packages/manifest.json"]
+# cow_dirs = ["Library"]
+# heavy_build = true
+# round_timeout_sec = 1200
+
+# ---------------------------------------------------------------------------
+# Preset: Web / FinOS (strict PR-only, cooldown, DEMO/LIVE guardrails)
+# ---------------------------------------------------------------------------
+# stack = "web"
+# build_cmd = ["npm", "run", "build"]
+# test_cmd = ["npm", "test"]
+# targeted_test_cmd = "node test_runner.mjs --tests={test}"
+# junit_xml_globs = ["reports/junit*.xml"]
+# prod_roots = ["src/", "app/", "server/"]
+# test_roots = ["tests/", "e2e/"]
+# extra_protected_paths = [".env", ".env.local", "prisma/migrations/"]
+# cow_dirs = ["node_modules"]
+# finos_mode = true
+# land_mode = "pr"
+# cooldown_sec = 15

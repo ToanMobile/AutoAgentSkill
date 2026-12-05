@@ -1,0 +1,87 @@
+(version 1)
+; Confines an AFK Author CLI call for AAS-Lite Hardened.
+; Strategy: Write Default-Deny + Read Vault-Deny + Destructive Exec-Deny + Anti-Ban Isolation.
+; Benign system reads remain allowed so Gradle, Unity, Android SDK, npm, and pytest never stall.
+;
+; Parameters (all paths passed as os.path.realpath):
+;   WORKTREE           - isolated git worktree the Author may read and modify
+;   TMP_DIR            - per-run temporary directory
+;   HOME               - user's real home directory
+;   CORE_DIR           - AAS-Lite harness directory (~/.aas-lite), write-denied + .hmac_key read-denied
+;   ALLOWED_CLAUDE_DIR - exact CLAUDE_CONFIG_DIR bound to this repo, or /nonexistent
+;   SSH_AUTH_SOCK      - caller's SSH agent socket path, or /nonexistent
+;   EXTRA_CACHE_1      - optional extra writable build cache path, or /nonexistent
+;   EXTRA_CACHE_2      - optional extra writable build cache path, or /nonexistent
+
+(allow default)
+(define (home p) (string-append (param "HOME") p))
+
+; ---------------------------------------------------------------------------
+; 1. Write Jail (Default-Deny writes everywhere except worktree & tool caches)
+; ---------------------------------------------------------------------------
+(deny file-write* (subpath "/"))
+(allow file-write*
+  (subpath (param "WORKTREE"))
+  (subpath (param "TMP_DIR"))
+  (subpath "/dev")
+  (subpath "/private/tmp")
+  (subpath (home "/.gradle"))
+  (subpath (home "/.android"))
+  (subpath (home "/.npm"))
+  (subpath (home "/.cache"))
+  (subpath (home "/Library/Caches"))
+  (subpath (home "/Library/Application Support/Unity"))
+  (subpath (param "EXTRA_CACHE_1"))
+  (subpath (param "EXTRA_CACHE_2")))
+
+; Last matching rule wins in SBPL: always deny writes to CORE_DIR and git hooks
+; even if they appear inside WORKTREE or /private/tmp.
+(deny file-write*
+  (subpath (param "CORE_DIR"))
+  (regex #"/\.git/hooks(/|$)"))
+
+; ---------------------------------------------------------------------------
+; 2. Read Vault-Deny & Anti-Ban Claude Profile Isolation
+; ---------------------------------------------------------------------------
+(deny file-read-data
+  (subpath (home "/.ssh"))
+  (subpath (home "/.aws"))
+  (subpath (home "/.gnupg"))
+  (subpath (home "/.config/gh"))
+  (literal (home "/.netrc"))
+  (literal (home "/.npmrc"))
+  (subpath (home "/.docker"))
+  (regex (string-append "^" (param "HOME") "/\\.claude[^/]*")))
+
+; Re-allow ONLY the exact repo-bound Claude config profile (never sibling profiles).
+(if (not (equal? (param "ALLOWED_CLAUDE_DIR") "/nonexistent"))
+  (allow file-read-data (subpath (param "ALLOWED_CLAUDE_DIR"))))
+
+; Always deny harness HMAC key and credential/secret filenames everywhere
+; (placed after ALLOWED_CLAUDE_DIR re-allow so last-match keeps them unreadable).
+(deny file-read-data
+  (literal (string-append (param "CORE_DIR") "/.hmac_key"))
+  (regex #"/\.env(\.[^/]+)?$")
+  (regex #"\.(keystore|jks|p12|pem)$")
+  (regex #"/google-services\.json$")
+  (regex #"/GoogleService-Info\.plist$"))
+
+; ---------------------------------------------------------------------------
+; 3. Destructive & Store-Publisher Exec-Deny
+; ---------------------------------------------------------------------------
+(deny process-exec
+  (literal "/usr/bin/osascript")
+  (literal "/usr/bin/pbpaste")
+  (literal "/usr/bin/pbcopy")
+  (regex #"/(fastboot|dd|diskutil|gh|fastlane|eas)$"))
+
+; ---------------------------------------------------------------------------
+; 4. Privileged Local Socket-Deny & Optional Author Offline Egress Lock
+; ---------------------------------------------------------------------------
+(deny network-outbound
+  (remote unix-socket (path-regex #"/docker\.sock$"))
+  (remote unix-socket (path-regex #"agent\.sock$"))
+  (remote unix-socket (path-regex #"/S\.gpg-agent"))
+  (remote unix-socket (path-literal (param "SSH_AUTH_SOCK"))))
+(if (equal? (param "OFFLINE") "yes")
+  (deny network-outbound))
