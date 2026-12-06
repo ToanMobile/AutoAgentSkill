@@ -14,6 +14,7 @@ from typing import Any, Sequence
 from . import __version__
 from .blind_review import CallProviderFn, ReviewResult, run_blind_review
 from .config import RepoConfig, load_config, load_spec, resolve_repo_config, verify_spec_hash
+from .evidence import validate_visual_evidence
 from .guard import GitRunner, run_guard
 from .mobile_guard import run_mobile_guard
 from .oracle import RunCmdFn, run_warm_oracle
@@ -110,6 +111,11 @@ def build_retry_feedback(stages: dict[str, Any]) -> str:
         for ht in review.get("holdout_tests") or []:
             lines.append(f"[REVIEW:HOLDOUT_TEST] {ht}")
 
+    visual = stages.get("visual_evidence") or {}
+    if not visual.get("ok", True):
+        for err in visual.get("errors") or []:
+            lines.append(f"[VISUAL] {err}")
+
     return "\n".join(lines)
 
 
@@ -126,6 +132,8 @@ def verify_task(
     prior_findings: Sequence[dict[str, Any]] | None = None,
     base_test_count: int | None = None,
     anti_flake: bool = True,
+    evidence_paths: Sequence[str | Path] | None = None,
+    require_visual_evidence: bool | None = None,
     hmac_key: bytes | None = None,
     hmac_key_path: str | Path = DEFAULT_HMAC_KEY_PATH,
     receipt_out: str | Path | None = None,
@@ -217,9 +225,23 @@ def verify_task(
         except Exception as exc:
             review_stage = {"ok": False, "verdict": "ERROR", "findings": [], "errors": [f"blind_review failed: {exc}"]}
 
+    # Step 4.5: Gate D — Visual Acceptance Evidence (fail-closed on UI diffs)
+    req_visual = cfg.require_visual_evidence if require_visual_evidence is None else bool(require_visual_evidence)
+    if req_visual:
+        visual_res = validate_visual_evidence(
+            list(evidence_paths or ()),
+            changed_files=guard_res.changed_files,
+        )
+        visual_stage = asdict(visual_res)
+    else:
+        visual_stage = {"ok": True, "required": False, "status": "not_required", "ui_files": [], "artifacts": [], "errors": []}
+
     # Step 5: Fail-closed aggregate verdict, feedback, and HMAC-SHA256 receipt
-    stages = {"spec": spec_stage, "guard": guard_stage, "mobile_guard": mobile_stage, "oracle": oracle_stage, "blind_review": review_stage}
-    overall_ok = all(bool(stages[k].get("ok")) for k in ("spec", "guard", "mobile_guard", "oracle", "blind_review"))
+    stages = {
+        "spec": spec_stage, "guard": guard_stage, "mobile_guard": mobile_stage,
+        "oracle": oracle_stage, "blind_review": review_stage, "visual_evidence": visual_stage,
+    }
+    overall_ok = all(bool(stages[k].get("ok")) for k in ("spec", "guard", "mobile_guard", "oracle", "blind_review", "visual_evidence"))
     all_findings = [*guard_stage.get("findings", []), *mobile_stage.get("findings", []), *review_stage.get("findings", [])]
     payload: dict[str, Any] = {
         "version": __version__,
@@ -269,6 +291,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--prior-findings", default=None, help="Prior findings JSON file path or JSON array string")
     run.add_argument("--base-test-count", type=int, default=None, help="Minimum expected JUnit test count")
     run.add_argument("--no-anti-flake", action="store_true", help="Disable second oracle anti-flake rerun")
+    run.add_argument("--evidence", action="append", default=[], help="Acceptance screenshot file or directory (required on UI diffs; repeatable)")
+    run.add_argument("--no-visual-check", action="store_true", help="Disable Gate D visual acceptance screenshot requirement")
     run.add_argument("--core-dir", default=None, help="Core dir for metrics.jsonl (default: $AAS_HOME or ~/.aas)")
     run.add_argument("--no-metrics", action="store_true", help="Skip appending verify summary to metrics.jsonl")
     run.add_argument("--json", dest="as_json", action="store_true", help="Print full signed receipt as JSON")
@@ -279,7 +303,7 @@ def _append_verify_metric(core_dir: Path, signed: dict[str, Any], spec: str, ela
     stages = signed.get("stages") or {}
     fail_stage = ""
     if not signed.get("ok"):
-        for name in ("spec", "guard", "mobile_guard", "oracle", "blind_review"):
+        for name in ("spec", "guard", "mobile_guard", "oracle", "blind_review", "visual_evidence"):
             if not (stages.get(name) or {}).get("ok", True):
                 fail_stage = name
                 break
@@ -328,7 +352,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.repo, args.base, args.spec,
         config_path=args.config, expected_spec_sha=args.expected_spec_sha, head_ref=args.head,
         skip_review=args.skip_review, prior_findings=prior, base_test_count=args.base_test_count,
-        anti_flake=not args.no_anti_flake, hmac_key_path=args.hmac_key, receipt_out=args.receipt_out,
+        anti_flake=not args.no_anti_flake,
+        evidence_paths=args.evidence,
+        require_visual_evidence=False if args.no_visual_check else None,
+        hmac_key_path=args.hmac_key, receipt_out=args.receipt_out,
     )
     if not args.no_metrics:
         core_root = Path(args.core_dir).expanduser() if args.core_dir else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))

@@ -72,7 +72,7 @@ Zero third-party `pip` packages. Zero harness files copied into target repos.
 ```
 
 - Installs read-only core into `~/.aas/aas` (`chmod -R a-w`; pass `--writable` for local dev).
-- Installs global CLI `~/.local/bin/aas` (`aas verify`, `aas run`, `aas report`, `aas selftest`, `aas version`) usable from any repository without per-repo installation.
+- Installs global CLI `~/.local/bin/aas` (`aas wt`, `aas snap`, `aas verify`, `aas run`, `aas report`, `aas selftest`, `aas version`) usable from any repository without per-repo installation.
 - Creates `~/.aas/.hmac_key` (`chmod 600`) atomically without overwriting existing keys.
 - `--link-skill` symlinks **only** the ~140-line `skills/aas` globally into Claude Code (`~/.claude/skills/aas`), Antigravity (`~/.agents/skills/aas`, `~/.agent/skills/aas`), Grok (`~/.grok/skills/aas`), Codex (`~/.codex/skills/aas`), and OpenCode (`~/.config/opencode/skills/aas`), and adds an idempotent `<!-- aas-auto:start -->` auto-activate rule to global instruction files (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.grok/AGENTS.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`; pass `--no-auto-activate` to skip).
 - Remove cleanly anytime with `./install.sh --uninstall`.
@@ -83,13 +83,19 @@ Zero third-party `pip` packages. Zero harness files copied into target repos.
 aas selftest
 ```
 
-### 3. Verify Any Repository Zero-Config (`aas verify`)
+### 3. Worktree-First & Verify Any Repository Zero-Config (`aas wt`, `aas snap`, `aas verify`)
 
-No per-repo installation or `verify.toml` required—`aas` auto-detects Android, Unity, Web/FinOS, Rust, and Python stacks (and honors custom overrides in `~/.aas/repos/<name>/verify.toml` if present):
+No per-repo installation or `verify.toml` required—`aas` isolates edits in a CoW worktree, auto-detects Android, Unity, Web/FinOS, Rust, and Python stacks (and honors custom overrides in `~/.aas/repos/<name>/verify.toml` if present):
 
 ```bash
 cd /path/to/any-repo
-aas verify --spec SPEC.md --base main
+aas wt new fix-popup-keyboard
+# ... implement & test inside <repo>-wt/fix-popup-keyboard ...
+# For UI diffs, capture success-state screenshot outside git:
+aas snap /tmp/aas-evidence-fix-popup/pass.png
+aas verify --repo ../any-repo-wt/fix-popup-keyboard \
+  --spec /tmp/aas-spec-fix-popup.md --base main \
+  --evidence /tmp/aas-evidence-fix-popup
 ```
 
 ### 4. Run Autonomous Multi-Round Loop (`aas run`)

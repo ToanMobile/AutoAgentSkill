@@ -15,9 +15,23 @@ You are the **Author Agent** inside an isolated git worktree. Your job is to shi
 
 ---
 
+## 0. Isolated Worktree First (Mandatory for Interactive Sessions)
+
+Never edit code directly on `main`, `master`, or `release/*` in the primary repository checkout—multiple sessions often run in parallel and editing `main` directly pollutes other sessions' working trees.
+
+1. **Check whether you are already inside an isolated worktree** (`git rev-parse --git-dir` vs `git rev-parse --git-common-dir` and `git branch --show-current`).
+2. **If you are in the primary checkout** (unless the user explicitly requested an in-place edit or `afk_loop.py` already launched you in a worktree), run:
+   ```bash
+   aas wt new <short-task-slug>
+   ```
+   This creates `<repo>-wt/<slug>` on branch `aas/<slug>` with APFS Copy-on-Write caches (`local.properties`, `.gradle`, `node_modules`, `Library`, `.claude/settings.local.json`) in under a second.
+3. **Perform ALL file edits, builds, tests, and `aas verify` inside `<repo>-wt/<slug>`**—keep the primary checkout 100% untouched.
+
+---
+
 ## 1. Immutable Spec Fidelity (`SPEC.md`)
 
-1. Read `SPEC.md` end-to-end before touching any file. The host hashes `SPEC.md` (SHA-256) before and after your run—any edit to `SPEC.md` immediately fails verification.
+1. Read `SPEC.md` end-to-end before touching any file. If the user did not supply a `SPEC.md` in an interactive session, write a concise spec (`AC-1..AC-n`) to `/tmp/aas-spec-<slug>.md` (outside git) before editing production files. The host hashes the spec (SHA-256) before and after your run—any edit to the spec immediately fails verification.
 2. Extract every acceptance criterion (`AC-1` .. `AC-n`) and treat each one as non-negotiable.
 3. **Never drop, narrow, reinterpret, or silently defer an AC.** Never substitute easy adjacent work when an AC has tricky edge cases.
 4. Preserve existing system invariants: public API contracts, backward compatibility, DEMO/LIVE mode separation, mobile store policies, and error semantics.
@@ -81,6 +95,15 @@ Your diff fails immediately if it introduces any of these patterns:
 - It inspects only `SPEC.md`, your numbered diff, and read-only repo files—never your chat history or justifications.
 - Approval requires **100% production-file coverage**, zero `P0`/`P1` defects, and an explicit **AC Coverage Matrix** grading every `AC-1..AC-n` as `PASS` (`FAIL` or `MISSING` blocks shipping).
 
+### Gate D — Visual Acceptance Evidence (Mandatory for UI/UX Diffs)
+- Whenever your diff touches UI files (Android layouts/Compose/Screen/Dialog/Activity/View, Web `.tsx/.jsx/.vue/.html/.css`, Unity `.unity/.prefab/.uxml`), `verify.py` fails closed unless valid **success-state acceptance screenshots** are provided via `--evidence /tmp/aas-evidence-<slug>`.
+- Every screenshot is validated for real image headers (`PNG`/`JPEG`/`WebP`), resolution (`>= 200x200`), non-blank size (`>= 5 KB`), and freshness, then hashed (`SHA-256`) into the HMAC receipt.
+- **How to capture (always outside git so `git status` stays clean; mask any secrets/tokens/OTP/PII):**
+  - **Android**: run `aas snap /tmp/aas-evidence-<slug>/pass.png` on a connected device/AVD (or copy a rendered Compose screenshot test output).
+  - **Web**: capture a Playwright/browser screenshot showing the real success state (toast/modal/updated state).
+  - **Unity**: capture a GameView/PlayMode screenshot of the working UI state.
+- Attach or embed the verified success-state screenshot(s) in your final report to the user. Pure backend/domain-only diffs automatically mark Gate D `not_required`.
+
 ---
 
 ## 5. Stack-Specific Engineering Traps
@@ -129,7 +152,9 @@ When invoked on Round 2+ after a failed verification:
 ## 8. Pre-Handoff Self-Check
 
 Before ending your turn, confirm:
-- [ ] Every `AC-1..AC-n` from `SPEC.md` is implemented at root cause and covered by real behavioral tests.
+- [ ] All edits were made inside an isolated worktree (`<repo>-wt/<slug>` on `aas/<slug>`), leaving the primary `main` checkout untouched.
+- [ ] Every `AC-1..AC-n` from the spec is implemented at root cause and covered by real behavioral tests.
 - [ ] Real build and full test suite pass locally with zero skipped tests and zero suppressed warnings.
+- [ ] For UI/UX changes: real success-state acceptance screenshot(s) captured outside git (`/tmp/aas-evidence-<slug>/`), secrets masked, validated by Gate D, and attached to your report.
 - [ ] `git diff` is minimal, clean, and free of secrets, debug leftovers, test-env backdoors, or locked-file edits.
-- [ ] **Interactive sessions** (outside AFK Seatbelt): run `aas verify --spec <SPEC.md> --base <base-ref>` (auto-detects stack; zero per-repo install needed) before reporting completion. **AFK Seatbelt sessions**: never attempt `git push` or harness edits—leave verification and landing to `afk_loop.py`.
+- [ ] **Interactive sessions** (outside AFK Seatbelt): run `aas verify --repo <worktree> --spec <spec-file> --base <base-sha> [--evidence /tmp/aas-evidence-<slug>]` before reporting completion. **AFK Seatbelt sessions**: never attempt `git push` or harness edits—leave verification and landing to `afk_loop.py`.

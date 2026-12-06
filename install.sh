@@ -164,8 +164,10 @@ block = (
     "<!-- aas-auto:start -->\n"
     "## Auto-Activate Skill `aas` (Global)\n"
     f"- Whenever the user requests a **code change** (implementing a `SPEC.md`, new feature, bugfix, or refactor) in any repository, read and follow the global `aas` skill (`{display_path}`) before editing the first file.\n"
+    "- **Isolated Worktree First (MANDATORY):** Never edit code directly on `main`/`master`/`release/*` in the primary checkout (prevents polluting parallel sessions). Before the first edit, create an isolated worktree via `aas wt new <task-slug>` and do all edits, builds, tests, and verification inside `<repo>-wt/<task-slug>` (unless the user explicitly asks to edit in-place).\n"
+    "- **Always Verify:** Before reporting completion in interactive sessions (outside AFK Seatbelt), run `aas verify --repo <worktree> --spec <spec-file> --base <base-sha>`. If the user did not provide a `SPEC.md`, write a concise spec (`AC-1..AC-n`) to `/tmp/aas-spec-<slug>.md` (outside git) first.\n"
+    "- **Visual Acceptance Screenshots (MANDATORY for UI changes):** Whenever the diff touches UI/UX files, capture real success-state screenshots (mask secrets; Android: `aas snap /tmp/aas-evidence-<slug>/pass.png`, Web: Playwright/browser capture, Unity: PlayMode capture), pass `--evidence /tmp/aas-evidence-<slug>` to `aas verify`, and attach the screenshots in your final report to the user.\n"
     "- For pure questions, explanations, or read-only code reviews, ignore this rule.\n"
-    "- Before reporting completion in interactive sessions (outside AFK Seatbelt), run `aas verify --spec <SPEC.md> --base <base-ref>` when a `SPEC.md` is present.\n"
     "<!-- aas-auto:end -->"
 )
 marker_re = re.compile(r"<!-- aas-auto:start -->.*?<!-- aas-auto:end -->", re.DOTALL)
@@ -193,6 +195,8 @@ export PYTHONPATH="\$AAS_HOME\${PYTHONPATH:+:\$PYTHONPATH}"
 cmd="\${1:-help}"
 shift || true
 case "\$cmd" in
+  wt)       exec python3 -B -m aas.worktree "\$@" ;;
+  snap)     exec python3 -B -m aas.evidence "\$@" ;;
   verify)   exec python3 -B -m aas.verify run "\$@" ;;
   selftest) exec python3 -B -m aas.verify selftest "\$@" ;;
   run)      exec python3 -B -m aas.afk_loop run "\$@" ;;
@@ -204,7 +208,9 @@ case "\$cmd" in
   help|-h|--help)
     cat <<'HELP'
 Usage: aas <command> [args...]
-  verify   [--spec SPEC.md] [--repo .] [--base HEAD] [--skip-review] [--json]
+  wt       new <slug> | list | clean <slug> | prune   (isolated worktree + APFS CoW)
+  snap     [out.png] [--serial <id>] [--json]         (capture Android acceptance screenshot)
+  verify   [--repo .] [--spec SPEC.md] [--base HEAD] [--evidence PATH] [--skip-review] [--json]
   run      (--spec SPEC.md | --queue DIR) [--repo .] [--base HEAD] [--json]
   report   [--json]
   selftest [--json]

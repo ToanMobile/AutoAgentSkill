@@ -63,6 +63,7 @@ class RepoConfig:
     reviewer_fallback: bool = False
     reviewer_retry_malformed: bool = False
     max_skipped_tests: int | None = 0
+    require_visual_evidence: bool = True
 
     def __post_init__(self) -> None:
         self.stack = self.stack.strip().lower() or "auto"
