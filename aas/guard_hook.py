@@ -28,7 +28,7 @@ _SECRET_CMD_RE = re.compile(
 _BASH_RULES = (
     (re.compile(r"\bgit\b[^;&|\n]*\bpush\b"), "blocked git push (only host land_task may push)"),
     (re.compile(r"(?:^|[\s;|&])--no-verify(?=$|[\s;|&])"), "blocked --no-verify flag"),
-    (re.compile(r"(?:^|[;&|\s])(?:fastlane|fastboot)\b|(?:\.?/)?gradlew?\b[^;&|\n]*\bpublish\w*"), "blocked release/device publisher command"),
+    (re.compile(r"(?:^|[;&|\s])(?:fastlane|fastboot|launchctl|osascript|osacompile|security)\b|(?:\.?/)?gradlew?\b[^;&|\n]*\bpublish\w*|\bgit[\s-]+credential(?:[\s-]|\b)"), "blocked release/device/keychain/launchd command"),
     (re.compile(r"(?:^|[;&|\s])(?:export\s+|env\s+|unset\s+)?CLAUDE_CONFIG_DIR(?:=|\b)"), "blocked modifying CLAUDE_CONFIG_DIR"),
     (_SECRET_CMD_RE, "blocked touching secret/credential files or ~/.ssh"),
 )
@@ -100,8 +100,10 @@ def check_tool_call(
 
     if tool_name == "Bash":
         command = re.sub(r"\\\r?\n", " ", str(tool_input.get("command") or ""))
+        # Normalize simple shell quote-splitting tricks (e.g. `git "pu""sh"` -> `git push`)
+        dequoted = re.sub(r"['\"\\]", "", command)
         for pattern, reason in _BASH_RULES:
-            if pattern.search(command):
+            if pattern.search(command) or pattern.search(dequoted):
                 return False, reason
         rm_err = _check_rm(command, worktree)
         if rm_err:

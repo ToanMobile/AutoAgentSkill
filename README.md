@@ -1,4 +1,4 @@
-# AAS (`v1.1.0`)
+# AAS (`v1.2.0`)
 
 **Agent-as-Brain + External Hardened Verifier (~3,800 LoC, Python 3.9+ stdlib only).**
 
@@ -12,7 +12,7 @@ AAS eliminates 9-station theater, 44 journal prefixes, and 129k-line per-repo co
 | --- | --- | --- |
 | **Hardcoded Rust State-Machine (`aaf`)** | Rigid deterministic workflow graph in Rust | Brittle when real builds, conflicts, or edge cases deviate from scripted transitions; high cost to adapt across stacks. |
 | **Bureaucratic Harness (`aas v0.11.1`)** | ~39k LoC Python + 9 stations + 44 journal markers + 129k lines copied into 3 repo folders | Heavy token tax, honor-system checklists agents game, bloated maintenance surface, pollutes target repositories. |
-| **AAS (`v1.1.0`)** | **Agent-as-Brain (~135-line skill) + External Court (~4,200 LoC stdlib, 152 tests)** | Lets frontier models reason freely to solve real engineering problems, while an isolated host court enforces immutable proofs (build, Red→Green oracle, blind cross-provider review, HMAC receipt). |
+| **AAS (`v1.2.0`)** | **Agent-as-Brain (~135-line skill) + External Court (~4,500 LoC stdlib, 160+ tests)** | Lets frontier models reason freely to solve real engineering problems, while an isolated host court enforces immutable proofs (build, Red→Green oracle, blind cross-provider review, HMAC receipt). |
 
 Zero third-party `pip` packages. Zero harness files copied into target repos.
 

@@ -205,7 +205,7 @@ class TestSandboxAndEnv(unittest.TestCase):
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", cleaned)
         self.assertEqual(cleaned["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(cleaned["GIT_CONFIG_PARAMETERS"], "'credential.helper='")
-        self.assertEqual(cleaned["SAFE_VAR"], "keepme")
+        self.assertNotIn("SAFE_VAR", cleaned)
         self.assertEqual(cleaned["PATH"], "/usr/bin:/bin")
 
         kept = clean_author_env(dirty, keep_keys=("GH_TOKEN",))

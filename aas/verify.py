@@ -158,6 +158,7 @@ def verify_task(
     require_visual_evidence: bool | None = None,
     allowed_protected: Sequence[str] | None = None,
     always_review: bool = False,
+    core_dir: str | Path | None = None,
     hmac_key: bytes | None = None,
     hmac_key_path: str | Path = DEFAULT_HMAC_KEY_PATH,
     receipt_out: str | Path | None = None,
@@ -167,7 +168,7 @@ def verify_task(
 ) -> dict[str, Any]:
     """Run all fail-closed verification stages and return an HMAC-SHA256 signed receipt."""
     repo_path, spec_file = Path(repo), Path(spec_path)
-    cfg = config or resolve_repo_config(repo_path, config_path=config_path)
+    cfg = config or resolve_repo_config(repo_path, config_path=config_path, core_dir=core_dir, base_ref=base_ref)
     prior = list(prior_findings or [])
     key = hmac_key if hmac_key is not None else ensure_hmac_key(Path(hmac_key_path))
 
@@ -202,11 +203,13 @@ def verify_task(
     )
     mobile_stage = mobile_res.to_dict()
 
-    # Step 3: Warm In-Place Red->Green Oracle
-    has_dirty = any(f.code == "DIRTY-TREE" for f in guard_res.findings)
-    if not spec_ok or has_dirty:
+    # Step 3: Warm In-Place Red->Green Oracle (never execute untrusted tests when tree/path security guards failed)
+    _ORACLE_BLOCKING_CODES = {"DIRTY-TREE", "SYMLINK-NEW", "LOCKED-PATH", "SENSITIVE-FILE"}
+    blocked_guard_codes = sorted({f.code for f in guard_res.findings if f.code in _ORACLE_BLOCKING_CODES})
+    if not spec_ok or blocked_guard_codes:
+        reason = ", ".join(blocked_guard_codes) if blocked_guard_codes else "spec hash mismatch"
         oracle_stage: dict[str, Any] = {
-            "ok": False, "red_proof": "skipped", "errors": ["Skipped oracle: dirty working tree or spec hash mismatch"],
+            "ok": False, "red_proof": "skipped", "errors": [f"Skipped oracle: {reason}"],
             "stdout_tail": "", "head_junit": None, "red_junit": None, "base_test_count": base_test_count, "sabotage_applied": None,
         }
     elif not cfg.test_cmd and not cfg.build_cmd:
@@ -221,7 +224,10 @@ def verify_task(
             junit_globs=cfg.junit_xml_globs, targeted_test_cmd=cfg.targeted_test_cmd,
             base_test_count=base_test_count, max_skipped=cfg.max_skipped_tests,
             timeout_sec=cfg.round_timeout_sec,
-            anti_flake=anti_flake, run_cmd_fn=run_cmd_fn,
+            anti_flake=anti_flake,
+            core_dir=Path(core_dir) if core_dir is not None else None,
+            offline=cfg.oracle_offline,
+            run_cmd_fn=run_cmd_fn,
         )
         oracle_stage = compact_oracle_stage(asdict(oracle_res))
 
@@ -265,7 +271,11 @@ def verify_task(
         )
         visual_stage = asdict(visual_res)
     else:
-        visual_stage = {"ok": True, "required": False, "status": "not_required", "ui_files": [], "artifacts": [], "errors": []}
+        visual_stage = {
+            "ok": True, "skipped": bool(require_visual_evidence is False),
+            "required": False, "status": "skipped" if require_visual_evidence is False else "not_required",
+            "ui_files": [], "artifacts": [], "errors": [],
+        }
 
     # Step 5: Fail-closed aggregate verdict, feedback, and HMAC-SHA256 receipt
     stages = {

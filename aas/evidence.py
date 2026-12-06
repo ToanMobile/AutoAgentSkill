@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Sequence
 import zlib
@@ -129,42 +130,85 @@ def _parse_and_check_png(data: bytes) -> tuple[int, int, bool, int] | None:
     except zlib.error:
         return None
 
-    def _reconstruct_row_sub(row_bytes: bytes) -> bytearray:
+    def _paeth(a: int, b: int, c: int) -> int:
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
+    def _unfilter_row(ftype: int, row_bytes: bytes, prev_row: bytearray | None) -> bytearray:
         out = bytearray(row_bytes)
-        for i in range(bpp, len(out)):
-            out[i] = (out[i] + out[i - bpp]) & 0xFF
+        n_row = len(out)
+        if ftype == 0:
+            return out
+        if ftype == 1:  # Sub
+            for i in range(bpp, n_row):
+                out[i] = (out[i] + out[i - bpp]) & 0xFF
+            return out
+        if ftype == 2:  # Up
+            if prev_row is not None:
+                for i in range(n_row):
+                    out[i] = (out[i] + prev_row[i]) & 0xFF
+            return out
+        if ftype == 3:  # Average
+            for i in range(n_row):
+                left = out[i - bpp] if i >= bpp else 0
+                up = prev_row[i] if prev_row is not None else 0
+                out[i] = (out[i] + ((left + up) >> 1)) & 0xFF
+            return out
+        if ftype == 4:  # Paeth
+            for i in range(n_row):
+                left = out[i - bpp] if i >= bpp else 0
+                up = prev_row[i] if prev_row is not None else 0
+                ul = prev_row[i - bpp] if (prev_row is not None and i >= bpp) else 0
+                out[i] = (out[i] + _paeth(left, up, ul)) & 0xFF
+            return out
         return out
 
     is_blank = False
     if h >= 2:
-        f0 = raw[0]
-        r0 = _reconstruct_row_sub(raw[1:stride]) if f0 == 1 else bytearray(raw[1:stride])
-        first_px = bytes(r0[:bpp])
-        row0_uniform = all(r0[i:i + bpp] == first_px for i in range(0, len(r0), bpp))
-        if row0_uniform:
-            step = max(1, h // 32)
-            all_same = True
-            for y in range(step, h, step):
+        # Decode ALL 5 PNG filter types sequentially (0..4) and verify pixel variance across rows
+        # (catches solid-color PNGs even when encoded with filter 3/4 or uncompressed zlib level 0).
+        prev: bytearray | None = None
+        first_px: bytes | None = None
+        all_uniform = True
+        max_rows_to_scan = min(h, 256)
+        for y in range(max_rows_to_scan):
+            off = y * stride
+            fy = raw[off]
+            if fy > 4:
+                return None
+            recon = _unfilter_row(fy, raw[off + 1:off + stride], prev)
+            if first_px is None:
+                first_px = bytes(recon[:bpp])
+            # Check pixel uniformity on sampled columns (fast even on 4K images)
+            col_step = max(1, (len(recon) // bpp) // 64) * bpp
+            for i in range(0, len(recon) - bpp + 1, col_step):
+                if recon[i:i + bpp] != first_px:
+                    all_uniform = False
+                    break
+            if not all_uniform:
+                break
+            prev = recon
+        if all_uniform and h > max_rows_to_scan:
+            # Continue checking downsampled rows through end of image if first 256 rows were uniform
+            for y in range(max_rows_to_scan, h):
                 off = y * stride
                 fy = raw[off]
-                ry = raw[off + 1:off + stride]
-                if fy == 2:  # Up filter: all-zero diff means exact copy of previous row
-                    if any(ry):
-                        all_same = False
+                if fy > 4:
+                    return None
+                recon = _unfilter_row(fy, raw[off + 1:off + stride], prev)
+                if y % max(1, h // 32) == 0:
+                    col_step = max(1, (len(recon) // bpp) // 64) * bpp
+                    for i in range(0, len(recon) - bpp + 1, col_step):
+                        if recon[i:i + bpp] != first_px:
+                            all_uniform = False
+                            break
+                    if not all_uniform:
                         break
-                elif fy == 0:  # None filter
-                    if ry != r0:
-                        all_same = False
-                        break
-                elif fy == 1:  # Sub filter: flat solid row has first pixel == first_px and remaining diffs == 0
-                    if ry[:bpp] != first_px or any(ry[bpp:]):
-                        all_same = False
-                        break
-                else:
-                    if any(ry):
-                        all_same = False
-                        break
-            is_blank = all_same
+                prev = recon
+        is_blank = all_uniform
     return (int(w), int(h), is_blank, len(idat_blob))
 
 
@@ -254,6 +298,43 @@ def _parse_webp_info(data: bytes) -> tuple[int, int, int] | None:
     return (dims[0], dims[1], bitstream_bytes)
 
 
+def _check_raster_blank_via_sips(path: Path) -> bool | None:
+    """On macOS, decode JPEG/WebP to a tiny 32x32 BMP via /usr/bin/sips and check pixel variance."""
+    if not Path("/usr/bin/sips").is_file():
+        return None
+    tmp_bmp = Path(tempfile.mkstemp(prefix="aas-img-", suffix=".bmp")[1])
+    try:
+        res = subprocess.run(
+            ["/usr/bin/sips", "-z", "32", "32", "-s", "format", "bmp", str(path), "--out", str(tmp_bmp)],
+            capture_output=True, timeout=10, check=False,
+        )
+        if res.returncode != 0 or not tmp_bmp.is_file():
+            return None
+        raw = tmp_bmp.read_bytes()
+        if len(raw) < 54 or raw[:2] != b"BM":
+            return None
+        px_off = struct.unpack("<I", raw[10:14])[0]
+        bpp_bits = struct.unpack("<H", raw[28:30])[0]
+        bpp = max(1, bpp_bits // 8)
+        px = raw[px_off:]
+        if len(px) < bpp * 4:
+            return None
+        samples = [px[i:i + min(3, bpp)] for i in range(0, len(px) - bpp + 1, bpp)]
+        distinct = len(set(samples))
+        if distinct <= 2:
+            return True
+        # Check channel range across sampled pixels (reject near-uniform solid fills with JPEG ringing)
+        r_vals = [s[0] for s in samples]
+        g_vals = [s[1] for s in samples] if len(samples[0]) > 1 else r_vals
+        b_vals = [s[2] for s in samples] if len(samples[0]) > 2 else r_vals
+        spread = max(max(r_vals) - min(r_vals), max(g_vals) - min(g_vals), max(b_vals) - min(b_vals))
+        return spread <= 4
+    except (OSError, subprocess.SubprocessError, struct.error):
+        return None
+    finally:
+        tmp_bmp.unlink(missing_ok=True)
+
+
 def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
     """Validate real image structure & parse width/height/payload_bytes/SHA-256 (pure stdlib)."""
     p = Path(path)
@@ -275,10 +356,19 @@ def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
         parsed_jpg = _parse_jpeg_info(data)
         if parsed_jpg is not None:
             dims, fmt, payload_bytes = (parsed_jpg[0], parsed_jpg[1]), "jpeg", parsed_jpg[2]
+            sips_blank = _check_raster_blank_via_sips(p)
+            if sips_blank is not None:
+                is_blank = sips_blank
+            else:
+                # Portable fallback: ultra-low entropy scan (<0.05 bits/pixel on large image) indicates blank fill
+                is_blank = (dims[0] * dims[1] >= 250_000) and ((payload_bytes * 8.0) / (dims[0] * dims[1]) < 0.05)
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         parsed_webp = _parse_webp_info(data)
         if parsed_webp is not None:
             dims, fmt, payload_bytes = (parsed_webp[0], parsed_webp[1]), "webp", parsed_webp[2]
+            sips_blank = _check_raster_blank_via_sips(p)
+            if sips_blank is not None:
+                is_blank = sips_blank
     if dims is None or (ext and ext not in _IMAGE_EXTS):
         return None
     return {

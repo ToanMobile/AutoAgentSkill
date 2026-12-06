@@ -416,7 +416,7 @@ class TestLandTaskAndCliBuilder(unittest.TestCase):
         self.assertTrue(res_merge["ok"])
         self.assertEqual(res_merge["action"], "merge")
         self.assertEqual(len(merge_cmds), 4)
-        self.assertEqual(merge_cmds[0][3], "push")
+        self.assertIn("push", merge_cmds[0])
         self.assertEqual(merge_cmds[1][:3], ["gh", "pr", "create"])
         self.assertEqual(merge_cmds[3][:3], ["gh", "pr", "merge"])
         self.assertIn("--match-head-commit", merge_cmds[3])
@@ -432,7 +432,7 @@ class TestLandTaskAndCliBuilder(unittest.TestCase):
             model="sonnet",
             use_sandbox=False,
         )
-        self.assertEqual(cmd_plain[:2], ["/bin/zsh", "-ic"])
+        self.assertEqual(cmd_plain[:2], ["/bin/zsh", "-fc"])
         self.assertIn("claude -p ", cmd_plain[2])
         self.assertIn("--max-turns 25", cmd_plain[2])
         self.assertIn("--no-session-persistence", cmd_plain[2])
@@ -449,7 +449,7 @@ class TestLandTaskAndCliBuilder(unittest.TestCase):
         )
         self.assertEqual(cmd_sandbox[0], "/usr/bin/sandbox-exec")
         sep_idx = cmd_sandbox.index("--")
-        self.assertEqual(cmd_sandbox[sep_idx + 1 : sep_idx + 3], ["/bin/zsh", "-ic"])
+        self.assertEqual(cmd_sandbox[sep_idx + 1 : sep_idx + 3], ["/bin/zsh", "-fc"])
         self.assertIn("claude -p ", cmd_sandbox[sep_idx + 3])
 
 

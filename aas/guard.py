@@ -10,6 +10,8 @@ import re
 import subprocess
 from typing import Callable, Optional, Sequence
 
+from .sandbox import hardened_git_argv, safe_git_env
+
 from . import diff_fingerprint as _diff_fingerprint
 
 GitRunner = Callable[[Path, Sequence[str]], str]
@@ -146,7 +148,7 @@ _GUARD_RE = re.compile(
 
 
 def default_git_runner(repo: Path, args: Sequence[str]) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    proc = subprocess.run(hardened_git_argv(repo, args), check=True, capture_output=True, env=safe_git_env())
     return proc.stdout.decode("utf-8", errors="replace")
 
 
@@ -220,12 +222,30 @@ def is_test_path(path: str) -> bool:
     )
 
 
+_PROD_CODE_EXTS = frozenset({
+    ".py", ".kt", ".kts", ".java", ".cs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".vue", ".svelte", ".rs", ".go", ".swift", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".hpp",
+    ".dart", ".rb", ".php", ".sh", ".sql",
+})
+_NON_PROD_DIRS = frozenset({"docs", "doc", ".github", ".aas", ".claude", ".agents", ".agent"})
+
+
+def _is_source_code_path(path: str) -> bool:
+    parts = path.split("/")
+    if any(p.lower() in _NON_PROD_DIRS for p in parts[:-1]):
+        return False
+    name = parts[-1].lower()
+    if "." not in name:
+        return False
+    return ("." + name.rsplit(".", 1)[-1]) in _PROD_CODE_EXTS
+
+
 def classify_files(
     changed: Sequence[str],
     prod_roots: Sequence[str] = (),
     test_roots: Sequence[str] = (),
 ) -> tuple[list[str], list[str]]:
-    """Separate changed repo-relative paths into (prod_files, test_files)."""
+    """Separate changed repo-relative paths into (prod_files, test_files); source code defaults to prod."""
     prod_files: list[str] = []
     test_files: list[str] = []
     exact_prod = {_norm(r) for r in prod_roots if r}
@@ -237,7 +257,7 @@ def classify_files(
             test_files.append(path)
         elif path not in exact_prod and is_test_path(path):
             test_files.append(path)
-        elif not prod_roots or _matches_root(path, prod_roots):
+        elif not prod_roots or _matches_root(path, prod_roots) or _is_source_code_path(path):
             prod_files.append(path)
     return prod_files, test_files
 
@@ -448,7 +468,7 @@ def run_guard(
                 findings.append(GuardFinding("UNITY-META", "P1", e.path, 0, f"Unity asset {verb} without matching .meta file"))
 
     if entries:
-        diff_text = runner(repo_path, ["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", base_ref, head_ref])
+        diff_text = runner(repo_path, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "-U0", "--no-renames", base_ref, head_ref])
         for file_diff in parse_unified_diff(diff_text):
             findings.extend(_scan_file_diff(file_diff, file_diff.path in prod_set, file_diff.path in test_set))
 

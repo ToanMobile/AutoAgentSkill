@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .sandbox import hardened_git_argv, safe_git_env
+
 VALID_STACKS = frozenset({"auto", "android", "unity", "web", "python", "rust"})
 VALID_LAND_MODES = frozenset({"pr", "merge"})
 
@@ -62,6 +64,7 @@ class RepoConfig:
     android_target_sdk_floor: int = 35
     cooldown_sec: int = 0
     author_offline: bool = False
+    oracle_offline: bool = True
     reviewer_fallback: bool = False
     reviewer_retry_malformed: bool = False
     max_skipped_tests: int | None = 0
@@ -225,10 +228,20 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
             nested = sorted(repo_path.glob("*/gradlew"))
             sub = nested[0].parent.name
             test_cmd = [f"./{sub}/gradlew", "-p", sub, "testDebugUnitTest", "--no-daemon"]
+        android_prod = ["app/src/main/", "core/", "feature/", "data/", "domain/", "ui/", "lib/", "shared/src/", "CarConnect/app/src/main/"]
+        android_test = ["app/src/test/", "src/test/", "CarConnect/app/src/test/"]
+        for ng in sorted(repo_path.glob("*/gradlew")):
+            sub = ng.parent.name
+            for p_root in (f"{sub}/app/src/main/", f"{sub}/src/main/"):
+                if p_root not in android_prod:
+                    android_prod.append(p_root)
+            for t_root in (f"{sub}/app/src/test/", f"{sub}/src/test/"):
+                if t_root not in android_test:
+                    android_test.append(t_root)
         return RepoConfig(
             stack="android",
-            prod_roots=["app/src/main/", "core/", "feature/", "shared/src/", "CarConnect/app/src/main/"],
-            test_roots=["app/src/test/", "src/test/", "CarConnect/app/src/test/"],
+            prod_roots=android_prod,
+            test_roots=android_test,
             cow_dirs=cow_dirs,
             test_cmd=test_cmd,
             junit_xml_globs=["**/build/test-results/**/*.xml"],
@@ -273,9 +286,9 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
     return RepoConfig(reviewer_retry_malformed=True, reviewer_fallback=True)
 
 
-def _main_repo_name(repo_path: Path) -> str | None:
-    """If repo_path is a git worktree, return the parent main repository directory name."""
-    dot_git = repo_path / ".git"
+def _main_repo_path(repo_path: Path) -> Path | None:
+    """If repo_path is a git worktree, return the parent main repository directory path."""
+    dot_git = Path(repo_path) / ".git"
     if not dot_git.is_file():
         return None
     try:
@@ -285,22 +298,53 @@ def _main_repo_name(repo_path: Path) -> str | None:
     if not first.lower().startswith("gitdir:"):
         return None
     raw_dir = first.split(":", 1)[1].strip()
-    gitdir = Path(raw_dir) if Path(raw_dir).is_absolute() else (repo_path / raw_dir).resolve()
+    gitdir = Path(raw_dir) if Path(raw_dir).is_absolute() else (Path(repo_path) / raw_dir).resolve()
     # Standard worktree layout: <main_repo>/.git/worktrees/<slot>
     if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
-        return gitdir.parent.parent.parent.name
+        return gitdir.parent.parent.parent
     return None
 
 
-def _is_in_repo_config_trusted(repo_path: Path) -> bool:
-    """In git repos, only trust <repo>/verify.toml if it is git-tracked (blocks .git/info/exclude smuggling)."""
+def _main_repo_name(repo_path: Path) -> str | None:
+    """If repo_path is a git worktree, return the parent main repository directory name."""
+    parent = _main_repo_path(repo_path)
+    return parent.name if parent is not None else None
+
+
+def _is_in_repo_config_trusted(repo_path: Path, base_ref: str | None = None) -> bool:
+    """Only trust <repo>/verify.toml if it matches immutable base_ref (or is tracked & unmodified)."""
     if not (repo_path / ".git").exists():
         return True
-    res = subprocess.run(
-        ["git", "-C", str(repo_path), "ls-files", "--error-unmatch", "--", "verify.toml"],
-        capture_output=True, timeout=15, check=False,
+    in_repo = repo_path / "verify.toml"
+    if not in_repo.is_file():
+        return False
+    env = safe_git_env()
+    if base_ref:
+        res = subprocess.run(
+            hardened_git_argv(repo_path, ["show", f"{base_ref}:verify.toml"]),
+            capture_output=True, timeout=15, check=False, env=env,
+        )
+        if res.returncode != 0:
+            return False
+        try:
+            return res.stdout == in_repo.read_bytes()
+        except OSError:
+            return False
+    tracked = subprocess.run(
+        hardened_git_argv(repo_path, ["ls-files", "--error-unmatch", "--", "verify.toml"]),
+        capture_output=True, timeout=15, check=False, env=env,
     )
-    return res.returncode == 0
+    if tracked.returncode != 0:
+        return False
+    dirty_wt = subprocess.run(
+        hardened_git_argv(repo_path, ["diff", "--quiet", "--", "verify.toml"]),
+        capture_output=True, timeout=15, check=False, env=env,
+    )
+    dirty_idx = subprocess.run(
+        hardened_git_argv(repo_path, ["diff", "--cached", "--quiet", "--", "verify.toml"]),
+        capture_output=True, timeout=15, check=False, env=env,
+    )
+    return dirty_wt.returncode == 0 and dirty_idx.returncode == 0
 
 
 def resolve_repo_config(
@@ -308,8 +352,9 @@ def resolve_repo_config(
     *,
     config_path: str | Path | None = None,
     core_dir: str | Path | None = None,
+    base_ref: str | None = None,
 ) -> RepoConfig:
-    """Resolve RepoConfig: explicit path > ~/.aas/repos/<main_repo>/verify.toml > tracked <repo>/verify.toml > auto-detect."""
+    """Resolve RepoConfig: explicit path > ~/.aas/repos/<main_repo>/verify.toml > base-trusted <repo>/verify.toml > auto-detect."""
     if config_path is not None and Path(config_path).is_file():
         return load_config(config_path)
     repo_path = Path(repo)
@@ -329,7 +374,7 @@ def resolve_repo_config(
         if external_cfg.is_file():
             return load_config(external_cfg)
     in_repo_cfg = repo_path / "verify.toml"
-    if in_repo_cfg.is_file() and _is_in_repo_config_trusted(repo_path):
+    if in_repo_cfg.is_file() and _is_in_repo_config_trusted(repo_path, base_ref=base_ref):
         return load_config(in_repo_cfg)
     return detect_repo_config(repo_path)
 

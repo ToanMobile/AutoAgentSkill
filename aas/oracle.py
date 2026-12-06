@@ -16,7 +16,17 @@ import time
 from typing import Any, Callable, Sequence
 import xml.etree.ElementTree as ET
 
-from .sandbox import AUTHOR_SB, SANDBOX_EXEC, _darwin_temp_root, build_author_sandbox_cmd, clean_author_env, is_macos
+from .sandbox import (
+    AUTHOR_SB,
+    SANDBOX_EXEC,
+    _darwin_temp_root,
+    build_author_sandbox_cmd,
+    clean_author_env,
+    hardened_git_argv,
+    is_macos,
+    is_safe_extra_writable,
+    safe_git_env,
+)
 
 __all__ = [
     "CmdResult", "JUnitSummary", "OracleResult",
@@ -71,21 +81,62 @@ class OracleResult:
     sabotage_applied: str | None = None
 
 
+def _seed_isolated_gradle_home(oracle_tmp: Path, cmd: Sequence[str]) -> None:
+    """APFS CoW-seed ONLY safe Gradle caches/wrapper (never init.d/init.gradle/gradle.properties) into TMP_DIR."""
+    if not cmd or Path(cmd[0]).name.lower() not in {"gradlew", "gradlew.bat", "gradle"}:
+        return
+    src_gradle = Path(os.path.expanduser("~/.gradle"))
+    dst_gradle = oracle_tmp / "gradle-home"
+    if not src_gradle.is_dir():
+        return
+    dst_gradle.mkdir(parents=True, exist_ok=True)
+    for sub in ("caches", "wrapper"):
+        src = src_gradle / sub
+        dst = dst_gradle / sub
+        if src.is_dir() and not dst.exists():
+            cp_cmd = ["cp", "-cR", str(src), str(dst)] if is_macos() else ["cp", "-R", str(src), str(dst)]
+            subprocess.run(cp_cmd, capture_output=True, timeout=60, check=False)
+
+
+def _safe_extra_writable_dirs(globs: Sequence[str]) -> tuple[str, str]:
+    ext_dirs: list[str] = []
+    for pat in globs:
+        p = Path(pat)
+        if p.is_absolute():
+            root_dir = p.parent
+            while any(ch in str(root_dir) for ch in "*?["):
+                root_dir = root_dir.parent
+            rs = str(root_dir)
+            if is_safe_extra_writable(rs) and rs not in ext_dirs:
+                ext_dirs.append(rs)
+    return (
+        ext_dirs[0] if len(ext_dirs) >= 1 else "/nonexistent",
+        ext_dirs[1] if len(ext_dirs) >= 2 else "/nonexistent",
+    )
+
+
 def run_cmd(
     cmd: Sequence[str],
     cwd: Path,
     timeout_sec: int = 300,
     *,
     sandbox: bool = True,
+    offline: bool = True,
     core_dir: Path | None = None,
     extra_writable: tuple[str, str] = ("/nonexistent", "/nonexistent"),
 ) -> CmdResult:
-    """Run build/test command in a new process group; confine inside author.sb on macOS."""
+    """Run build/test command in a new process group; fail-closed confine inside author.sb."""
     eff_cmd = list(cmd)
     oracle_tmp: Path | None = None
     env: dict[str, str] | None = None
-    if sandbox and is_macos() and os.path.exists(SANDBOX_EXEC) and AUTHOR_SB.is_file():
+    if sandbox:
+        if not (is_macos() and os.path.exists(SANDBOX_EXEC) and AUTHOR_SB.is_file()):
+            return CmdResult(returncode=126, stderr="[oracle] macOS sandbox-exec and author.sb required when sandbox=True")
+        for ec in extra_writable:
+            if not is_safe_extra_writable(ec):
+                return CmdResult(returncode=126, stderr=f"[oracle] refused unsafe extra_writable path: {ec!r}")
         oracle_tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="aas-oracle-", dir=_darwin_temp_root())))
+        _seed_isolated_gradle_home(oracle_tmp, eff_cmd)
         eff_core = core_dir if core_dir is not None else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
         eff_cmd = build_author_sandbox_cmd(
             eff_cmd,
@@ -93,7 +144,8 @@ def run_cmd(
             tmp_dir=str(oracle_tmp),
             core_dir=str(eff_core),
             extra_caches=extra_writable,
-            offline=False,
+            allow_keychain=False,
+            offline=offline,
         )
         env = clean_author_env(tmp_dir=oracle_tmp)
     try:
@@ -351,16 +403,33 @@ def scope_gradle_test_cmd(
         return cmd, globs
     sorted_mods = sorted(modules)
     has_rerun = "--rerun" in cmd[1:]
+    # Preserve per-task `--tests <pattern>` pairs on every expanded module task
+    tests_filters: list[str] = []
+    i = 1
+    while i < len(cmd):
+        if cmd[i] == "--tests" and i + 1 < len(cmd):
+            tests_filters.append(cmd[i + 1])
+            i += 2
+        else:
+            i += 1
     scoped_cmd: list[str] = [cmd[0]]
+    skip_next_tests = False
     for idx, tok in enumerate(cmd[1:], 1):
+        if skip_next_tests:
+            skip_next_tests = False
+            continue
         if idx in task_indices:
             for mod in sorted_mods:
                 gradle_mod = ":" + mod.replace("/", ":")
                 scoped_cmd.append(f"{gradle_mod}:{tok}")
                 if has_rerun:
                     scoped_cmd.append("--rerun")
+                for tf in tests_filters:
+                    scoped_cmd.extend(["--tests", tf])
         elif tok == "--rerun" and has_rerun:
-            # Already attached directly after every expanded task (Gradle --rerun is per-task)
+            continue
+        elif tok == "--tests" and tests_filters:
+            skip_next_tests = True
             continue
         else:
             scoped_cmd.append(tok)
@@ -392,8 +461,8 @@ def _clear_pyc(worktree: Path, rel_paths: Sequence[str]) -> None:
 def _git(worktree: Path, *args: str) -> str:
     try:
         return subprocess.run(
-            ["git", "-C", str(worktree), *args], check=True,
-            capture_output=True, text=True, errors="replace", timeout=60,
+            hardened_git_argv(worktree, args), check=True,
+            capture_output=True, text=True, errors="replace", timeout=60, env=safe_git_env(),
         ).stdout
     except (subprocess.SubprocessError, OSError) as exc:
         raise _GitError(f"git {' '.join(args)} failed: {(getattr(exc, 'stderr', '') or str(exc)).strip()}") from exc
@@ -401,8 +470,8 @@ def _git(worktree: Path, *args: str) -> str:
 
 def _git_path_exists(worktree: Path, ref: str, rel_path: str) -> bool:
     return subprocess.run(
-        ["git", "-C", str(worktree), "cat-file", "-e", f"{ref}:{rel_path}"],
-        capture_output=True, timeout=30,
+        hardened_git_argv(worktree, ["cat-file", "-e", f"{ref}:{rel_path}"]),
+        capture_output=True, timeout=30, env=safe_git_env(),
     ).returncode == 0
 
 
@@ -449,33 +518,36 @@ def _mutate_line(line: str, op: str, suffix: str) -> str | None:
             repl = "1" if expr in ("0", "0.0") else "0"
         elif suffix == ".py":
             repl = None if expr == "None" else "None"
+        elif suffix in (".rs", ".swift"):
+            # Avoid invalid `return null` syntax/type compile errors in Rust/Swift
+            repl = "None" if (suffix == ".rs" and expr.startswith("Some(")) else None
         else:
             repl = None if expr in ("null", "nil", "undefined") else ("nil" if suffix == ".go" else "null")
         return f"{m.group(1)}{repl}{m.group(3)}" if repl is not None else None
     return None
 
 
+_COMPILE_ERR_RE = re.compile(
+    r"(?:error\[E\d+\]|could not compile|SyntaxError:|Compilation failed|cannot find symbol|error: cannot find|failed to compile)",
+    re.IGNORECASE,
+)
+_TEST_FAIL_RE = re.compile(
+    r"(?:FAILED|AssertionError|AssertionFailedError|test result:\s*FAILED|not ok\s+\d|failures:\s*[1-9]|\b[1-9]\d*\s+failed\b)",
+)
+
+
 def try_three_op_sabotage(
     worktree: Path, prod_files: list[str], test_cmd: list[str], junit_globs: list[str],
     run_cmd_fn: RunCmdFn | None = None, *, base_ref: str | None = None, timeout_sec: int = 300,
+    core_dir: Path | None = None, offline: bool = True,
 ) -> tuple[bool, str | None]:
     """Try up to 3 single-line mutations on changed prod lines; restore in finally, stop at first kill."""
     wt, globs = Path(worktree), list(junit_globs)
     if run_cmd_fn is not None:
         runner = run_cmd_fn
     else:
-        ext_dirs: list[str] = []
-        for pat in globs:
-            p = Path(pat)
-            if p.is_absolute():
-                root_dir = p.parent
-                while any(ch in str(root_dir) for ch in "*?["):
-                    root_dir = root_dir.parent
-                rs = str(root_dir)
-                if rs not in ext_dirs:
-                    ext_dirs.append(rs)
-        extra_w = (ext_dirs[0] if len(ext_dirs) >= 1 else "/nonexistent", ext_dirs[1] if len(ext_dirs) >= 2 else "/nonexistent")
-        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w)
+        extra_w = _safe_extra_writable_dirs(globs)
+        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w, core_dir=core_dir, offline=offline)
     by_op: dict[str, list[tuple[str, int, str, str]]] = {"bool_flip": [], "cmp_flip": [], "early_return": []}
     for rel_path in prod_files:
         fpath = wt / rel_path
@@ -509,7 +581,9 @@ def try_three_op_sabotage(
                 summary = collect_junit(wt, globs, since_mtime=t0)
                 killed = summary.tests > 0 and (summary.failures >= 1 or (res.returncode != 0 and not res.timed_out))
             else:
-                killed = res.returncode != 0 and not res.timed_out
+                combined_out = f"{res.stdout}\n{res.stderr}"
+                compile_only_err = bool(_COMPILE_ERR_RE.search(combined_out)) and not bool(_TEST_FAIL_RE.search(combined_out))
+                killed = res.returncode != 0 and not res.timed_out and not compile_only_err
         finally:
             fpath.write_bytes(orig_bytes)
             _clear_pyc(wt, [rel_path])
@@ -533,6 +607,7 @@ def run_warm_oracle(
     targeted_test_cmd: str = "", base_test_count: int | None = None,
     max_skipped: int | None = 0,
     timeout_sec: int = 300, anti_flake: bool = True, cache_bust: bool = True,
+    core_dir: Path | None = None, offline: bool = True,
     run_cmd_fn: RunCmdFn | None = None,
 ) -> OracleResult:
     """Warm in-place oracle: HEAD green -> Red->Green proof (or 3-op sabotage) -> anti-flake rerun."""
@@ -540,18 +615,8 @@ def run_warm_oracle(
     if run_cmd_fn is not None:
         runner = run_cmd_fn
     else:
-        ext_dirs: list[str] = []
-        for pat in globs:
-            p = Path(pat)
-            if p.is_absolute():
-                root_dir = p.parent
-                while any(ch in str(root_dir) for ch in "*?["):
-                    root_dir = root_dir.parent
-                rs = str(root_dir)
-                if rs not in ext_dirs:
-                    ext_dirs.append(rs)
-        extra_w = (ext_dirs[0] if len(ext_dirs) >= 1 else "/nonexistent", ext_dirs[1] if len(ext_dirs) >= 2 else "/nonexistent")
-        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w)
+        extra_w = _safe_extra_writable_dirs(globs)
+        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w, core_dir=core_dir, offline=offline)
     if base_test_count is None:
         scoped_test, globs = scope_gradle_test_cmd(wt, list(test_cmd), globs, [*prod_files, *test_files])
     else:
@@ -635,6 +700,7 @@ def run_warm_oracle(
                 dirty_prod = False
                 killed, sabotage_applied = try_three_op_sabotage(
                     wt, list(prod_files), eff_red, globs, runner, base_ref=base_ref, timeout_sec=timeout_sec,
+                    core_dir=core_dir, offline=offline,
                 )
                 if not killed:
                     return _fail(

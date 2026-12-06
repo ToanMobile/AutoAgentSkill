@@ -27,7 +27,14 @@ from .config import RepoConfig, load_config, load_spec, resolve_repo_config
 from .guard import default_git_runner, fingerprint_from_entries, parse_raw_diff
 from .oracle import CmdResult
 from .receipt import DEFAULT_HMAC_KEY_PATH, ensure_hmac_key, verify_receipt
-from .sandbox import _darwin_temp_root, build_author_sandbox_cmd, clean_author_env, is_macos
+from .sandbox import (
+    _darwin_temp_root,
+    build_author_sandbox_cmd,
+    clean_author_env,
+    hardened_git_argv,
+    is_macos,
+    safe_git_env,
+)
 from .verify import verify_task
 
 __all__ = [
@@ -118,14 +125,34 @@ def strip_unity_locks(slot: str | Path) -> list[str]:
     return removed
 
 
-def reset_warm_slot(slot: str | Path, base_ref: str = "HEAD", *, run_cmd_fn: RunCmdFn | None = None) -> None:
-    """Reset tracked files and untracked junk while preserving gitignored build caches."""
+def reset_warm_slot(
+    slot: str | Path,
+    base_ref: str = "HEAD",
+    *,
+    preserve_ignored: Sequence[str] = DEFAULT_COW_DIRS,
+    dot_git_snapshot: bytes | None = None,
+    run_cmd_fn: RunCmdFn | None = None,
+) -> None:
+    """Reset tracked files and all untracked/ignored junk except allowlisted CoW caches."""
     slot_path = Path(slot)
+    if dot_git_snapshot is not None:
+        dot_git = slot_path / ".git"
+        if dot_git.is_file() or not dot_git.exists():
+            dot_git.write_bytes(dot_git_snapshot)
     runner = run_cmd_fn or run_process_group
-    for args in (["git", "-C", str(slot_path), "reset", "--hard", base_ref], ["git", "-C", str(slot_path), "clean", "-fd"]):
-        res = runner(args, slot_path, timeout_sec=120)
+    clean_args = ["clean", "-fdx"]
+    for item in preserve_ignored:
+        norm = item.strip().strip("/")
+        if norm:
+            clean_args.extend(["-e", norm, "-e", f"{norm}/**"])
+    for git_args in (["reset", "--hard", base_ref], clean_args):
+        argv = hardened_git_argv(slot_path, git_args)
+        if run_cmd_fn is not None:
+            res = runner(argv, slot_path, timeout_sec=120)
+        else:
+            res = runner(argv, slot_path, env=safe_git_env(), timeout_sec=120)
         if res.returncode != 0:
-            raise RuntimeError(f"warm slot reset failed ({' '.join(args)}): {res.stderr.strip()}")
+            raise RuntimeError(f"warm slot reset failed ({' '.join(argv)}): {res.stderr.strip()}")
 
 
 def bootstrap_warm_slot(
@@ -143,11 +170,12 @@ def bootstrap_warm_slot(
     runner = run_cmd_fn or run_process_group
     created = not (slot_path / ".git").exists()
     if created:
-        res = runner(["git", "-C", str(repo_path), "worktree", "add", "--detach", str(slot_path), base_ref], repo_path, timeout_sec=120)
+        argv = hardened_git_argv(repo_path, ["worktree", "add", "--detach", str(slot_path), base_ref])
+        res = runner(argv, repo_path, timeout_sec=120) if run_cmd_fn else runner(argv, repo_path, env=safe_git_env(), timeout_sec=120)
         if res.returncode != 0:
             raise RuntimeError(f"git worktree add failed: {res.stderr.strip()}")
     else:
-        reset_warm_slot(slot_path, base_ref, run_cmd_fn=runner)
+        reset_warm_slot(slot_path, base_ref, preserve_ignored=cow_dirs, run_cmd_fn=runner)
 
     same_volume = os.stat(repo_path).st_dev == os.stat(slot_path.parent).st_dev
     cloned: list[str] = []
@@ -328,14 +356,31 @@ def detect_claude_config_dir(repo: str | Path) -> str:
     return os.path.realpath(os.path.expanduser(env_dir)) if env_dir else "/nonexistent"
 
 
-def _detect_git_common_dir(worktree: str | Path) -> str:
+def _detect_scoped_git_dirs(worktree: str | Path) -> tuple[str, str, str, str]:
+    """Return narrow (objects_dir, worktree_git_dir, task_ref_prefix, task_log_prefix) for worktree commits."""
+    wt = Path(worktree)
     try:
-        out = default_git_runner(Path(worktree), ["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-        if out and Path(out).exists():
-            return os.path.realpath(out)
+        common = default_git_runner(wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+        wt_git = default_git_runner(wt, ["rev-parse", "--path-format=absolute", "--git-dir"]).strip()
     except (subprocess.SubprocessError, OSError):
-        pass
-    return "/nonexistent"
+        return ("/nonexistent", "/nonexistent", "/nonexistent", "/nonexistent")
+    if not common or not wt_git:
+        return ("/nonexistent", "/nonexistent", "/nonexistent", "/nonexistent")
+    common_real = os.path.realpath(common)
+    wt_git_real = os.path.realpath(wt_git)
+    # Never grant whole main .git directory as git_worktree_dir (only .git/worktrees/<slug>)
+    scoped_wt = wt_git_real if wt_git_real != common_real else "/nonexistent"
+    objects_dir = os.path.join(common_real, "objects") if os.path.isdir(os.path.join(common_real, "objects")) else "/nonexistent"
+    ref_prefix = "/nonexistent"
+    log_prefix = "/nonexistent"
+    try:
+        branch = default_git_runner(wt, ["symbolic-ref", "--short", "-q", "HEAD"]).strip()
+    except (subprocess.SubprocessError, OSError):
+        branch = ""
+    if branch and branch not in ("main", "master") and not branch.startswith("release/"):
+        ref_prefix = os.path.join(common_real, "refs", "heads", branch)
+        log_prefix = os.path.join(common_real, "logs", "refs", "heads", branch)
+    return (objects_dir, scoped_wt, ref_prefix, log_prefix)
 
 
 def build_author_cli_cmd(
@@ -343,11 +388,12 @@ def build_author_cli_cmd(
     main_repo: str | Path | None = None,
     max_turns: int = 40, model: str = "", allowed_claude_dir: str | None = None,
     extra_caches: tuple[str, str] = ("/nonexistent", "/nonexistent"), use_sandbox: bool | None = None,
-    offline: bool = False,
+    offline: bool = False, allow_keychain: bool | None = None,
 ) -> list[str]:
-    """Build ``zsh -ic 'claude ...'`` wrapped in ``author.sb`` with fresh session per round."""
+    """Build ``zsh -fc 'claude ...'`` wrapped in ``author.sb`` (no ~/.zshrc leak, scoped git writes)."""
+    claude_exe = shutil.which("claude") or "claude"
     parts = [
-        "claude", "-p",
+        shlex.quote(claude_exe), "-p",
         "--permission-mode", "bypassPermissions",
         "--max-turns", str(max_turns),
         "--no-session-persistence",
@@ -359,12 +405,11 @@ def build_author_cli_cmd(
     if tmp_path.is_dir():
         core_real = os.path.realpath(os.path.expanduser(str(core_dir)))
         wt_real = os.path.realpath(os.path.expanduser(str(worktree)))
-        py_safe = "-P -B" if sys.version_info >= (3, 11) else "-B"
+        hook_boot = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('aas.guard_hook', run_name='__main__')"
         hook_cmd = (
-            f"PYTHONPATH={shlex.quote(core_real)} "
             f"AAS_WORKTREE={shlex.quote(wt_real)} "
             f"AAS_CORE_DIR={shlex.quote(core_real)} "
-            f"{shlex.quote(sys.executable)} {py_safe} -m aas.guard_hook"
+            f"{shlex.quote(sys.executable)} -I -B -c {shlex.quote(hook_boot)} {shlex.quote(core_real)}"
         )
         hook_settings = {
             "hooks": {
@@ -382,18 +427,20 @@ def build_author_cli_cmd(
     else:
         parts.extend(["--", shlex.quote(prompt)])
         shell_cmd = " ".join(parts)
-    inner = ["/bin/zsh", "-ic", shell_cmd]
+    inner = ["/bin/zsh", "-fc", shell_cmd]
     sandbox_on = is_macos() if use_sandbox is None else use_sandbox
     if not sandbox_on:
         return inner
     acct_source = main_repo if main_repo is not None else worktree
     claude_dir = allowed_claude_dir if allowed_claude_dir is not None else detect_claude_config_dir(acct_source)
-    c1, c2 = extra_caches
-    if c1 == "/nonexistent":
-        c1 = _detect_git_common_dir(worktree)
+    obj_dir, wt_git_dir, ref_pfx, log_pfx = _detect_scoped_git_dirs(worktree)
+    need_kc = (not bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))) if allow_keychain is None else allow_keychain
     return build_author_sandbox_cmd(
         inner, worktree=str(worktree), tmp_dir=str(tmp_dir), core_dir=str(core_dir),
-        allowed_claude_dir=claude_dir, extra_caches=(c1, c2), offline=offline,
+        allowed_claude_dir=claude_dir, extra_caches=extra_caches,
+        git_objects_dir=obj_dir, git_worktree_dir=wt_git_dir,
+        git_task_ref_prefix=ref_pfx, git_task_log_prefix=log_pfx,
+        allow_keychain=need_kc, offline=offline,
     )
 
 
@@ -439,15 +486,21 @@ def land_task(
         return {"ok": False, "action": "blocked", "error": f"invalid receipt HMAC: {sig_reason}"}
     if receipt_data.get("ok") is not True:
         return {"ok": False, "action": "blocked", "error": "receipt ok is not True"}
+    stages = receipt_data.get("stages") or {}
+    if isinstance(stages, dict):
+        skipped_stages = [name for name, st in stages.items() if isinstance(st, dict) and st.get("skipped") is True]
+        if skipped_stages:
+            return {"ok": False, "action": "blocked", "error": f"partial receipt refused (skipped stages: {', '.join(skipped_stages)})"}
     expected_fp = str(receipt_data.get("diff_fingerprint") or "")
     current_fp = diff_fp_fn(wt, base_ref) if diff_fp_fn else compute_diff_fingerprint(wt, base_ref)
     if not expected_fp or not current_fp or not hmac.compare_digest(expected_fp, current_fp):
         return {"ok": False, "action": "blocked", "error": "diff_fingerprint mismatch against verified receipt"}
 
     runner = run_cmd_fn or run_process_group
-    review_force_pr = bool((receipt_data.get("stages") or {}).get("blind_review", {}).get("force_pr_only"))
+    review_force_pr = bool(stages.get("blind_review", {}).get("force_pr_only")) if isinstance(stages, dict) else False
     pr_only = config.finos_mode or config.no_auto_merge or config.land_mode == "pr" or review_force_pr
-    push = runner(["git", "-C", str(wt), "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], wt, timeout_sec=120)
+    push_cmd = hardened_git_argv(wt, ["push", "-u", "origin", f"HEAD:refs/heads/{branch}"])
+    push = runner(push_cmd, wt, timeout_sec=120) if run_cmd_fn else runner(push_cmd, wt, env=safe_git_env(), timeout_sec=120)
     if push.returncode != 0:
         return {"ok": False, "action": "pr" if pr_only else "merge", "branch": branch, "error": f"git push failed: {push.stderr.strip()}"}
     title = pr_title or f"aas: {branch}"
@@ -459,7 +512,8 @@ def land_task(
     if pr_only:
         return {"ok": True, "action": "pr", "branch": branch, "pr_url": pr_url, "diff_fingerprint": expected_fp}
 
-    head_sha_proc = runner(["git", "-C", str(wt), "rev-parse", "HEAD"], wt, timeout_sec=15)
+    rev_cmd = hardened_git_argv(wt, ["rev-parse", "HEAD"])
+    head_sha_proc = runner(rev_cmd, wt, timeout_sec=15) if run_cmd_fn else runner(rev_cmd, wt, env=safe_git_env(), timeout_sec=15)
     head_sha = head_sha_proc.stdout.strip() if head_sha_proc.returncode == 0 else ""
     merge_cmd = ["gh", "pr", "merge", branch, "--squash"] + (["--match-head-commit", head_sha] if head_sha else [])
     merge = runner(merge_cmd, wt, timeout_sec=60)
@@ -509,12 +563,17 @@ def run_task_afk(
     lock_dir = core_path / "locks"
     # Resolve base_ref to an immutable commit SHA before Author makes any commits
     resolved_base = base_ref
-    try:
-        sha = default_git_runner(worktree, ["rev-parse", base_ref]).strip()
-        if sha:
+    if (worktree / ".git").exists():
+        try:
+            sha = default_git_runner(worktree, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"]).strip()
+            if not sha:
+                raise RuntimeError("empty commit sha")
             resolved_base = sha
-    except (subprocess.SubprocessError, OSError):
-        pass
+        except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
+            return {"ok": False, "status": "blocked", "rounds": 0, "spent_usd": 0.0, "reason": f"failed to resolve immutable base_ref {base_ref!r}: {exc}", "receipt": None}
+    dot_git_file = worktree / ".git"
+    dot_git_snapshot = dot_git_file.read_bytes() if dot_git_file.is_file() else None
+    claude_dir = detect_claude_config_dir(repo_path)
     # Keep task_tmp OUTSIDE CORE_DIR so author.sb last-match CORE_DIR deny never blocks TMP_DIR/evidence
     task_tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="aas-task-", dir=_darwin_temp_root())))
     evidence_dir = task_tmp / "evidence"
@@ -543,21 +602,31 @@ def run_task_afk(
                 if author_fn is not None:
                     author_res = author_fn(round_num=round_num, prompt=prompt, worktree=worktree, max_turns=cfg.max_turns_per_round)
                 else:
-                    round_tmp = task_tmp / f"round-{round_num}"
-                    round_tmp.mkdir(parents=True, exist_ok=True)
                     cmd = build_author_cli_cmd(
                         prompt, worktree=worktree, tmp_dir=task_tmp, core_dir=core_path,
-                        main_repo=repo_path,
+                        main_repo=repo_path, allowed_claude_dir=claude_dir,
                         max_turns=cfg.max_turns_per_round, offline=cfg.author_offline,
                     )
                     runner = run_cmd_fn or run_process_group
-                    author_res = runner(cmd, worktree, env=clean_author_env(tmp_dir=task_tmp), timeout_sec=cfg.round_timeout_sec)
+                    author_env = clean_author_env(
+                        keep_keys=("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"),
+                        tmp_dir=task_tmp,
+                    )
+                    if claude_dir != "/nonexistent":
+                        author_env["CLAUDE_CONFIG_DIR"] = claude_dir
+                    author_res = runner(cmd, worktree, env=author_env, timeout_sec=cfg.round_timeout_sec)
                 spent_usd += _extract_cost_usd(author_res)
+
+                if dot_git_snapshot is not None:
+                    cur_dot_git = dot_git_file.read_bytes() if dot_git_file.is_file() else b""
+                    if cur_dot_git != dot_git_snapshot:
+                        dot_git_file.write_bytes(dot_git_snapshot)
+                        return {"ok": False, "status": "blocked", "rounds": round_num, "spent_usd": round(spent_usd, 4), "reason": "worktree .git pointer was tampered during Author round", "receipt": last_receipt}
 
                 if verify_fn is not None:
                     receipt_data = verify_fn(repo=worktree, base_ref=resolved_base, spec_path=spec_file, expected_spec_sha=spec.sha256, config=cfg, hmac_key=hmac_key, prior_findings=prior_findings)
                 else:
-                    receipt_data = verify_task(repo=worktree, base_ref=resolved_base, spec_path=spec_file, config=cfg, expected_spec_sha=spec.sha256, hmac_key=hmac_key, prior_findings=prior_findings, evidence_paths=[evidence_dir])
+                    receipt_data = verify_task(repo=worktree, base_ref=resolved_base, spec_path=spec_file, config=cfg, expected_spec_sha=spec.sha256, hmac_key=hmac_key, core_dir=core_path, prior_findings=prior_findings, evidence_paths=[evidence_dir])
                 last_receipt = receipt_data
 
                 if receipt_data.get("ok") is True:

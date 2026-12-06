@@ -18,9 +18,9 @@ from typing import Any, Callable
 
 from . import diff_fingerprint as _diff_fp_mod
 from . import numbered_diff as _num_diff_mod
-from .config import RepoConfig, SpecDoc
+from .config import RepoConfig, SpecDoc, _main_repo_path
 from .proxy import PROXY_ENV, Proxy
-from .sandbox import build_reviewer_sandbox_cmd, is_macos
+from .sandbox import build_reviewer_sandbox_cmd, hardened_git_argv, is_macos, safe_git_env
 
 __all__ = [
     "AcStatus", "PROMOTE_RE", "ReviewFinding", "ReviewResult", "SeatResult",
@@ -409,7 +409,10 @@ def prepare_clean_checkout(repo: Path, head_ref: str, dest: Path) -> Path:
     """Extract clean read-only archive of head_ref to dest, stripping agent instruction files."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", head_ref], check=True, capture_output=True)
+    proc = subprocess.run(
+        hardened_git_argv(repo, ["archive", "--format=tar", head_ref]),
+        check=True, capture_output=True, env=safe_git_env(),
+    )
     dest_real = os.path.realpath(str(dest))
     with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
         for member in tf.getmembers():
@@ -508,9 +511,26 @@ def _detect_cli_runtime(exe: str) -> str:
     return "native"
 
 
+_CLAUDE_ACCOUNT_DIRS = {
+    "finos_toan": "~/.claude-finos",
+    "finos_linh": "~/.claude-finos_team",
+    "finos_toan_max": "~/.claude-max",
+    "finos_lua": "~/.claude-finos_lua",
+}
+
+
 def _resolve_claude_config_dir(repo: Path) -> str:
-    """Resolve repo-bound CLAUDE_CONFIG_DIR through `zsh -ic` wrapper (Anti-Ban Guard)."""
+    """Resolve repo-bound CLAUDE_CONFIG_DIR from the immutable main repo (never Author-writable worktree)."""
     home = os.path.realpath(os.path.expanduser("~"))
+    acct_root = _main_repo_path(repo) or Path(repo)
+    settings = acct_root / ".claude" / "settings.local.json"
+    if settings.is_file():
+        try:
+            acct = str(json.loads(settings.read_text(encoding="utf-8")).get("account") or "").strip()
+            if acct in _CLAUDE_ACCOUNT_DIRS:
+                return os.path.realpath(os.path.expanduser(_CLAUDE_ACCOUNT_DIRS[acct]))
+        except (OSError, ValueError):
+            pass
     work = tempfile.mkdtemp(prefix="aas-claude-acct-")
     try:
         shim = Path(work) / "claude"
@@ -518,7 +538,7 @@ def _resolve_claude_config_dir(repo: Path) -> str:
         shim.chmod(0o755)
         proc = subprocess.run(
             ["/bin/zsh", "-ic", 'PATH="$AAS_SHIM:$PATH" claude'],
-            cwd=str(repo), env=dict(os.environ, AAS_SHIM=work), capture_output=True, text=True, timeout=20, check=False,
+            cwd=str(acct_root), env=dict(os.environ, AAS_SHIM=work), capture_output=True, text=True, timeout=20, check=False,
         )
         for line in proc.stdout.splitlines():
             if line.startswith("AAS_CLAUDE_DIR=") and (val := line.split("=", 1)[1].strip()):

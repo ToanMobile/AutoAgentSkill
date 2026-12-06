@@ -21,12 +21,28 @@ changes nothing (`empty diff — run it in the task worktree or pass --repo`):
 an empty fingerprint is never valid for a task.
 """
 import hashlib
+import os
 import subprocess
 import sys
 
+_SAFE_GIT_FLAGS = (
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.sshCommand=false",
+    "-c", "core.pager=cat",
+)
+
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True).stdout.decode("utf-8", "replace")
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    env.pop("GIT_EXTERNAL_DIFF", None)
+    arg_list = list(args)
+    if arg_list and arg_list[0] == "diff" and "--no-ext-diff" not in arg_list:
+        arg_list = ["diff", "--no-ext-diff", *arg_list[1:]]
+    return subprocess.run(
+        ["git", "-C", repo, *_SAFE_GIT_FLAGS, *arg_list],
+        check=True, capture_output=True, env=env,
+    ).stdout.decode("utf-8", "replace")
 
 
 def main(argv):
