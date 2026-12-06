@@ -58,7 +58,8 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   rm -f "$BIN_PATH"
   for lnk in "${SKILL_LINKS[@]}"; do [[ -L "$lnk" ]] && rm -f "$lnk"; done
   sync_rules remove
-  [[ -d "$INSTALL_DIR/aas" ]] && chmod -R u+w "$INSTALL_DIR/aas" && rm -rf "$INSTALL_DIR/aas" "$INSTALL_DIR/skills"
+  [[ -d "$INSTALL_DIR/aas" ]] && chmod -R u+w "$INSTALL_DIR/aas"
+  rm -rf "$INSTALL_DIR/aas" "$INSTALL_DIR/skills"
   echo "Uninstalled AAS core (kept $INSTALL_DIR/repos and CLAUDE.md symlinks intact)."
   exit 0
 fi
@@ -76,6 +77,7 @@ chmod +x "$BIN_PATH"
 if [[ "$LINK_SKILL" -eq 1 ]]; then
   for lnk in "${SKILL_LINKS[@]}"; do
     mkdir -p "$(dirname "$lnk")"
+    [[ -d "$lnk" && ! -L "$lnk" ]] && continue
     ln -sfn "$INSTALL_DIR/skills/aas" "$lnk"
   done
   sync_rules add

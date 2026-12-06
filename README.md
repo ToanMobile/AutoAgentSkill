@@ -1,6 +1,6 @@
-# AutoAgentSkill (`aas` v2.0.0)
+# AutoAgentSkill (`aas` v2.1.0)
 
-Lean, fail-closed verification harness for AI coding agents across macOS/Linux (Android, Unity 6, FinOS/Web, Python). Python 3.11+ stdlib only — zero external dependencies, strict anti-bloat LoC & AST locks (`≤ 1,750 LoC`, `≤ 1,250 AST` statements).
+Lean, fail-closed verification & AFK harness for AI coding agents across macOS/Linux (Android, Unity 6, FinOS/Web, Python). Python 3.11+ stdlib only — zero external dependencies, strict anti-bloat LoC & AST locks (`≤ 2,000 LoC`, `≤ 1,450 AST` statements).
 
 ## Install
 
@@ -17,6 +17,7 @@ Installs read-only core to `~/.aas/aas`, keeps `~/.aas/repos/` and `~/.aas/state
 - `aas snap [--serial <id>] <out.png>` — capture Android (`adb`) or iOS simulator (`xcrun simctl`) UI evidence
 - `aas hook` — Claude Code `PreToolUse` guard (blocks direct writes on `main|master|release/*` and dangerous `git --force`/`--no-verify`)
 - `aas verify --base <sha> [--spec <path>] [--evidence <dir>] [--red] [--panel|--single] [--afk] [--test-args "..."] [--vision-dir <dir>] [--notify] [--json]`
+- `aas afk [--queue-dir <dir>] [--poll-only] [--once]` — sleep-by-default event inbox (`inbox/ → processing/ → done/ | needs-approval/ | blocked/`) with PR-only `gh pr create` and zero-daemon Telegram Remote Approval (`docs/afk-setup.md`)
 
 ## Verification Pipeline (`guard → tests → evidence → review`)
 

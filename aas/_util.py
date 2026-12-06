@@ -12,8 +12,8 @@ _GIT_FLAGS = [
 ]
 
 
-def clean_env(extra: dict[str, str] | None = None, *, drop_git: bool = False) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AAS_TELEGRAM_")}
+def clean_env(extra: dict[str, str] | None = None, *, drop_git: bool = False, drop_keys: tuple[str, ...] = ()) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AAS_TELEGRAM_") and k not in drop_keys}
     if drop_git:
         for k in _GIT_ENV_DROP:
             env.pop(k, None)
@@ -22,19 +22,17 @@ def clean_env(extra: dict[str, str] | None = None, *, drop_git: bool = False) ->
         env.update(extra)
     return env
 
-
 def run_git(repo: Path, args: list[str], *, check: bool = False, text: bool = True, timeout: int = 60) -> Any:
     ga = [args[0], "--no-ext-diff", "--no-textconv", *args[1:]] if args and args[0] in ("diff", "show") else args
     cmd = ["git", "-C", str(repo), *_GIT_FLAGS, *ga]
-    return subprocess.run(cmd, capture_output=True, text=text, check=check, timeout=timeout, env=clean_env(drop_git=True))
-
+    kw: dict[str, Any] = {"errors": "replace"} if text else {}
+    return subprocess.run(cmd, capture_output=True, text=text, check=check, timeout=timeout, env=clean_env(drop_git=True), **kw)
 
 def resolve_commit(repo: Path, ref: str) -> str:
     res = run_git(repo, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"])
     if res.returncode != 0 or not res.stdout.strip():
         raise ValueError(f"Invalid git commit ref: {ref}")
     return res.stdout.strip()
-
 
 @contextlib.contextmanager
 def defer_signals() -> Any:
@@ -50,11 +48,14 @@ def defer_signals() -> Any:
                 signal.signal(sig, h)
 
 
-def run_cmd(cmd: list[str], cwd: Path, *, env: dict[str, str] | None = None, timeout: int = 300, stdin_text: str | None = None) -> Any:
+def run_cmd(
+    cmd: list[str], cwd: Path, *, env: dict[str, str] | None = None,
+    drop_keys: tuple[str, ...] = (), timeout: int = 300, stdin_text: str | None = None,
+) -> Any:
     proc = subprocess.Popen(
-        cmd, cwd=str(cwd), env=clean_env(env),
+        cmd, cwd=str(cwd), env=clean_env(env, drop_keys=drop_keys),
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
     )
     try:
         out, err = proc.communicate(input=stdin_text, timeout=timeout)
@@ -85,5 +86,5 @@ def notify_telegram(text: str, *, token: str = "", chat_id: str = "") -> tuple[b
             return resp.status == 200, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         return False, f"HTTP {exc.code}"
-    except urllib.error.URLError as exc:
-        return False, f"URLError: {type(exc.reason).__name__}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, type(exc).__name__

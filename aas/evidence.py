@@ -69,13 +69,12 @@ def check_image(path: Path) -> tuple[bool, str]:
         bmp = bmp_path.read_bytes()
     if len(bmp) < 54 or bmp[:2] != b"BM":
         return False, f"invalid BMP header: {path.name}"
-    off = struct.unpack("<I", bmp[10:14])[0]
-    bpp = struct.unpack("<H", bmp[28:30])[0] // 8
+    off, bpp = struct.unpack("<I", bmp[10:14])[0], struct.unpack("<H", bmp[28:30])[0] // 8
     if bpp not in (3, 4) or off >= len(bmp):
         return False, f"unsupported BMP bpp={bpp}: {path.name}"
     pix = bmp[off:]
-    spread = max(max(pix[c::bpp]) - min(pix[c::bpp]) for c in range(3) if pix[c::bpp])
-    distinct = max(len(set(pix[c::bpp])) for c in range(3) if pix[c::bpp])
+    spread = max((max(pix[c::bpp]) - min(pix[c::bpp]) for c in range(3) if pix[c::bpp]), default=0)
+    distinct = max((len(set(pix[c::bpp])) for c in range(3) if pix[c::bpp]), default=0)
     if spread < 12 and distinct < 8:
         return False, f"blank/solid screen (spread={spread}, distinct={distinct}): {path.name}"
     return True, f"ok ({w}x{h}, spread={spread})"
@@ -86,25 +85,26 @@ def normalize_for_vision(images: list[Path], out_dir: Path) -> list[Path]:
     jpegs: list[Path] = []
     for idx, src in enumerate(images[:4]):
         dst = out_dir / f"evidence_{idx}.jpg"
+        dst.unlink(missing_ok=True)
         for max_dim, qual in _STEP_DOWN:
             cmd = ["sips", "-Z", str(max_dim), "-s", "format", "jpeg", "-s", "formatOptions", str(qual), str(src), "--out", str(dst)]
             res = subprocess.run(cmd, capture_output=True, timeout=20)
             if res.returncode == 0 and dst.is_file() and dst.stat().st_size <= 400_000:
+                jpegs.append(dst)
                 break
-        if dst.is_file() and dst.stat().st_size <= 400_000:
-            jpegs.append(dst)
+            dst.unlink(missing_ok=True)
     return jpegs
 
 
 def verify_evidence(evidence_dir: Path | None, ui_files: list[str], vision_dir: Path | None = None) -> dict[str, Any]:
     required = bool(ui_files)
-    imgs = [
-        p for p in (sorted(evidence_dir.iterdir()) if evidence_dir and evidence_dir.exists() else [])
-        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS
-    ]
+    entries = sorted(evidence_dir.iterdir()) if evidence_dir and evidence_dir.is_dir() else []
+    imgs = [p for p in entries if p.is_file() and p.suffix.lower() in _IMAGE_EXTS]
     if not imgs:
         return {"ok": not required, "required": required, "jpegs": [], "errors": ["missing UI evidence"] if required else []}
     checks = [(img, *check_image(img)) for img in imgs]
     valid, errors = [i for i, ok, _ in checks if ok], [m for _, ok, m in checks if not ok]
     jpegs = normalize_for_vision(valid, vision_dir or Path(tempfile.mkdtemp(prefix="aas-v-"))) if valid and shutil.which("sips") else []
+    if valid and not jpegs:
+        errors.append("failed to normalize screenshot <=400KB")
     return {"ok": not errors and (not required or bool(jpegs)), "required": required, "jpegs": [str(p) for p in jpegs], "errors": errors}

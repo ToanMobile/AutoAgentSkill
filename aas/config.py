@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import argparse, tomllib
+import argparse, re, tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from ._util import AAS_HOME, run_git
+
+_SHELL_C_RE = re.compile(r"^-[A-Za-z]*c$")
 
 
 @dataclass
@@ -30,9 +32,8 @@ class RepoConfig:
 
 def main_repo_root(repo: Path) -> Path:
     res = run_git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-    common = Path(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else None
-    return common.parent if common and common.name == ".git" else repo.resolve()
-
+    c = Path(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else None
+    return c.parent if c and c.name == ".git" else repo.resolve()
 def main_repo_name(repo: Path) -> str:
     return main_repo_root(repo).name
 
@@ -40,19 +41,19 @@ def main_repo_name(repo: Path) -> str:
 def _normalize_test_cmd(raw: Any) -> list[list[str]]:
     if not raw:
         return []
-    if isinstance(raw, str):
-        raise ValueError("test_cmd must be a list of args, not a shell string")
-    if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+    if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw):
         cmds = [raw]
-    elif isinstance(raw, list) and all(isinstance(x, list) and x and all(isinstance(y, str) for y in x) for x in raw):
+    elif isinstance(raw, list) and all(isinstance(x, list) and x and all(isinstance(y, str) and y.strip() for y in x) for x in raw):
         cmds = raw
     else:
-        raise ValueError("test_cmd must be list[str] or list[list[str]]")
+        raise ValueError("test_cmd must be non-empty list[str] or list[list[str]]")
     for cmd in cmds:
-        if Path(cmd[0]).name in ("sh", "bash", "zsh") and "-c" in cmd[1:]:
+        i = 0
+        while i < len(cmd) and (Path(cmd[i]).name == "env" or "=" in cmd[i]):
+            i += 1
+        if i < len(cmd) and Path(cmd[i]).name in ("sh", "bash", "zsh") and any(_SHELL_C_RE.match(a) for a in cmd[i + 1:]):
             raise ValueError(f"Shell wrapper forbidden in test_cmd: {cmd}")
     return cmds
-
 
 def _read_git_toml(repo: Path, ref: str) -> bytes | None:
     ls = run_git(repo, ["ls-tree", ref, "--", "verify.toml"])
@@ -63,7 +64,6 @@ def _read_git_toml(repo: Path, ref: str) -> bytes | None:
         raise ValueError(f"Unsafe verify.toml mode: {ls.stdout.strip()}")
     blob = run_git(repo, ["cat-file", "blob", parts[2]], text=False)
     return blob.stdout if blob.returncode == 0 else None
-
 
 def load_config(repo: Path, base_sha: str | None = None) -> tuple[RepoConfig, str]:
     ext = AAS_HOME / "repos" / main_repo_name(repo) / "verify.toml"
@@ -76,11 +76,12 @@ def load_config(repo: Path, base_sha: str | None = None) -> tuple[RepoConfig, st
         flat.update(v) if isinstance(v, dict) and k != "custom_rules" else flat.__setitem__(k, v)
     if "reports" in flat and "junit_xml_globs" not in flat:
         flat["junit_xml_globs"] = flat["reports"]
+    if "custom_rules" in flat and not (isinstance(flat["custom_rules"], list) and all(isinstance(r, dict) for r in flat["custom_rules"])):
+        raise ValueError("custom_rules must be a list of tables ([[custom_rules]])")
     valid = {f.name for f in fields(RepoConfig)}
     kwargs = {k: v for k, v in flat.items() if k in valid}
     kwargs["test_cmd"] = _normalize_test_cmd(kwargs.get("test_cmd"))
     return RepoConfig(**kwargs), source
-
 
 def init_cli(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="aas init")
@@ -90,11 +91,10 @@ def init_cli(argv: list[str]) -> int:
     work = Path(args.repo).resolve()
     repo = main_repo_root(work)
     if ((work / "verify.toml").exists() or (repo / "verify.toml").exists()) and not args.force:
-        print(f"In-repo {repo / 'verify.toml'} exists; pass --force to shadow.")
+        print("In-repo verify.toml exists; pass --force to shadow.")
         return 2
     dest = AAS_HOME / "repos" / repo.name / "verify.toml"
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists() or args.force:
         dest.write_text('stack = ""\ntest_cmd = []\njunit_xml_globs = []\nmax_skipped_tests = 0\n', encoding="utf-8")
-    print(f"Ready: {dest}")
     return 0

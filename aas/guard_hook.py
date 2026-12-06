@@ -1,15 +1,11 @@
 from __future__ import annotations
 
-import json
-import os
-import re
-import sys
+import json, os, re, shlex, sys
 from pathlib import Path
 from typing import Any
 
 _PROTECTED_BRANCH_RE = re.compile(r"^(main|master|release/.*)$")
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-_GIT_FORCE_RE = re.compile(r"\bgit\b[^\n;|&]*(\s--force\b|\s-f\b|\s--no-verify\b|\spush\s+\S+\s+(main|master)\b)")
 
 
 def _find_git_branch(start: Path) -> str | None:
@@ -26,8 +22,7 @@ def _find_git_branch(start: Path) -> str | None:
         if dot_git.is_file():
             txt = dot_git.read_text(encoding="utf-8", errors="replace").strip()
             if txt.startswith("gitdir:"):
-                raw = txt.split(":", 1)[1].strip()
-                gitdir = (dot_git.parent / raw).resolve()
+                gitdir = (dot_git.parent / txt.split(":", 1)[1].strip()).resolve()
                 break
         if cur == cur.parent:
             return None
@@ -36,30 +31,50 @@ def _find_git_branch(start: Path) -> str | None:
     if not head_file.is_file():
         return None
     head = head_file.read_text(encoding="utf-8", errors="replace").strip()
-    if head.startswith("ref: refs/heads/"):
-        return head[len("ref: refs/heads/"):]
-    return None
+    return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else None
+
+
+def _dangerous_git_cmd(cmd: str) -> bool:
+    for seg in re.split(r"&&|\|\||\n|[|;&]", cmd.replace("\\\n", " ")):
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            toks = seg.split()
+        if not toks or Path(toks[0]).name != "git":
+            continue
+        sub = next((t for t in toks[1:] if not t.startswith("-")), "")
+        flags = set(toks[1:])
+        if "--no-verify" in flags or (sub in ("commit", "merge", "cherry-pick") and "-n" in flags):
+            return True
+        if sub in ("push", "branch", "checkout", "switch", "clean", "reset") and (
+            "--force" in flags or "-f" in flags or "--force-with-lease" in flags
+        ):
+            return True
+        if sub == "push":
+            for arg in toks[1:]:
+                if arg.startswith("-"):
+                    continue
+                target = arg.split(":")[-1].lstrip("+")
+                if _PROTECTED_BRANCH_RE.match(target):
+                    return True
+    return False
 
 
 def evaluate_event(event: dict[str, Any]) -> tuple[bool, str]:
-    tool = str(event.get("tool_name", ""))
-    inp = event.get("tool_input") or {}
+    tool, inp = str(event.get("tool_name", "")), event.get("tool_input") or {}
     cwd = Path(str(event.get("cwd") or os.getcwd())).resolve()
     if tool in _WRITE_TOOLS:
         if os.environ.get("AAS_ALLOW_INPLACE") == "1":
             return True, ""
         raw_path = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
         target = (cwd / raw_path).resolve(strict=False) if raw_path else cwd
-        tmp_prefix = os.path.realpath("/tmp") + "/aas-"
-        if str(target).startswith(tmp_prefix):
+        if str(target).startswith(os.path.realpath("/tmp") + "/aas-"):
             return True, ""
         branch = _find_git_branch(target.parent if raw_path else cwd)
         if branch and _PROTECTED_BRANCH_RE.match(branch):
             return False, f"Blocked write on protected branch '{branch}'; use `aas wt new <slug>` first."
-    if tool == "Bash":
-        cmd = str(inp.get("command") or "")
-        if _GIT_FORCE_RE.search(cmd):
-            return False, "Blocked dangerous git flag (--force/-f/--no-verify/push main)."
+    if tool == "Bash" and _dangerous_git_cmd(str(inp.get("command") or "")):
+        return False, "Blocked dangerous git command (--force/-f/--no-verify/push protected branch)."
     return True, ""
 
 

@@ -1,13 +1,6 @@
 from __future__ import annotations
 
-import base64
-import concurrent.futures
-import json
-import os
-import re
-import tempfile
-import urllib.error
-import urllib.request
+import base64, concurrent.futures, json, os, re, subprocess, tempfile, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +8,7 @@ from ._util import run_cmd, run_git
 from .config import RepoConfig, main_repo_root
 from .guard import match_path_pattern
 
-_ACCOUNT_ALIASES = {
-    "finos_toan": "finos",
-    "finos_linh": "finos_team",
-    "finos_toan_max": "max",
-    "finos_lua": "finos_lua",
-}
+_ACCOUNT_ALIASES = {"finos_toan": "finos", "finos_linh": "finos_team", "finos_toan_max": "max", "finos_lua": "finos_lua"}
 _ACCT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DIFF_BUDGET = 120_000
 _ROLE_PROMPTS = (
@@ -43,8 +31,7 @@ def _claude_config_dir(repo: Path) -> Path | None:
         return None
     if not acct or not _ACCT_RE.match(acct):
         return None
-    mapped = _ACCOUNT_ALIASES.get(acct, acct)
-    cand = Path.home() / f".claude-{mapped}"
+    cand = Path.home() / f".claude-{_ACCOUNT_ALIASES.get(acct, acct)}"
     return cand if cand.is_dir() else None
 
 
@@ -69,60 +56,53 @@ def build_diff_packet(repo: Path, base_sha: str, head_sha: str, scoped: set[str]
         fpath = m.group(1) if m else ""
         pri.append((0 if fpath in scoped else 1, fpath, ch))
     pri.sort(key=lambda x: (x[0], x[1]))
-    out: list[str] = []
-    used = 0
-    prod_test_truncated = False
+    out, used, truncated = [], 0, False
     for rank, _, ch in pri:
         if used + len(ch) <= _DIFF_BUDGET:
             out.append(ch)
             used += len(ch)
         else:
             if rank == 0:
-                prod_test_truncated = True
+                truncated = True
             break
-    return "".join(out), prod_test_truncated
+    return "".join(out), truncated
 
 
-def _extract_json(raw: str) -> dict[str, Any] | None:
-    text = raw.strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            if obj.get("type") == "result":
-                if obj.get("is_error"):
-                    return None
-                return _extract_json(str(obj.get("result", "")))
-            if "verdict" in obj:
-                return obj
-    except json.JSONDecodeError:
-        pass
-    for m in re.finditer(r"\{[\s\S]*\}", text):
+def _extract_json(raw: str, *, depth: int = 0) -> dict[str, Any] | None:
+    text, dec = raw.strip(), json.JSONDecoder()
+    pos = 0
+    while (idx := text.find("{", pos)) != -1:
         try:
-            cand = json.loads(m.group(0))
-            if isinstance(cand, dict) and "verdict" in cand:
-                return cand
+            obj, end = dec.raw_decode(text, idx)
         except json.JSONDecodeError:
+            pos = idx + 1
             continue
+        pos = end
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "result" and depth == 0:
+            return None if obj.get("is_error") else _extract_json(str(obj.get("result", "")), depth=1)
+        if "verdict" in obj:
+            return obj
     return None
 
 
 def _call_anthropic(prompt: str, jpegs: list[Path], timeout: int) -> dict[str, Any]:
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     model = os.environ.get("AAS_ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
-    content: list[dict[str, Any]] = []
-    for img in jpegs[:4]:
-        b64 = base64.b64encode(img.read_bytes()).decode("ascii")
-        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}})
+    content: list[dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(p.read_bytes()).decode()}}
+        for p in jpegs[:4]
+    ]
     content.append({"type": "text", "text": prompt})
     body = json.dumps({"model": model, "max_tokens": 1800, "messages": [{"role": "user", "content": content}]}).encode()
     req = urllib.request.Request(
-        "https://api.anthropic.com/v1/messages",
-        data=body,
+        "https://api.anthropic.com/v1/messages", data=body,
         headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    txt = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    txt = "".join(b.get("text", "") for b in data.get("content", []) if isinstance(b, dict) and b.get("type") == "text")
     parsed = _extract_json(txt)
     if not parsed:
         return {"verdict": "REJECT", "vision": "FAIL" if jpegs else "SKIPPED", "findings": [], "error": "malformed Anthropic JSON"}
@@ -138,16 +118,15 @@ def _call_openai_compat(prompt: str, jpegs: list[Path], timeout: int) -> dict[st
     else:
         key, url = os.environ.get("OPENAI_API_KEY", ""), "https://api.openai.com/v1/chat/completions"
         model = os.environ.get("AAS_OPENAI_MODEL", "gpt-4o")
-    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-    for img in jpegs[:4]:
-        b64 = base64.b64encode(img.read_bytes()).decode("ascii")
-        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}] + [
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(p.read_bytes()).decode('ascii')}"}}
+        for p in jpegs[:4]
+    ]
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0}).encode()
     req = urllib.request.Request(url, data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    txt = str(data["choices"][0]["message"]["content"])
-    parsed = _extract_json(txt)
+    parsed = _extract_json(str(data["choices"][0]["message"]["content"]))
     if not parsed:
         return {"verdict": "REJECT", "vision": "FAIL" if jpegs else "SKIPPED", "findings": [], "error": "malformed OpenAI/xAI JSON"}
     if not jpegs:
@@ -158,19 +137,12 @@ def _call_openai_compat(prompt: str, jpegs: list[Path], timeout: int) -> dict[st
 def _call_claude_cli(repo: Path, prompt: str, timeout: int) -> dict[str, Any]:
     cdir = _claude_config_dir(repo)
     with tempfile.TemporaryDirectory(prefix="aas-rev-") as tmp:
-        env: dict[str, str] = {"TMPDIR": tmp}
-        if cdir:
-            env["CLAUDE_CONFIG_DIR"] = str(cdir)
+        env = {"TMPDIR": tmp, **({"CLAUDE_CONFIG_DIR": str(cdir)} if cdir else {})}
         cmd = [
             "claude", "-p", "--tools", "", "--strict-mcp-config",
             "--no-session-persistence", "--disable-slash-commands", "--output-format", "json",
         ]
-        saved = os.environ.pop("ANTHROPIC_API_KEY", None)
-        try:
-            res = run_cmd(cmd, Path(tmp), env=env, timeout=timeout, stdin_text=prompt)
-        finally:
-            if saved is not None:
-                os.environ["ANTHROPIC_API_KEY"] = saved
+        res = run_cmd(cmd, Path(tmp), env=env, drop_keys=("ANTHROPIC_API_KEY",), timeout=timeout, stdin_text=prompt)
     if res.returncode != 0:
         return {"verdict": "REJECT", "vision": "SKIPPED", "findings": [], "error": f"claude rc={res.returncode}"}
     parsed = _extract_json(res.stdout)
@@ -187,7 +159,10 @@ def _run_seat(repo: Path, provider: str, prompt: str, jpegs: list[Path], timeout
         if provider == "openai":
             return _call_openai_compat(prompt, jpegs, timeout)
         return _call_claude_cli(repo, prompt, timeout)
-    except (urllib.error.URLError, TimeoutError, OSError, KeyError, IndexError) as exc:
+    except (
+        urllib.error.URLError, subprocess.TimeoutExpired, json.JSONDecodeError,
+        TimeoutError, OSError, KeyError, IndexError, TypeError, AttributeError,
+    ) as exc:
         return {"verdict": "REJECT", "vision": "SKIPPED", "findings": [], "error": f"{provider}: {type(exc).__name__}"}
 
 
@@ -203,13 +178,15 @@ def _pick_providers() -> tuple[str, str, bool]:
     return "claude_cli", "claude_cli", False
 
 
+def _safe_line(val: Any) -> int:
+    m = re.search(r"\d+", str(val or ""))
+    return int(m.group(0)) if m else 0
+
+
 def _merge_seats(seats: list[dict[str, Any]]) -> dict[str, Any]:
     seen: set[tuple[str, int, str]] = set()
-    merged: list[dict[str, Any]] = []
-    errors: list[str] = []
-    vision_rank = {"FAIL": 3, "PASS": 2, "SKIPPED": 1}
-    vision = "SKIPPED"
-    any_reject = False
+    merged, errors = [], []
+    vision_rank, vision, any_reject = {"FAIL": 3, "PASS": 2, "SKIPPED": 1}, "SKIPPED", False
     for s in seats:
         if s.get("error"):
             errors.append(str(s["error"]))
@@ -218,43 +195,30 @@ def _merge_seats(seats: list[dict[str, Any]]) -> dict[str, Any]:
         v = str(s.get("vision", "SKIPPED")).upper()
         if vision_rank.get(v, 0) > vision_rank[vision]:
             vision = v
-        for f in s.get("findings") or []:
-            sev = str(f.get("severity", "P2")).upper()
-            if str(f.get("kind", "")).upper() == "HOLLOW_TEST" and sev == "P2":
+        raw_findings = s.get("findings")
+        for f in (raw_findings if isinstance(raw_findings, list) else []):
+            if not isinstance(f, dict):
+                continue
+            sev = str(f.get("severity") or "P2").upper()
+            if str(f.get("kind", "")).upper() == "HOLLOW_TEST" and sev not in ("P0", "P1"):
                 sev = "P1"
-            key = (str(f.get("file", "")), int(f.get("line", 0) or 0), sev)
+            ln = _safe_line(f.get("line"))
+            key = (str(f.get("file", "")), ln, sev)
             if key not in seen:
                 seen.add(key)
-                merged.append({**f, "severity": sev})
+                merged.append({**f, "severity": sev, "line": ln})
     p2s = [f for f in merged if f["severity"] == "P2"]
     if len(p2s) >= 2:
         for f in p2s:
             f["severity"] = "P1"
     blocking = [f for f in merged if f["severity"] in ("P0", "P1")]
     ok = not errors and not any_reject and not blocking and vision != "FAIL"
-    return {
-        "ok": ok,
-        "verdict": "PASS" if ok else "REJECT",
-        "vision": vision,
-        "findings": merged,
-        "errors": errors,
-        "seats": len(seats),
-    }
+    return {"ok": ok, "verdict": "PASS" if ok else "REJECT", "vision": vision, "findings": merged, "errors": errors, "seats": len(seats)}
 
 
 def run_review(
-    repo: Path,
-    base_sha: str,
-    head_sha: str,
-    spec_text: str,
-    cfg: RepoConfig,
-    guard_res: dict[str, Any],
-    jpegs: list[Path],
-    *,
-    panel: bool = False,
-    single: bool = False,
-    afk: bool = False,
-    print_only: bool = False,
+    repo: Path, base_sha: str, head_sha: str, spec_text: str, cfg: RepoConfig, guard_res: dict[str, Any], jpegs: list[Path],
+    *, panel: bool = False, single: bool = False, afk: bool = False, print_only: bool = False,
 ) -> dict[str, Any]:
     scoped = set(guard_res["prod_files"]) | set(guard_res["test_files"])
     diff_text, truncated = build_diff_packet(repo, base_sha, head_sha, scoped)
@@ -264,18 +228,13 @@ def run_review(
     if print_only:
         return {"ok": True, "verdict": "PRINT", "vision": "SKIPPED", "packet": base_prompt, "findings": [], "errors": []}
     lines = _count_diff_lines(repo, base_sha, head_sha, scoped)
-    high_risk = any(
-        match_path_pattern(f, pat)
-        for f in guard_res["all_files"]
-        for pat in cfg.high_risk_paths
-    )
+    high_risk = any(match_path_pattern(f, pat) for f in guard_res["all_files"] for pat in cfg.high_risk_paths)
     eff_single = single and not afk
     want_panel = (not eff_single) and (
         panel or afk or cfg.finos_mode or high_risk or lines > 250 or len(guard_res["prod_files"]) > 6
     )
     p1, p2, cross = _pick_providers()
-    prompt1 = f"{_ROLE_PROMPTS[0]}\n\n{base_prompt}"
-    prompt2 = f"{_ROLE_PROMPTS[1]}\n\n{base_prompt}"
+    prompt1, prompt2 = f"{_ROLE_PROMPTS[0]}\n\n{base_prompt}", f"{_ROLE_PROMPTS[1]}\n\n{base_prompt}"
     if want_panel and cross:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(_run_seat, repo, p1, prompt1, jpegs, cfg.reviewer_timeout_sec)
@@ -289,7 +248,8 @@ def run_review(
     else:
         s1 = _run_seat(repo, p1, prompt1, jpegs, cfg.reviewer_timeout_sec)
         seats = [s1]
-        p2_cnt = sum(1 for f in (s1.get("findings") or []) if str(f.get("severity", "")).upper() == "P2")
+        fs = s1.get("findings") if isinstance(s1.get("findings"), list) else []
+        p2_cnt = sum(1 for f in fs if isinstance(f, dict) and str(f.get("severity") or "").upper() == "P2")
         if not eff_single and p2_cnt >= 2:
             seats.append(_run_seat(repo, p2, prompt2, [], cfg.reviewer_timeout_sec))
     return _merge_seats(seats)

@@ -130,11 +130,24 @@ class TestReviewAndVerifyV2(unittest.TestCase):
                 "tool_input": {"file_path": "/tmp/aas-spec-demo.md"},
             })
             self.assertTrue(ok_tmp)
-            # aas wt clean --force allowed; git push --force blocked
+            # aas wt clean --force and git commit -m "fix -f" allowed; git push -u origin main blocked
             ok_wt, _ = evaluate_event({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "aas wt clean demo --force"}})
+            ok_msg, _ = evaluate_event({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": 'git commit -m "fix -f"'}})
             ok_git, _ = evaluate_event({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push --force origin x"}})
+            ok_main, _ = evaluate_event({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push -u origin main"}})
             self.assertTrue(ok_wt)
+            self.assertTrue(ok_msg)
             self.assertFalse(ok_git)
+            self.assertFalse(ok_main)
+
+            # _extract_json with prose braces + _merge_seats with range line "10-15"
+            prose = 'Check {foo} then {"verdict":"PASS","vision":"SKIPPED","findings":[{"severity":"P2","kind":"HOLLOW_TEST","file":"a.py","line":"10-15","msg":"x"}]} end'
+            ex = rmod._extract_json(prose)
+            self.assertIsNotNone(ex)
+            merged = rmod._merge_seats([ex])
+            self.assertFalse(merged["ok"])
+            self.assertEqual(merged["findings"][0]["severity"], "P1")
+            self.assertEqual(merged["findings"][0]["line"], 10)
 
 
 if __name__ == "__main__":

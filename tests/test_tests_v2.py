@@ -122,6 +122,25 @@ class TestTestsV2(unittest.TestCase):
             self.assertEqual(res2["error"], "RED_COMPILE_ERROR")
             self.assertEqual(_git(repo, "status", "--porcelain"), "")
 
+    def test_failed_test_cannot_pass_via_dict_unpack_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "aas_home"
+            repo, base = _init_py_repo(tmp)
+            # Failing test with parsed counts MUST return ok=False!
+            (repo / "tests/test_calc.py").write_text(
+                "import unittest\nfrom src.calc import add\nclass T(unittest.TestCase):\n"
+                "    def test_fail(self): self.assertEqual(add(2, 3), 5)\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "failing test")
+            head = _git(repo, "rev-parse", "HEAD")
+            cfg = RepoConfig(test_cmd=[[sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"]], skip_base_run=True)
+            with mock.patch.object(util, "AAS_HOME", fake_home), mock.patch.object(tmod, "AAS_HOME", fake_home):
+                res = tmod.run_tests(repo, base, head, cfg, {"prod_files": [], "test_files": ["tests/test_calc.py"]})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["failures"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

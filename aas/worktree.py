@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import argparse
-import os
-import re
-import shutil
-import subprocess
+import argparse, os, re, shutil, subprocess
 from pathlib import Path
 
 from ._util import read_json, run_git
@@ -40,7 +36,8 @@ def _unity_editor_live(repo: Path) -> bool:
 
 
 def _is_safe_cow_entry(main: Path, rel: str) -> bool:
-    if ".git" in Path(rel).parts:
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or ".." in parts or ".git" in parts:
         return False
     if run_git(main, ["check-ignore", "-q", rel]).returncode == 0:
         return True
@@ -63,16 +60,19 @@ def _cow_copy_dirs(main: Path, wt: Path, cow_dirs: list[str]) -> None:
         if unity_live and Path(rel).parts and Path(rel).parts[0] == "Library":
             print(f"Warning: Unity Editor active on {main.name}; skipping CoW for {rel}")
             continue
+        if not _is_safe_cow_entry(main, rel):
+            continue
         src, dst = main / rel, wt / rel
-        if not src.exists() or src.is_symlink() or dst.exists():
+        if not src.exists() or src.is_symlink() or dst.exists() or dst.is_symlink():
             continue
-        if src.stat().st_dev != wt_dev or not _is_safe_cow_entry(main, rel):
-            continue
-        if src.is_dir() and any(src.rglob(".git")):
+        if src.stat().st_dev != wt_dev or (src.is_dir() and (src / ".git").exists()):
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
-        res = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=180)
-        if res.returncode != 0:
+        try:
+            res = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=180)
+            if res.returncode != 0:
+                _unlink_or_rmtree(dst)
+        except subprocess.TimeoutExpired:
             _unlink_or_rmtree(dst)
     for pat in _UNITY_LOCK_GLOBS:
         for hit in wt.glob(pat):
@@ -81,9 +81,8 @@ def _cow_copy_dirs(main: Path, wt: Path, cow_dirs: list[str]) -> None:
 
 
 def _copy_claude_local(main: Path, wt: Path) -> None:
-    src = main / ".claude" / "settings.local.json"
-    dst = wt / ".claude" / "settings.local.json"
-    if src.is_file() and not src.is_symlink() and not dst.exists():
+    src, dst = main / ".claude" / "settings.local.json", wt / ".claude" / "settings.local.json"
+    if src.is_file() and not src.is_symlink() and not dst.exists() and not dst.is_symlink():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
@@ -114,13 +113,13 @@ def wt_clean(repo: Path, slug: str, *, force: bool = False) -> None:
     cwd = Path.cwd().resolve()
     if wt == main.resolve() or wt.parent != wt_root or cwd.is_relative_to(wt):
         raise ValueError(f"Refusing to remove unsafe worktree target: {wt}")
-    args = ["worktree", "remove", str(wt)]
-    if force:
-        args = ["worktree", "remove", "-f", "-f", str(wt)]
+    args = ["worktree", "remove", "-f", "-f", str(wt)] if force else ["worktree", "remove", str(wt)]
     res = run_git(main, args, timeout=180)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or f"worktree remove failed: {wt}")
-    run_git(main, ["branch", "-D" if force else "-d", f"aas/{slug}"])
+    br = run_git(main, ["branch", "-D" if force else "-d", f"aas/{slug}"])
+    if br.returncode != 0:
+        raise RuntimeError(f"Removed worktree but branch aas/{slug} kept ({br.stderr.strip()}); retry with --force")
 
 
 def wt_cli(argv: list[str]) -> int:
@@ -139,8 +138,7 @@ def wt_cli(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "new":
-            wt = wt_new(Path(args.repo), args.slug, args.base)
-            print(f"Worktree ready: {wt}")
+            print(f"Worktree ready: {wt_new(Path(args.repo), args.slug, args.base)}")
         elif args.cmd == "list":
             print(run_git(Path(args.repo), ["worktree", "list"]).stdout.strip())
         else:

@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import fnmatch
-import json
-import plistlib
-import re
-import xml.etree.ElementTree as ET
+import fnmatch, json, plistlib, re, xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +10,7 @@ from .config import RepoConfig
 _ZERO_SHA = "0" * 40
 _IGNORE_DIRS = {"fixtures", "snapshots", "__snapshots__"}
 _TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "androidtest", "commontest"}
-_TEST_NAME_RE = re.compile(r"(^test_|\.(test|spec)\.|Test\.(kt|java|cs|py|ts|tsx|js|jsx)$|Tests?\.(cs|kt|java)$)")
+_TEST_NAME_RE = re.compile(r"(^test_|\.(test|spec)\.|_test\.(go|py|rs|ts|js)$|Tests?\.(kt|java|cs|py|ts|tsx|js|jsx)$)")
 _NESTED_TEST_RE = re.compile(r"(^|/)src/(test|androidTest|commonTest)/")
 _DEFAULT_PROTECTED = (
     "jest.config.*", "vitest.config.*", "playwright.config.*", "pytest.ini",
@@ -40,25 +36,23 @@ _LINT_SUPPRESS_RE = re.compile(r"(#\s*(?:noqa|type:\s*ignore)|eslint-disable|@Su
 _CODE_EXTS = {".py", ".kt", ".java", ".cs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".swift"}
 
 
+def _fnm(p: str, pat: str) -> bool:
+    return fnmatch.fnmatch(p, pat) or ("**/" in pat and fnmatch.fnmatch(p, pat.replace("**/", "")))
+
+
 def match_path_pattern(path: str, pattern: str) -> bool:
-    p = path.lstrip("/")
-    anchored = "/" in pattern
-    pat = pattern.lstrip("/")
+    p, anchored, pat = path.lstrip("/"), "/" in pattern, pattern.lstrip("/")
     if pat.endswith("/"):
         pat = pat.rstrip("/")
-        return p == pat or p.startswith(pat + "/") or fnmatch.fnmatch(p, pat + "/**")
+        return p == pat or p.startswith(pat + "/") or _fnm(p, pat + "/**")
     if not anchored:
-        return fnmatch.fnmatch(Path(p).name, pat) or fnmatch.fnmatch(p, pat)
-    if fnmatch.fnmatch(p, pat):
-        return True
-    return fnmatch.fnmatch(p, pat + "/**") if not pat.endswith("*") else False
+        return fnmatch.fnmatch(Path(p).name, pat) or _fnm(p, pat)
+    return _fnm(p, pat) or (not pat.endswith("*") and _fnm(p, pat + "/**"))
 
 
 def _matches_root(path: str, root: str) -> bool:
     r = root.strip("/")
-    if not r:
-        return False
-    return fnmatch.fnmatch(path, r) or fnmatch.fnmatch(path, r + "/*") or fnmatch.fnmatch(path, r + "/**")
+    return bool(r) and (_fnm(path, r) or _fnm(path, r + "/*") or _fnm(path, r + "/**"))
 
 
 def _has_ignored_dir(path: str) -> bool:
@@ -68,9 +62,7 @@ def _has_ignored_dir(path: str) -> bool:
 def _is_test_path(path: str, cfg: RepoConfig) -> bool:
     if _has_ignored_dir(path):
         return False
-    if any(_matches_root(path, r) for r in cfg.test_roots):
-        return True
-    if _NESTED_TEST_RE.search(path):
+    if any(_matches_root(path, r) for r in cfg.test_roots) or _NESTED_TEST_RE.search(path):
         return True
     parts = [p.lower() for p in Path(path).parts[:-1]]
     return any(p in _TEST_DIRS for p in parts) or bool(_TEST_NAME_RE.search(Path(path).name))
@@ -79,57 +71,59 @@ def _is_test_path(path: str, cfg: RepoConfig) -> bool:
 def _is_prod_path(path: str, cfg: RepoConfig) -> bool:
     if _has_ignored_dir(path) or _is_test_path(path, cfg):
         return False
-    if cfg.prod_roots:
-        return any(_matches_root(path, r) for r in cfg.prod_roots)
-    return Path(path).suffix.lower() in _CODE_EXTS
+    return any(_matches_root(path, r) for r in cfg.prod_roots) if cfg.prod_roots else Path(path).suffix.lower() in _CODE_EXTS
 
 
 def _is_ui_path(path: str, cfg: RepoConfig) -> bool:
     if cfg.ui_globs:
         return any(match_path_pattern(path, g) for g in cfg.ui_globs)
     p = Path(path)
-    if p.suffix.lower() in _UI_EXTS:
-        return True
-    return p.suffix.lower() == ".xml" and "res/layout" in path
+    return p.suffix.lower() in _UI_EXTS or (p.suffix.lower() == ".xml" and "res/layout" in path)
 
 
 def _parse_raw_diff(raw: bytes) -> list[dict[str, str]]:
-    tokens = raw.split(b"\x00")
-    entries: list[dict[str, str]] = []
-    i = 0
+    tokens, entries, i = raw.split(b"\x00"), [], 0
     while i + 1 < len(tokens):
         meta = tokens[i].decode("utf-8", errors="replace").lstrip(":")
         path = tokens[i + 1].decode("utf-8", errors="replace")
         i += 2
         parts = meta.split()
-        if len(parts) < 5 or not path:
-            continue
-        entries.append({
-            "old_mode": parts[0], "new_mode": parts[1],
-            "old_sha": parts[2], "new_sha": parts[3],
-            "status": parts[4][0], "path": path,
-        })
+        if len(parts) >= 5 and path:
+            entries.append({
+                "old_mode": parts[0], "new_mode": parts[1], "old_sha": parts[2],
+                "new_sha": parts[3], "status": parts[4][0], "path": path,
+            })
     return entries
 
 
 def _added_lines_by_file(diff_text: str) -> dict[str, list[tuple[int, str]]]:
     by_file: dict[str, list[tuple[int, str]]] = {}
-    cur = ""
-    lineno = 0
+    cur, lineno, in_hunk = "", 0, False
     for line in diff_text.splitlines():
-        if line.startswith("+++ b/"):
-            cur = line[6:]
-            by_file.setdefault(cur, [])
-        elif line.startswith("@@"):
+        if line.startswith("diff --git "):
+            cur, in_hunk = "", False
+        elif not in_hunk and line.startswith("+++ "):
+            target = line[4:].rstrip("\t")
+            cur = target[2:] if target.startswith("b/") else ""
+            if cur:
+                by_file.setdefault(cur, [])
+        elif line.startswith("@@ "):
             m = re.search(r"\+(\d+)", line)
-            lineno = int(m.group(1)) if m else 0
-        elif cur and line.startswith("+") and not line.startswith("+++"):
-            by_file[cur].append((lineno, line[1:]))
-            lineno += 1
+            lineno, in_hunk = (int(m.group(1)) if m else 0), True
+        elif in_hunk and cur:
+            if line.startswith("+"):
+                by_file[cur].append((lineno, line[1:]))
+                lineno += 1
+            elif line.startswith(" "):
+                lineno += 1
+            elif not line.startswith("-") and not line.startswith("\\"):
+                in_hunk = False
     return by_file
 
 
 def _check_package_json(repo: Path, entry: dict[str, str], findings: list[dict[str, Any]]) -> None:
+    if entry["status"] == "D":
+        return
     def _scripts(sha: str) -> dict[str, Any] | None:
         if sha == _ZERO_SHA:
             return {}
@@ -142,22 +136,20 @@ def _check_package_json(repo: Path, entry: dict[str, str], findings: list[dict[s
             return None
         return obj.get("scripts", {}) if isinstance(obj, dict) else None
 
-    old_s = _scripts(entry["old_sha"])
-    new_s = _scripts(entry["new_sha"])
+    old_s, new_s = _scripts(entry["old_sha"]), _scripts(entry["new_sha"])
     if new_s is None or not isinstance(new_s, dict):
         findings.append({"id": "PKG-TEST", "severity": "P0", "file": entry["path"], "msg": "Malformed package.json"})
         return
     old_s = old_s if isinstance(old_s, dict) else {}
     for k in set(old_s) | set(new_s):
-        if re.search(r"(^|[:_-])(test|e2e|pretest|posttest)\b", k, re.I) and old_s.get(k) != new_s.get(k):
+        if re.search(r"(^|[:_-])(test|e2e|pretest|posttest)(?=$|[:_-])", k, re.I) and old_s.get(k) != new_s.get(k):
             findings.append({"id": "PKG-TEST", "severity": "P0", "file": entry["path"], "msg": f"Test script altered: {k}"})
 
 
 def _check_mobile_manifest(repo: Path, head_sha: str, entry: dict[str, str], findings: list[dict[str, Any]]) -> None:
     if entry["status"] == "D":
         return
-    path = entry["path"]
-    name = Path(path).name
+    path, name = entry["path"], Path(entry["path"]).name
     if name not in ("AndroidManifest.xml", "Info.plist"):
         return
     blob = run_git(repo, ["cat-file", "blob", f"{head_sha}:{path}"], text=False)
@@ -172,7 +164,7 @@ def _check_mobile_manifest(repo: Path, head_sha: str, entry: dict[str, str], fin
             for k, v in elem.attrib.items():
                 if k.endswith("usesCleartextTraffic") and v.lower() == "true":
                     findings.append({"id": "MOB-CLEARTEXT", "severity": "P0", "file": path, "msg": "usesCleartextTraffic=true"})
-    elif name == "Info.plist":
+    else:
         try:
             data = plistlib.loads(blob.stdout)
         except Exception:
@@ -185,10 +177,7 @@ def _check_mobile_manifest(repo: Path, head_sha: str, entry: dict[str, str], fin
 
 
 def _unity_ignored(path: str) -> bool:
-    for part in Path(path).parts:
-        if part.startswith(".") or part.endswith("~") or part.endswith(".tmp"):
-            return True
-    return False
+    return any(part.startswith(".") or part.endswith("~") or part.endswith(".tmp") for part in Path(path).parts)
 
 
 def _has_assets_seg(path: str) -> bool:
@@ -196,7 +185,9 @@ def _has_assets_seg(path: str) -> bool:
     return "Assets" in parts and parts.index("Assets") < len(parts) - 1
 
 
-def _check_unity_meta(repo: Path, head_sha: str, entries: list[dict[str, str]], findings: list[dict[str, Any]]) -> None:
+def _check_unity_meta(repo: Path, head_sha: str, cfg: RepoConfig, entries: list[dict[str, str]], findings: list[dict[str, Any]]) -> None:
+    if cfg.stack not in ("", "unity"):
+        return
     relevant = [e["path"] for e in entries if _has_assets_seg(e["path"]) and not _unity_ignored(e["path"])]
     if not relevant:
         return
@@ -214,9 +205,8 @@ def _check_unity_meta(repo: Path, head_sha: str, entries: list[dict[str, str]], 
             target = p[:-5]
             if (p in head_files) != (target in (head_files | head_dirs)):
                 findings.append({"id": "UNITY-META", "severity": "P0", "file": p, "msg": f"Orphan or missing target {target}"})
-        else:
-            if (p in head_files) != ((p + ".meta") in head_files):
-                findings.append({"id": "UNITY-META", "severity": "P0", "file": p, "msg": f"Missing or orphan {p}.meta"})
+        elif (p in head_files) != ((p + ".meta") in head_files):
+            findings.append({"id": "UNITY-META", "severity": "P0", "file": p, "msg": f"Missing or orphan {p}.meta"})
         cur = Path(p).parent
         while str(cur) not in ("", ".") and _has_assets_seg(cur.as_posix()):
             d = cur.as_posix()
@@ -227,17 +217,13 @@ def _check_unity_meta(repo: Path, head_sha: str, entries: list[dict[str, str]], 
             cur = cur.parent
 
 
-def _run_custom_rules(
-    cfg: RepoConfig,
-    added: dict[str, list[tuple[int, str]]],
-    findings: list[dict[str, Any]],
-) -> None:
+def _run_custom_rules(cfg: RepoConfig, added: dict[str, list[tuple[int, str]]], findings: list[dict[str, Any]]) -> None:
     for rule in cfg.custom_rules:
-        rid = str(rule.get("id", "CUSTOM"))
-        sev = str(rule.get("severity", "P1"))
-        pat = str(rule.get("pattern", ""))
-        msg = str(rule.get("message", rid))
-        paths = rule.get("paths") or []
+        rid, sev = str(rule.get("id", "CUSTOM")), str(rule.get("severity", "P1"))
+        pat, msg, paths = str(rule.get("pattern", "")), str(rule.get("message", rid)), rule.get("paths") or []
+        if not pat:
+            findings.append({"id": "CONFIG-ERROR", "severity": "P0", "file": "verify.toml", "msg": f"{rid}: empty pattern"})
+            continue
         try:
             rx = re.compile(pat)
         except re.error as exc:
@@ -252,14 +238,16 @@ def _run_custom_rules(
 
 
 def run_guard(repo: Path, base_sha: str, head_sha: str, cfg: RepoConfig) -> dict[str, Any]:
-    raw = run_git(repo, ["diff", "--raw", "--no-renames", "-z", f"{base_sha}..{head_sha}"], text=False)
+    raw = run_git(repo, ["diff", "--raw", "--full-index", "--no-renames", "-z", f"{base_sha}..{head_sha}"], text=False)
     diff = run_git(repo, ["diff", "-U0", "--no-renames", f"{base_sha}..{head_sha}"])
-    entries = _parse_raw_diff(raw.stdout)
-    added = _added_lines_by_file(diff.stdout)
+    if raw.returncode != 0 or diff.returncode != 0:
+        return {
+            "ok": False, "findings": [{"id": "GIT-DIFF", "severity": "P0", "file": "", "msg": "git diff failed"}],
+            "prod_files": [], "test_files": [], "ui_files": [], "all_files": [],
+        }
+    entries, added = _parse_raw_diff(raw.stdout), _added_lines_by_file(diff.stdout)
     findings: list[dict[str, Any]] = []
-    prod_files: list[str] = []
-    test_files: list[str] = []
-    ui_files: list[str] = []
+    prod_files, test_files, ui_files = [], [], []
     protected = list(_DEFAULT_PROTECTED) + list(cfg.protected_paths)
     for entry in entries:
         p = entry["path"]
@@ -267,8 +255,7 @@ def run_guard(repo: Path, base_sha: str, head_sha: str, cfg: RepoConfig) -> dict
             findings.append({"id": "OBJ-MODE", "severity": "P0", "file": p, "msg": f"Blocked git mode {entry['new_mode']}"})
         if any(match_path_pattern(p, pat) for pat in protected):
             findings.append({"id": "PROTECTED", "severity": "P0", "file": p, "msg": "Protected path modified"})
-        is_test = _is_test_path(p, cfg)
-        is_prod = _is_prod_path(p, cfg)
+        is_test, is_prod = _is_test_path(p, cfg), _is_prod_path(p, cfg)
         if is_test:
             test_files.append(p)
         elif is_prod:
@@ -290,16 +277,12 @@ def run_guard(repo: Path, base_sha: str, head_sha: str, cfg: RepoConfig) -> dict
                 findings.append({"id": "ERR-001", "severity": "P1", "file": p, "line": lineno, "msg": "Empty catch/except"})
             if (is_prod or is_test) and _LINT_SUPPRESS_RE.search(chunk):
                 findings.append({"id": "LINT-SUPPRESS", "severity": "P1", "file": p, "line": lineno, "msg": "Lint suppression"})
-    _check_unity_meta(repo, head_sha, entries, findings)
+    _check_unity_meta(repo, head_sha, cfg, entries, findings)
     _run_custom_rules(cfg, added, findings)
     if prod_files and not test_files:
         findings.append({"id": "PROD-NO-TEST", "severity": "P1", "file": prod_files[0], "msg": "Prod changed without tests"})
     blocking = [f for f in findings if f["severity"] in ("P0", "P1")]
     return {
-        "ok": not blocking,
-        "findings": findings,
-        "prod_files": sorted(prod_files),
-        "test_files": sorted(test_files),
-        "ui_files": sorted(ui_files),
-        "all_files": [e["path"] for e in entries],
+        "ok": not blocking, "findings": findings, "prod_files": sorted(prod_files),
+        "test_files": sorted(test_files), "ui_files": sorted(ui_files), "all_files": [e["path"] for e in entries],
     }
