@@ -23,19 +23,20 @@ GLOBAL_RULE_FILES=(
   "$HOME/.codex/AGENTS.md"
   "$HOME/.config/opencode/AGENTS.md"
 )
-WRITABLE=0 UNINSTALL=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0 NO_AUTO_ACTIVATE=0
+WRITABLE=0 UNINSTALL=0 PURGE=0 SELFTEST=0 LINK_SKILL=0 CLEAN_LEGACY=0 NO_AUTO_ACTIVATE=0
 REPOS=()
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--link-skill] [--no-auto-activate] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall] [-h]
+Usage: ./install.sh [--link-skill] [--no-auto-activate] [--writable] [--selftest] [--repo <path>]... [--clean-legacy] [--uninstall [--purge]] [-h]
   --link-skill        Symlink ONLY skills/aas globally into Claude, Antigravity, Grok, Codex & OpenCode + enable global auto-activate rule
   --no-auto-activate  With --link-skill: skip adding the global auto-activate block to CLAUDE.md / GEMINI.md / AGENTS.md
   --repo <path>       Optional: register custom overrides in ~/.aas/repos/<name>/ (auto-detect works without this)
   --clean-legacy      With --repo: remove legacy v0.11.1 auto-agent-skill copies and reminder hook from target repo
   --writable          Keep ~/.aas/aas writable (default: chmod -R a-w read-only)
   --selftest          Run verify.py selftest after installing
-  --uninstall         Remove ~/.aas, ~/.local/bin/aas, global skill symlinks, and auto-activate rule blocks
+  --uninstall         Remove ~/.aas core, ~/.local/bin/aas, symlinks & auto-activate rules (preserves repos/ & metrics.jsonl unless --purge)
+  --purge             With --uninstall: also delete ~/.aas/repos/, metrics.jsonl, and .hmac_key
 EOF
 }
 
@@ -43,6 +44,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --writable)         WRITABLE=1 ;;
     --uninstall)        UNINSTALL=1 ;;
+    --purge)            PURGE=1 ;;
     --selftest)         SELFTEST=1 ;;
     --link-skill)       LINK_SKILL=1 ;;
     --no-auto-activate) NO_AUTO_ACTIVATE=1 ;;
@@ -89,8 +91,13 @@ PY
   fi
   if [[ -d "$INSTALL_DIR" ]]; then
     chmod -R u+w "$INSTALL_DIR" 2>/dev/null || true
-    rm -rf "$INSTALL_DIR"
-    echo "Removed $INSTALL_DIR"
+    if [[ "$PURGE" -eq 1 ]]; then
+      rm -rf "$INSTALL_DIR"
+      echo "Purged $INSTALL_DIR (including repos/, metrics.jsonl, and .hmac_key)"
+    else
+      rm -rf "$INSTALL_DIR/aas" "$INSTALL_DIR/skills" "$INSTALL_DIR/VERSION" "$INSTALL_DIR/verify.toml.example"
+      echo "Removed AAS core from $INSTALL_DIR (kept repos/, metrics.jsonl, .hmac_key — pass --purge to delete all)"
+    fi
   else
     echo "Nothing to remove: $INSTALL_DIR does not exist"
   fi
@@ -188,21 +195,24 @@ fi
 mkdir -p "$BIN_DIR"
 cat > "$BIN_PATH" <<EOF
 #!/usr/bin/env bash
-# AAS global CLI wrapper
+# AAS global CLI wrapper (CWD-safe: never imports repo-local ./aas shadowing \$AAS_HOME/aas)
 set -euo pipefail
 AAS_HOME="\${AAS_HOME:-$INSTALL_DIR}"
-export PYTHONPATH="\$AAS_HOME\${PYTHONPATH:+:\$PYTHONPATH}"
+run_mod() {
+  local mod="\$1"; shift
+  exec python3 -B -c 'import os, runpy, sys; h = os.path.realpath(sys.argv[1]); mod = sys.argv[2]; cwd = os.path.realpath(os.getcwd()); sys.path[:] = [h] + [p for p in sys.path if p not in ("", ".") and os.path.realpath(p) != cwd]; sys.argv = [mod, *sys.argv[3:]]; runpy.run_module(mod, run_name="__main__")' "\$AAS_HOME" "\$mod" "\$@"
+}
 cmd="\${1:-help}"
 shift || true
 case "\$cmd" in
-  wt)       exec python3 -B -m aas.worktree "\$@" ;;
-  snap)     exec python3 -B -m aas.evidence "\$@" ;;
-  verify)   exec python3 -B -m aas.verify run "\$@" ;;
-  selftest) exec python3 -B -m aas.verify selftest "\$@" ;;
-  run)      exec python3 -B -m aas.afk_loop run "\$@" ;;
-  report)   exec python3 -B -m aas.afk_loop report "\$@" ;;
+  wt)       run_mod aas.worktree "\$@" ;;
+  snap)     run_mod aas.evidence "\$@" ;;
+  verify)   run_mod aas.verify run "\$@" ;;
+  selftest) run_mod aas.verify selftest "\$@" ;;
+  run)      run_mod aas.afk_loop run "\$@" ;;
+  report)   run_mod aas.afk_loop report "\$@" ;;
   version|-v|--version)
-    ver="\$(tr -d '\\r\\n' < "\$AAS_HOME/VERSION" 2>/dev/null || echo '1.0.0')"
+    ver="\$(tr -d '\\r\\n' < "\$AAS_HOME/VERSION" 2>/dev/null || echo '1.1.0')"
     echo "AAS v\$ver (\$AAS_HOME)"
     ;;
   help|-h|--help)
@@ -210,7 +220,7 @@ case "\$cmd" in
 Usage: aas <command> [args...]
   wt       new <slug> | list | clean <slug> | prune   (isolated worktree + APFS CoW)
   snap     [out.png] [--serial <id>] [--json]         (capture Android acceptance screenshot)
-  verify   [--repo .] [--spec SPEC.md] [--base HEAD] [--evidence PATH] [--skip-review] [--json]
+  verify   [--repo .] [--spec SPEC.md] [--base REF] [--evidence PATH] [--json]
   run      (--spec SPEC.md | --queue DIR) [--repo .] [--base HEAD] [--json]
   report   [--json]
   selftest [--json]
@@ -226,7 +236,7 @@ EOF
 chmod 755 "$BIN_PATH"
 echo "Installed CLI: $BIN_PATH"
 
-VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
+VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.1.0')"
 echo "Installed AAS v$VER into $INSTALL_DIR [$LOCK_STATUS]"
 
 if [[ "${#REPOS[@]}" -gt 0 ]]; then
@@ -260,19 +270,26 @@ elif (repo / "gradlew").is_file() or any(repo.glob("*/gradlew")):
     cow_dirs = [".gradle", "local.properties", ".claude/settings.local.json"]
     if (repo / "CarConnect" / "gradlew").is_file():
         cow_dirs.extend(["CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/app/libs"])
-    test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo / "gradlew").is_file() else []
+    nested_gradles = sorted(repo.glob("*/gradlew"))
+    if (repo / "gradlew").is_file():
+        test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"]
+    elif nested_gradles:
+        sub = nested_gradles[0].parent.name
+        test_cmd = [f"./{sub}/gradlew", "-p", sub, "testDebugUnitTest", "--rerun", "--no-daemon"]
+    else:
+        test_cmd = []
     junit_globs = ["**/build/test-results/**/*.xml"]
     heavy = True
     finos = False
-elif (repo / "package.json").is_file() or "finos" in str(repo).lower():
+elif (repo / "package.json").is_file() or any("finos" in p.lower() for p in repo.parts):
     stack = "web"
     prod_roots = ["src/", "app/"]
     test_roots = ["tests/", "__tests__/"]
     cow_dirs = ["node_modules", ".claude/settings.local.json"]
     test_cmd = ["npm", "test"] if (repo / "package.json").is_file() else []
-    junit_globs = ["test-results/*.xml"]
+    junit_globs = []
     heavy = False
-    finos = "finos" in str(repo).lower()
+    finos = any("finos" in p.lower() for p in repo.parts)
 else:
     stack = "auto"
     prod_roots = ["src/"]
@@ -285,7 +302,7 @@ else:
 
 if not cfg_out.exists():
     toml_lines = [
-        f'# AAS v1.0.0 immutable repo config for {repo.name}',
+        f'# AAS v1.1.0 immutable repo config for {repo.name}',
         f'# Stored outside author write scope: {cfg_out}',
         f'stack = "{stack}"',
         f'land_mode = "pr"',
@@ -345,11 +362,5 @@ fi
 
 if [[ "$SELFTEST" -eq 1 ]]; then
   echo "Running verifier selftest..."
-  if [[ -f "$INSTALL_DIR/aas/verify.py" ]]; then
-    PYTHONPATH="$INSTALL_DIR" python3 -B -m aas.verify selftest
-  elif [[ -f "$INSTALL_DIR/verify.py" ]]; then
-    PYTHONPATH="$INSTALL_DIR" python3 -B "$INSTALL_DIR/verify.py" selftest
-  else
-    PYTHONPATH="$INSTALL_DIR" python3 -B -c "from aas.sandbox import run_sandbox_selftests; ok, msgs = run_sandbox_selftests(); print('\n'.join(msgs)); raise SystemExit(0 if ok else 1)"
-  fi
+  "$BIN_PATH" selftest
 fi

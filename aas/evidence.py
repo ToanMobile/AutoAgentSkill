@@ -26,15 +26,19 @@ __all__ = [
 ]
 
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
-_TEST_PATH_RE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|androidTest|testFixtures|spec|fixtures|mocks?)/"
-    r"|(?:Test|Tests|Spec)\.[A-Za-z0-9]+$",
+_TEST_DIR_RE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|androidTest|testFixtures|spec|fixtures|mocks?)/",
     re.IGNORECASE,
 )
+_TEST_SUFFIX_RE = re.compile(r"(?:Test|Tests|Spec)\.[A-Za-z0-9]+$")
 _UI_EXTS = frozenset({".tsx", ".jsx", ".vue", ".svelte", ".html", ".htm", ".css", ".scss", ".less", ".unity", ".prefab", ".uxml", ".uss"})
-_ANDROID_UI_RES_RE = re.compile(r"(?:^|/)res/(?:layout|drawable|menu|navigation|color|anim|animator)[^/]*/.*\.xml$", re.IGNORECASE)
+_ANDROID_UI_RES_RE = re.compile(
+    r"(?:^|/)res/(?:(?:layout|drawable|menu|navigation|color|anim|animator)[^/]*/.*\.xml"
+    r"|values[^/]*/.*(?:theme|style|color)[^/]*\.xml)$",
+    re.IGNORECASE,
+)
 _UI_CLASS_RE = re.compile(
-    r"(?:Screen|Dialog|BottomSheet|Sheet|Modal|Popup|Overlay|Activity|Fragment|View|Widget|Card|Banner|Toolbar|TopBar|NavBar|Panel|Hud|HUD|Button|Theme)\.(?:kt|java|swift|cs)$"
+    r"(?:Screen|Route|Content|Layout|Container|Dialog|BottomSheet|Sheet|Modal|Popup|Overlay|Activity|Fragment|View|Widget|Card|Banner|Toolbar|TopBar|NavBar|Panel|Hud|HUD|Button|Theme)\.(?:kt|java|swift|cs)$"
 )
 _UI_DIR_CODE_RE = re.compile(r"(?:^|/)(?:ui|compose|screens?|dialogs?|views?|components?|widgets?|presentation|pages?)/.*\.(?:kt|java|swift|cs)$", re.IGNORECASE)
 
@@ -54,7 +58,7 @@ def detect_ui_files(changed_files: Sequence[str]) -> list[str]:
     ui: list[str] = []
     for raw in changed_files:
         norm = str(raw).replace("\\", "/").lstrip("./")
-        if not norm or _TEST_PATH_RE.search(norm):
+        if not norm or _TEST_DIR_RE.search(norm) or _TEST_SUFFIX_RE.search(norm):
             continue
         name = Path(norm).name
         if name.lower() == "androidmanifest.xml":
@@ -73,18 +77,18 @@ def detect_ui_files(changed_files: Sequence[str]) -> list[str]:
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 
 
-def _parse_and_check_png(data: bytes) -> tuple[int, int, bool] | None:
-    """Validate PNG IHDR + real IDAT zlib scanlines + blank-image check (pure stdlib).
+def _parse_and_check_png(data: bytes) -> tuple[int, int, bool, int] | None:
+    """Validate PNG IHDR + chunk CRCs + real IDAT zlib scanlines + blank-image check (pure stdlib).
 
-    Returns ``(width, height, is_blank)`` or ``None`` if forged/corrupted.
+    Returns ``(width, height, is_blank, payload_bytes)`` or ``None`` if forged/corrupted.
     """
     if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
         return None
     w, h, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", data[16:29])
-    if w <= 0 or h <= 0 or comp != 0 or filt != 0 or color_type not in _PNG_CHANNELS or bit_depth not in (1, 2, 4, 8, 16):
+    if w <= 0 or h <= 0 or comp != 0 or filt != 0 or interlace != 0 or color_type not in _PNG_CHANNELS or bit_depth not in (8, 16):
         return None
 
-    # Walk PNG chunks to gather IDAT payload and confirm IEND
+    # Walk PNG chunks, verify CRCs on IHDR/IDAT/IEND, and gather IDAT payload
     pos = 8
     n = len(data)
     idat_parts: list[bytes] = []
@@ -95,6 +99,11 @@ def _parse_and_check_png(data: bytes) -> tuple[int, int, bool] | None:
         data_end = pos + 8 + clen
         if data_end + 4 > n:
             return None
+        if ctype in (b"IHDR", b"IDAT", b"IEND"):
+            expected_crc = struct.unpack(">I", data[data_end:data_end + 4])[0]
+            actual_crc = zlib.crc32(data[pos + 4:data_end]) & 0xFFFFFFFF
+            if expected_crc != actual_crc:
+                return None
         if ctype == b"IDAT":
             idat_parts.append(data[pos + 8:data_end])
         elif ctype == b"IEND":
@@ -104,38 +113,35 @@ def _parse_and_check_png(data: bytes) -> tuple[int, int, bool] | None:
     if not saw_iend or not idat_parts:
         return None
 
+    idat_blob = b"".join(idat_parts)
     channels = _PNG_CHANNELS[color_type]
     bpp = max(1, (channels * bit_depth + 7) // 8)
     stride = 1 + (w * channels * bit_depth + 7) // 8
     expected = h * stride
-    # Guard against decompression bombs (> 128 MB uncompressed)
-    if interlace == 0 and expected > 128 * 1024 * 1024:
+    if expected > 128 * 1024 * 1024:
         return None
 
     try:
         dec = zlib.decompressobj()
-        limit = (expected + 1) if interlace == 0 else (32 * 1024 * 1024)
-        raw = dec.decompress(b"".join(idat_parts), limit)
-        if not dec.eof:
+        raw = dec.decompress(idat_blob, expected + 1)
+        if not dec.eof or len(raw) != expected:
             return None
     except zlib.error:
         return None
 
-    if interlace == 0 and len(raw) != expected:
-        return None
+    def _reconstruct_row_sub(row_bytes: bytes) -> bytearray:
+        out = bytearray(row_bytes)
+        for i in range(bpp, len(out)):
+            out[i] = (out[i] + out[i - bpp]) & 0xFF
+        return out
 
     is_blank = False
-    if interlace == 0 and h >= 2 and bit_depth == 8:
-        # Reconstruct row 0 (None or Sub filter) to check if row 0 is a single flat color
+    if h >= 2:
         f0 = raw[0]
-        r0 = bytearray(raw[1:stride])
-        if f0 == 1:  # Sub filter
-            for i in range(bpp, len(r0)):
-                r0[i] = (r0[i] + r0[i - bpp]) & 0xFF
+        r0 = _reconstruct_row_sub(raw[1:stride]) if f0 == 1 else bytearray(raw[1:stride])
         first_px = bytes(r0[:bpp])
         row0_uniform = all(r0[i:i + bpp] == first_px for i in range(0, len(r0), bpp))
         if row0_uniform:
-            # Sample up to 32 rows across the image to see if every sampled row is identical to row 0
             step = max(1, h // 32)
             all_same = True
             for y in range(step, h, step):
@@ -150,13 +156,16 @@ def _parse_and_check_png(data: bytes) -> tuple[int, int, bool] | None:
                     if ry != r0:
                         all_same = False
                         break
+                elif fy == 1:  # Sub filter: flat solid row has first pixel == first_px and remaining diffs == 0
+                    if ry[:bpp] != first_px or any(ry[bpp:]):
+                        all_same = False
+                        break
                 else:
-                    # Reconstruct Sub/Avg/Paeth or treat as non-uniform unless all zeros
                     if any(ry):
                         all_same = False
                         break
             is_blank = all_same
-    return (int(w), int(h), is_blank)
+    return (int(w), int(h), is_blank, len(idat_blob))
 
 
 def _parse_png_dims(data: bytes) -> tuple[int, int] | None:
@@ -164,12 +173,14 @@ def _parse_png_dims(data: bytes) -> tuple[int, int] | None:
     return (parsed[0], parsed[1]) if parsed is not None else None
 
 
-def _parse_jpeg_dims(data: bytes) -> tuple[int, int] | None:
+def _parse_jpeg_info(data: bytes) -> tuple[int, int, int] | None:
+    """Validate JPEG SOF + SOS + EOI and return (width, height, entropy_scan_bytes)."""
     if len(data) < 4 or data[:2] != b"\xff\xd8":
         return None
     i = 2
     n = len(data)
-    while i + 4 <= n:
+    dims: tuple[int, int] | None = None
+    while i + 2 <= n:
         if data[i] != 0xFF:
             return None
         while i < n and data[i] == 0xFF:
@@ -178,7 +189,9 @@ def _parse_jpeg_dims(data: bytes) -> tuple[int, int] | None:
             return None
         marker = data[i]
         i += 1
-        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+        if marker == 0xD9:  # EOI before SOS -> no image scan data
+            return None
+        if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
             continue
         if i + 2 > n:
             return None
@@ -188,34 +201,61 @@ def _parse_jpeg_dims(data: bytes) -> tuple[int, int] | None:
         if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
             if seg_len >= 7:
                 h, w = struct.unpack(">HH", data[i + 3:i + 7])
-                return (int(w), int(h)) if w > 0 and h > 0 else None
-            return None
+                if w > 0 and h > 0:
+                    dims = (int(w), int(h))
+        elif marker == 0xDA:  # Start of Scan (SOS)
+            if dims is None:
+                return None
+            scan_start = i + seg_len
+            eoi_pos = data.rfind(b"\xff\xd9", scan_start)
+            if eoi_pos == -1 or eoi_pos <= scan_start:
+                return None
+            return (dims[0], dims[1], eoi_pos - scan_start)
         i += seg_len
     return None
 
 
-def _parse_webp_dims(data: bytes) -> tuple[int, int] | None:
+def _parse_webp_info(data: bytes) -> tuple[int, int, int] | None:
+    """Validate RIFF WebP length and require real VP8/VP8L bitstream chunk -> (width, height, payload_bytes)."""
     if len(data) < 30 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         return None
-    chunk = data[12:16]
-    if chunk == b"VP8X" and len(data) >= 30:
-        w = 1 + int.from_bytes(data[24:27], "little")
-        h = 1 + int.from_bytes(data[27:30], "little")
-        return (w, h)
-    if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
-        w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
-        h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
-        return (int(w), int(h)) if w > 0 and h > 0 else None
-    if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
-        bits = struct.unpack("<I", data[21:25])[0]
-        w = (bits & 0x3FFF) + 1
-        h = ((bits >> 14) & 0x3FFF) + 1
-        return (int(w), int(h))
-    return None
+    riff_size = struct.unpack("<I", data[4:8])[0]
+    if riff_size + 8 > len(data):
+        return None
+    pos = 12
+    end = riff_size + 8
+    dims: tuple[int, int] | None = None
+    bitstream_bytes = 0
+    while pos + 8 <= end:
+        ctype = data[pos:pos + 4]
+        clen = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        cend = pos + 8 + clen
+        if cend > end:
+            return None
+        payload = data[pos + 8:cend]
+        if ctype == b"VP8X" and len(payload) >= 10:
+            w = 1 + int.from_bytes(payload[4:7], "little")
+            h = 1 + int.from_bytes(payload[7:10], "little")
+            dims = (w, h)
+        elif ctype == b"VP8 " and len(payload) >= 10 and payload[3:6] == b"\x9d\x01\x2a":
+            w = struct.unpack("<H", payload[6:8])[0] & 0x3FFF
+            h = struct.unpack("<H", payload[8:10])[0] & 0x3FFF
+            dims = dims or (int(w), int(h))
+            bitstream_bytes += len(payload)
+        elif ctype == b"VP8L" and len(payload) >= 5 and payload[0] == 0x2F:
+            bits = struct.unpack("<I", payload[1:5])[0]
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            dims = dims or (int(w), int(h))
+            bitstream_bytes += len(payload)
+        pos = cend + (clen & 1)
+    if dims is None or dims[0] <= 0 or dims[1] <= 0 or bitstream_bytes <= 0:
+        return None
+    return (dims[0], dims[1], bitstream_bytes)
 
 
 def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
-    """Validate real image magic bytes & parse width/height/size/SHA-256 (pure stdlib)."""
+    """Validate real image structure & parse width/height/payload_bytes/SHA-256 (pure stdlib)."""
     p = Path(path)
     try:
         data = p.read_bytes()
@@ -226,14 +266,19 @@ def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
     dims = None
     fmt = ""
     is_blank = False
+    payload_bytes = 0
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         parsed_png = _parse_and_check_png(data)
         if parsed_png is not None:
-            dims, fmt, is_blank = (parsed_png[0], parsed_png[1]), "png", parsed_png[2]
+            dims, fmt, is_blank, payload_bytes = (parsed_png[0], parsed_png[1]), "png", parsed_png[2], parsed_png[3]
     elif data[:2] == b"\xff\xd8":
-        dims, fmt = _parse_jpeg_dims(data), "jpeg"
+        parsed_jpg = _parse_jpeg_info(data)
+        if parsed_jpg is not None:
+            dims, fmt, payload_bytes = (parsed_jpg[0], parsed_jpg[1]), "jpeg", parsed_jpg[2]
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        dims, fmt = _parse_webp_dims(data), "webp"
+        parsed_webp = _parse_webp_info(data)
+        if parsed_webp is not None:
+            dims, fmt, payload_bytes = (parsed_webp[0], parsed_webp[1]), "webp", parsed_webp[2]
     if dims is None or (ext and ext not in _IMAGE_EXTS):
         return None
     return {
@@ -242,6 +287,7 @@ def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
         "width": dims[0],
         "height": dims[1],
         "bytes": len(data),
+        "payload_bytes": payload_bytes,
         "mtime": st.st_mtime,
         "sha256": hashlib.sha256(data).hexdigest(),
         "is_blank": is_blank,
@@ -309,8 +355,8 @@ def validate_visual_evidence(
         if meta.get("is_blank"):
             rejects.append(f"{cand.name}: blank/single-color screenshot rejected")
             continue
-        if meta["bytes"] < min_bytes:
-            rejects.append(f"{cand.name}: too small ({meta['bytes']} bytes < {min_bytes} bytes — likely blank)")
+        if meta.get("payload_bytes", meta["bytes"]) < min_bytes:
+            rejects.append(f"{cand.name}: image payload too small ({meta.get('payload_bytes', meta['bytes'])} bytes < {min_bytes} bytes — likely blank or padded)")
             continue
         if meta["width"] < min_dim or meta["height"] < min_dim:
             rejects.append(f"{cand.name}: resolution {meta['width']}x{meta['height']} below {min_dim}x{min_dim}")

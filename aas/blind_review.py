@@ -538,18 +538,26 @@ def build_grok_cli_cmd(
     repo: str | Path,
     prompt_file: str | Path,
     diff_only: bool = False,
-    max_turns: int = 10,
+    max_turns: int = 12,
 ) -> list[str]:
-    """Build headless Grok CLI command with bounded turns and optional diff-only single-turn retry."""
+    """Build headless Grok CLI command; use `--tools read_file --disallowed-tools read_file` for true zero-tool retry."""
     use_diff_only = diff_only or effort == "diff-only"
-    tools = "" if use_diff_only else "read_file,grep,list_dir"
-    turns = "1" if use_diff_only else str(max(1, int(max_turns)))
-    reasoning = "medium" if use_diff_only else ("high" if effort == "high" else "medium")
+    if use_diff_only:
+        # In Grok CLI, `--tools ""` loads all 24 default tools; allowing then disallowing `read_file` yields 0 tools.
+        return [
+            exe, "--permission-mode", "plan",
+            "--tools", "read_file",
+            "--disallowed-tools", f"read_file,{_GROK_NO_ASK}",
+            "--no-subagents", "--no-memory",
+            "--disable-web-search", "--reasoning-effort", "medium",
+            "--deny", f"Read({real_home}/**)", "--deny", f"Read({os.path.realpath(str(repo))}/**)",
+            "--prompt-file", str(prompt_file),
+        ]
     return [
-        exe, "--permission-mode", "plan", "--tools", tools,
-        "--max-turns", turns,
+        exe, "--permission-mode", "plan", "--tools", "read_file,grep,list_dir",
+        "--max-turns", str(max(1, int(max_turns))),
         "--disallowed-tools", _GROK_NO_ASK, "--no-subagents", "--no-memory",
-        "--disable-web-search", "--reasoning-effort", reasoning,
+        "--disable-web-search", "--reasoning-effort", "medium",
         "--deny", f"Read({real_home}/**)", "--deny", f"Read({os.path.realpath(str(repo))}/**)",
         "--prompt-file", str(prompt_file),
     ]

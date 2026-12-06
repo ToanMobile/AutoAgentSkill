@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import re
+import subprocess
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ VALID_STACKS = frozenset({"auto", "android", "unity", "web", "python", "rust"})
 VALID_LAND_MODES = frozenset({"pr", "merge"})
 
 _HIGH_RISK_RE = re.compile(
-    r"\b(?:auth\w*|security|payments?|money|migrations?|schemas?|finos|live)\b",
+    r"\b(?:auth(?:enticat\w*|oriz\w*|n|z)?|security|payments?|money|migrations?|schemas?|finos|live)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_AC_RE = re.compile(
@@ -44,6 +45,7 @@ class RepoConfig:
         default_factory=lambda: [".github/", "verify.toml", "keystore.properties", "local.properties", "google-services.json"]
     )
     extra_protected_paths: list[str] = field(default_factory=list)
+    allowed_protected: list[str] = field(default_factory=list)
     cow_dirs: list[str] = field(default_factory=lambda: ["Library", ".gradle", "node_modules", "Pods"])
     land_mode: str = "pr"
     finos_mode: bool = False
@@ -215,11 +217,18 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
             cow_dirs.extend([
                 "CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/app/libs",
             ])
-        test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo_path / "gradlew").is_file() else []
+        if (repo_path / "gradlew").is_file():
+            test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"]
+        elif (repo_path / "CarConnect" / "gradlew").is_file():
+            test_cmd = ["./CarConnect/gradlew", "-p", "CarConnect", "testDebugUnitTest", "--no-daemon"]
+        else:
+            nested = sorted(repo_path.glob("*/gradlew"))
+            sub = nested[0].parent.name
+            test_cmd = [f"./{sub}/gradlew", "-p", sub, "testDebugUnitTest", "--no-daemon"]
         return RepoConfig(
             stack="android",
-            prod_roots=["app/src/main/", "core/", "feature/", "shared/src/"],
-            test_roots=["app/src/test/", "src/test/"],
+            prod_roots=["app/src/main/", "core/", "feature/", "shared/src/", "CarConnect/app/src/main/"],
+            test_roots=["app/src/test/", "src/test/", "CarConnect/app/src/test/"],
             cow_dirs=cow_dirs,
             test_cmd=test_cmd,
             junit_xml_globs=["**/build/test-results/**/*.xml"],
@@ -228,15 +237,15 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
             reviewer_fallback=True,
         )
     pkg_json = repo_path / "package.json"
-    if pkg_json.is_file() or "finos" in repo_str:
-        finos = "finos" in repo_str
+    finos = any(part.lower() == "finos" for part in repo_path.parts) or "finos" in repo_path.name.lower()
+    if pkg_json.is_file() or finos:
         return RepoConfig(
             stack="web",
             prod_roots=["src/", "app/"],
             test_roots=["tests/", "__tests__/"],
             cow_dirs=["node_modules", ".claude/settings.local.json"],
             test_cmd=["npm", "test"] if _has_npm_test_script(pkg_json) else [],
-            junit_xml_globs=["test-results/*.xml"],
+            junit_xml_globs=[],
             finos_mode=finos,
             cooldown_sec=15 if finos else 0,
             reviewer_retry_malformed=True,
@@ -283,13 +292,24 @@ def _main_repo_name(repo_path: Path) -> str | None:
     return None
 
 
+def _is_in_repo_config_trusted(repo_path: Path) -> bool:
+    """In git repos, only trust <repo>/verify.toml if it is git-tracked (blocks .git/info/exclude smuggling)."""
+    if not (repo_path / ".git").exists():
+        return True
+    res = subprocess.run(
+        ["git", "-C", str(repo_path), "ls-files", "--error-unmatch", "--", "verify.toml"],
+        capture_output=True, timeout=15, check=False,
+    )
+    return res.returncode == 0
+
+
 def resolve_repo_config(
     repo: str | Path,
     *,
     config_path: str | Path | None = None,
     core_dir: str | Path | None = None,
 ) -> RepoConfig:
-    """Resolve RepoConfig: explicit path > ~/.aas/repos/<name>/verify.toml > <repo>/verify.toml > auto-detect."""
+    """Resolve RepoConfig: explicit path > ~/.aas/repos/<main_repo>/verify.toml > tracked <repo>/verify.toml > auto-detect."""
     if config_path is not None and Path(config_path).is_file():
         return load_config(config_path)
     repo_path = Path(repo)
@@ -298,16 +318,18 @@ def resolve_repo_config(
     except OSError:
         repo_name = repo_path.name
     core_root = Path(core_dir) if core_dir is not None else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
-    candidates = [repo_name]
+    candidates: list[str] = []
     parent_name = _main_repo_name(repo_path)
-    if parent_name and parent_name not in candidates:
+    if parent_name:
         candidates.append(parent_name)
+    if repo_name and repo_name not in candidates:
+        candidates.append(repo_name)
     for name in candidates:
         external_cfg = core_root / "repos" / name / "verify.toml"
         if external_cfg.is_file():
             return load_config(external_cfg)
     in_repo_cfg = repo_path / "verify.toml"
-    if in_repo_cfg.is_file():
+    if in_repo_cfg.is_file() and _is_in_repo_config_trusted(repo_path):
         return load_config(in_repo_cfg)
     return detect_repo_config(repo_path)
 

@@ -8,11 +8,15 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from typing import Any, Callable, Sequence
 import xml.etree.ElementTree as ET
+
+from .sandbox import AUTHOR_SB, SANDBOX_EXEC, _darwin_temp_root, build_author_sandbox_cmd, clean_author_env, is_macos
 
 __all__ = [
     "CmdResult", "JUnitSummary", "OracleResult",
@@ -67,31 +71,58 @@ class OracleResult:
     sabotage_applied: str | None = None
 
 
-def run_cmd(cmd: Sequence[str], cwd: Path, timeout_sec: int = 300) -> CmdResult:
-    """Run command in a new process group; killpg the entire tree on timeout."""
-    try:
-        proc = subprocess.Popen(
-            list(cmd), cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, errors="replace", start_new_session=True,
+def run_cmd(
+    cmd: Sequence[str],
+    cwd: Path,
+    timeout_sec: int = 300,
+    *,
+    sandbox: bool = True,
+    core_dir: Path | None = None,
+    extra_writable: tuple[str, str] = ("/nonexistent", "/nonexistent"),
+) -> CmdResult:
+    """Run build/test command in a new process group; confine inside author.sb on macOS."""
+    eff_cmd = list(cmd)
+    oracle_tmp: Path | None = None
+    env: dict[str, str] | None = None
+    if sandbox and is_macos() and os.path.exists(SANDBOX_EXEC) and AUTHOR_SB.is_file():
+        oracle_tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="aas-oracle-", dir=_darwin_temp_root())))
+        eff_core = core_dir if core_dir is not None else Path(os.environ.get("AAS_HOME") or (Path.home() / ".aas"))
+        eff_cmd = build_author_sandbox_cmd(
+            eff_cmd,
+            worktree=str(cwd),
+            tmp_dir=str(oracle_tmp),
+            core_dir=str(eff_core),
+            extra_caches=extra_writable,
+            offline=False,
         )
-    except OSError as exc:
-        return CmdResult(returncode=127, stderr=str(exc))
+        env = clean_author_env(tmp_dir=oracle_tmp)
     try:
-        out, err = proc.communicate(timeout=timeout_sec)
-        return CmdResult(returncode=proc.returncode or 0, stdout=out, stderr=err)
-    except subprocess.TimeoutExpired:
-        out = err = ""
-        for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
-            try:
-                os.killpg(proc.pid, sig)
-            except OSError:
-                pass
-            try:
-                out, err = proc.communicate(timeout=wait)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        return CmdResult(124, out or "", (err or "") + f"\n[oracle] timed out after {timeout_sec}s", True)
+        try:
+            proc = subprocess.Popen(
+                eff_cmd, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", start_new_session=True,
+            )
+        except OSError as exc:
+            return CmdResult(returncode=127, stderr=str(exc))
+        try:
+            out, err = proc.communicate(timeout=timeout_sec)
+            return CmdResult(returncode=proc.returncode or 0, stdout=out, stderr=err)
+        except subprocess.TimeoutExpired:
+            out = err = ""
+            for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+                try:
+                    os.killpg(proc.pid, sig)
+                except OSError:
+                    pass
+                try:
+                    out, err = proc.communicate(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            return CmdResult(124, out or "", (err or "") + f"\n[oracle] timed out after {timeout_sec}s", True)
+    finally:
+        if oracle_tmp is not None:
+            shutil.rmtree(oracle_tmp, ignore_errors=True)
 
 
 def _invoke_runner(runner: RunCmdFn, cmd: list[str], cwd: Path, timeout_sec: int) -> CmdResult:
@@ -319,12 +350,18 @@ def scope_gradle_test_cmd(
     if not modules:
         return cmd, globs
     sorted_mods = sorted(modules)
+    has_rerun = "--rerun" in cmd[1:]
     scoped_cmd: list[str] = [cmd[0]]
     for idx, tok in enumerate(cmd[1:], 1):
         if idx in task_indices:
             for mod in sorted_mods:
                 gradle_mod = ":" + mod.replace("/", ":")
                 scoped_cmd.append(f"{gradle_mod}:{tok}")
+                if has_rerun:
+                    scoped_cmd.append("--rerun")
+        elif tok == "--rerun" and has_rerun:
+            # Already attached directly after every expanded task (Gradle --rerun is per-task)
+            continue
         else:
             scoped_cmd.append(tok)
     scoped_globs: list[str] = []
@@ -423,7 +460,22 @@ def try_three_op_sabotage(
     run_cmd_fn: RunCmdFn | None = None, *, base_ref: str | None = None, timeout_sec: int = 300,
 ) -> tuple[bool, str | None]:
     """Try up to 3 single-line mutations on changed prod lines; restore in finally, stop at first kill."""
-    wt, runner, globs = Path(worktree), run_cmd_fn or run_cmd, list(junit_globs)
+    wt, globs = Path(worktree), list(junit_globs)
+    if run_cmd_fn is not None:
+        runner = run_cmd_fn
+    else:
+        ext_dirs: list[str] = []
+        for pat in globs:
+            p = Path(pat)
+            if p.is_absolute():
+                root_dir = p.parent
+                while any(ch in str(root_dir) for ch in "*?["):
+                    root_dir = root_dir.parent
+                rs = str(root_dir)
+                if rs not in ext_dirs:
+                    ext_dirs.append(rs)
+        extra_w = (ext_dirs[0] if len(ext_dirs) >= 1 else "/nonexistent", ext_dirs[1] if len(ext_dirs) >= 2 else "/nonexistent")
+        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w)
     by_op: dict[str, list[tuple[str, int, str, str]]] = {"bool_flip": [], "cmp_flip": [], "early_return": []}
     for rel_path in prod_files:
         fpath = wt / rel_path
@@ -484,7 +536,22 @@ def run_warm_oracle(
     run_cmd_fn: RunCmdFn | None = None,
 ) -> OracleResult:
     """Warm in-place oracle: HEAD green -> Red->Green proof (or 3-op sabotage) -> anti-flake rerun."""
-    wt, runner, globs = Path(worktree), run_cmd_fn or run_cmd, list(junit_globs)
+    wt, globs = Path(worktree), list(junit_globs)
+    if run_cmd_fn is not None:
+        runner = run_cmd_fn
+    else:
+        ext_dirs: list[str] = []
+        for pat in globs:
+            p = Path(pat)
+            if p.is_absolute():
+                root_dir = p.parent
+                while any(ch in str(root_dir) for ch in "*?["):
+                    root_dir = root_dir.parent
+                rs = str(root_dir)
+                if rs not in ext_dirs:
+                    ext_dirs.append(rs)
+        extra_w = (ext_dirs[0] if len(ext_dirs) >= 1 else "/nonexistent", ext_dirs[1] if len(ext_dirs) >= 2 else "/nonexistent")
+        runner = lambda c, d, t=300: run_cmd(c, d, t, extra_writable=extra_w)
     if base_test_count is None:
         scoped_test, globs = scope_gradle_test_cmd(wt, list(test_cmd), globs, [*prod_files, *test_files])
     else:
@@ -569,7 +636,12 @@ def run_warm_oracle(
                 killed, sabotage_applied = try_three_op_sabotage(
                     wt, list(prod_files), eff_red, globs, runner, base_ref=base_ref, timeout_sec=timeout_sec,
                 )
-                red_proof = "mutation_killed" if killed else "compile_only"
+                if not killed:
+                    return _fail(
+                        "compile_only",
+                        "Tests failed only to compile on base and survived 3-op mutation sabotage — add behavioral assertions",
+                    )
+                red_proof = "mutation_killed"
 
         if dirty_prod and head_sha:
             _restore_head(wt, head_sha, prod_files, deleted_in_head)

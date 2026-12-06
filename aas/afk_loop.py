@@ -16,6 +16,8 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from typing import Any, Callable, Sequence
 import urllib.error
@@ -25,7 +27,7 @@ from .config import RepoConfig, load_config, load_spec, resolve_repo_config
 from .guard import default_git_runner, fingerprint_from_entries, parse_raw_diff
 from .oracle import CmdResult
 from .receipt import DEFAULT_HMAC_KEY_PATH, ensure_hmac_key, verify_receipt
-from .sandbox import build_author_sandbox_cmd, clean_author_env, is_macos
+from .sandbox import _darwin_temp_root, build_author_sandbox_cmd, clean_author_env, is_macos
 from .verify import verify_task
 
 __all__ = [
@@ -96,7 +98,12 @@ def strip_unity_locks(slot: str | Path) -> list[str]:
     removed: list[str] = []
     lib = root / "Library"
     if lib.is_dir():
-        targets = [lib / "EditorInstance.json", *sorted(lib.glob("*-lock")), lib / "UnityLockfile"]
+        targets = [
+            lib / "EditorInstance.json",
+            lib / "EditorOnlyScriptingSettings.json",
+            *sorted(lib.glob("*-lock")),
+            lib / "UnityLockfile",
+        ]
         for item in targets:
             if item.exists() or item.is_symlink():
                 try:
@@ -333,6 +340,7 @@ def _detect_git_common_dir(worktree: str | Path) -> str:
 
 def build_author_cli_cmd(
     prompt: str, *, worktree: str | Path, tmp_dir: str | Path, core_dir: str | Path = DEFAULT_CORE_DIR,
+    main_repo: str | Path | None = None,
     max_turns: int = 40, model: str = "", allowed_claude_dir: str | None = None,
     extra_caches: tuple[str, str] = ("/nonexistent", "/nonexistent"), use_sandbox: bool | None = None,
     offline: bool = False,
@@ -351,11 +359,12 @@ def build_author_cli_cmd(
     if tmp_path.is_dir():
         core_real = os.path.realpath(os.path.expanduser(str(core_dir)))
         wt_real = os.path.realpath(os.path.expanduser(str(worktree)))
+        py_safe = "-P -B" if sys.version_info >= (3, 11) else "-B"
         hook_cmd = (
             f"PYTHONPATH={shlex.quote(core_real)} "
             f"AAS_WORKTREE={shlex.quote(wt_real)} "
             f"AAS_CORE_DIR={shlex.quote(core_real)} "
-            "python3 -B -m aas.guard_hook"
+            f"{shlex.quote(sys.executable)} {py_safe} -m aas.guard_hook"
         )
         hook_settings = {
             "hooks": {
@@ -377,7 +386,8 @@ def build_author_cli_cmd(
     sandbox_on = is_macos() if use_sandbox is None else use_sandbox
     if not sandbox_on:
         return inner
-    claude_dir = allowed_claude_dir if allowed_claude_dir is not None else detect_claude_config_dir(worktree)
+    acct_source = main_repo if main_repo is not None else worktree
+    claude_dir = allowed_claude_dir if allowed_claude_dir is not None else detect_claude_config_dir(acct_source)
     c1, c2 = extra_caches
     if c1 == "/nonexistent":
         c1 = _detect_git_common_dir(worktree)
@@ -497,7 +507,16 @@ def run_task_afk(
     prior_findings: list[dict[str, Any]] = []
     last_receipt: dict[str, Any] | None = None
     lock_dir = core_path / "locks"
-    task_tmp = core_path / "tmp" / f"task-{os.getpid()}-{_SAFE_NAME_RE.sub('-', spec_file.stem).strip('-')[:24] or 'task'}"
+    # Resolve base_ref to an immutable commit SHA before Author makes any commits
+    resolved_base = base_ref
+    try:
+        sha = default_git_runner(worktree, ["rev-parse", base_ref]).strip()
+        if sha:
+            resolved_base = sha
+    except (subprocess.SubprocessError, OSError):
+        pass
+    # Keep task_tmp OUTSIDE CORE_DIR so author.sb last-match CORE_DIR deny never blocks TMP_DIR/evidence
+    task_tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="aas-task-", dir=_darwin_temp_root())))
     evidence_dir = task_tmp / "evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
 
@@ -514,8 +533,10 @@ def run_task_afk(
                     return {"ok": False, "status": "blocked", "rounds": round_num - 1, "spent_usd": round(spent_usd, 4), "reason": f"budget cap exceeded (${spent_usd:.2f} >= ${cfg.max_budget_usd:.2f})", "receipt": last_receipt}
 
                 evidence_hint = (
-                    f"\n\n## Visual Acceptance Evidence\n"
-                    f"If this task modifies UI/UX files, save real success-state screenshot(s) (PNG/JPG/WebP, secrets masked) to:\n"
+                    f"\n\n## AFK Execution Contract\n"
+                    f"- Commit ALL your changes inside this isolated worktree before ending your turn (uncommitted files fail Gate A DIRTY-TREE).\n"
+                    f"- Never push, merge, or touch harness files.\n"
+                    f"- If this task modifies UI/UX files, save real success-state screenshot(s) (PNG/JPG/WebP, secrets masked) to:\n"
                     f"AAS_EVIDENCE_DIR: {evidence_dir}\n"
                 )
                 prompt = spec.raw_text + evidence_hint + (f"\n\n## Previous Verification Feedback (Round {round_num - 1})\n{retry_feedback}\n" if retry_feedback else "")
@@ -526,23 +547,24 @@ def run_task_afk(
                     round_tmp.mkdir(parents=True, exist_ok=True)
                     cmd = build_author_cli_cmd(
                         prompt, worktree=worktree, tmp_dir=task_tmp, core_dir=core_path,
+                        main_repo=repo_path,
                         max_turns=cfg.max_turns_per_round, offline=cfg.author_offline,
                     )
                     runner = run_cmd_fn or run_process_group
-                    author_res = runner(cmd, worktree, env=clean_author_env(), timeout_sec=cfg.round_timeout_sec)
+                    author_res = runner(cmd, worktree, env=clean_author_env(tmp_dir=task_tmp), timeout_sec=cfg.round_timeout_sec)
                 spent_usd += _extract_cost_usd(author_res)
 
                 if verify_fn is not None:
-                    receipt_data = verify_fn(repo=worktree, base_ref=base_ref, spec_path=spec_file, expected_spec_sha=spec.sha256, config=cfg, hmac_key=hmac_key, prior_findings=prior_findings)
+                    receipt_data = verify_fn(repo=worktree, base_ref=resolved_base, spec_path=spec_file, expected_spec_sha=spec.sha256, config=cfg, hmac_key=hmac_key, prior_findings=prior_findings)
                 else:
-                    receipt_data = verify_task(repo=worktree, base_ref=base_ref, spec_path=spec_file, config=cfg, expected_spec_sha=spec.sha256, hmac_key=hmac_key, prior_findings=prior_findings, evidence_paths=[evidence_dir])
+                    receipt_data = verify_task(repo=worktree, base_ref=resolved_base, spec_path=spec_file, config=cfg, expected_spec_sha=spec.sha256, hmac_key=hmac_key, prior_findings=prior_findings, evidence_paths=[evidence_dir])
                 last_receipt = receipt_data
 
                 if receipt_data.get("ok") is True:
                     if land_fn is not None:
-                        land_res = land_fn(worktree=worktree, base_ref=base_ref, branch=task_branch, receipt_data=receipt_data, hmac_key=hmac_key, config=cfg, pr_title=spec.title)
+                        land_res = land_fn(worktree=worktree, base_ref=resolved_base, branch=task_branch, receipt_data=receipt_data, hmac_key=hmac_key, config=cfg, pr_title=spec.title)
                     else:
-                        land_res = land_task(worktree, base_ref=base_ref, branch=task_branch, receipt_data=receipt_data, hmac_key=hmac_key, config=cfg, pr_title=spec.title, run_cmd_fn=run_cmd_fn, diff_fp_fn=diff_fp_fn)
+                        land_res = land_task(worktree, base_ref=resolved_base, branch=task_branch, receipt_data=receipt_data, hmac_key=hmac_key, config=cfg, pr_title=spec.title, run_cmd_fn=run_cmd_fn, diff_fp_fn=diff_fp_fn)
                     return {
                         "ok": bool(land_res.get("ok")), "status": "landed" if land_res.get("ok") else "land_failed",
                         "rounds": round_num, "spent_usd": round(spent_usd, 4), "receipt": receipt_data, "land": land_res,
@@ -558,6 +580,7 @@ def run_task_afk(
                     time.sleep(cfg.cooldown_sec)
         finally:
             cleanup_stack_hygiene(worktree, repo=repo_path, device_serial=device_serial, run_cmd_fn=run_cmd_fn)
+            shutil.rmtree(task_tmp, ignore_errors=True)
 
     return {
         "ok": False, "status": "blocked", "rounds": max(cfg.max_rounds, 1),
@@ -569,21 +592,49 @@ def run_queue(
     repo: str | Path, queue_dir: str | Path, *, base_ref: str = "HEAD",
     config: RepoConfig | None = None, max_consecutive_blocked: int = 3,
     task_runner_fn: Callable[[Path], dict[str, Any]] | None = None,
-    notify_fn: Callable[[str], bool] | None = None, **task_kwargs: Any,
+    notify_fn: Callable[[str], bool] | None = None,
+    metrics_path: str | Path | None = None,
+    **task_kwargs: Any,
 ) -> dict[str, Any]:
-    """Process ``queue/*.md`` in FIFO order, halting the queue if circuit breaker trips."""
+    """Process ``queue/*.md`` in FIFO order, resetting warm slot between tasks and halting on breaker trip."""
+    repo_path = Path(repo)
     specs = sorted(p for p in Path(queue_dir).glob("*.md") if p.is_file())
     breaker = QueueCircuitBreaker(max_consecutive_blocked=max_consecutive_blocked)
     notifier = notify_fn or send_telegram_alert
     results: list[dict[str, Any]] = []
     remaining: list[str] = []
 
+    resolved_base = base_ref
+    try:
+        sha = default_git_runner(repo_path, ["rev-parse", base_ref]).strip()
+        if sha:
+            resolved_base = sha
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+    slot = task_kwargs.get("slot")
     for idx, spec_file in enumerate(specs):
+        t_task = time.monotonic()
+        if idx > 0 and slot is not None and task_runner_fn is None:
+            reset_warm_slot(slot, resolved_base, run_cmd_fn=task_kwargs.get("run_cmd_fn"))
         if task_runner_fn is not None:
             res = task_runner_fn(spec_file)
         else:
-            res = run_task_afk(repo, spec_file, base_ref=base_ref, config=config, **task_kwargs)
-        results.append({"spec": spec_file.name, **res})
+            res = run_task_afk(repo, spec_file, base_ref=resolved_base, config=config, **task_kwargs)
+        elapsed_s = round(time.monotonic() - t_task, 2)
+        item = {"spec": spec_file.name, "elapsed_s": elapsed_s, **res}
+        results.append(item)
+        if metrics_path is not None:
+            record_metric(metrics_path, {
+                "mode": "afk",
+                "repo": repo_path.resolve().name,
+                "spec": spec_file.name,
+                "ok": bool(res.get("ok")),
+                "status": res.get("status", ""),
+                "rounds": res.get("rounds", 0),
+                "spent_usd": res.get("spent_usd", 0.0),
+                "elapsed_s": elapsed_s,
+            })
         if breaker.record_outcome(bool(res.get("ok")), spec_file.name):
             remaining = [p.name for p in specs[idx + 1 :]]
             notifier(f"[AAS] QUEUE HALTED: {breaker.halt_reason}. Remaining: {len(remaining)}")
@@ -597,12 +648,18 @@ def run_queue(
 
 
 def record_metric(metrics_path: str | Path, entry: dict[str, Any]) -> None:
-    """Append one JSONL telemetry record to *metrics_path* (creates parent dir if needed)."""
+    """Append one JSONL telemetry record to *metrics_path* under an exclusive flock."""
     path = Path(metrics_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), **entry}
+    line = json.dumps(row, ensure_ascii=False) + "\n"
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.write(line)
+            fh.flush()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def summarize_metrics(metrics_path: str | Path) -> dict[str, Any]:
@@ -722,18 +779,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "elapsed_s": round(time.monotonic() - t0, 2),
         })
     else:
-        res = run_queue(repo_real, args.queue, base_ref=args.base, config=cfg, slot=slot_path, core_dir=core)
-        for item in res.get("results", []):
-            record_metric(core / "metrics.jsonl", {
-                "mode": "afk",
-                "repo": repo_real.name,
-                "spec": item.get("spec", ""),
-                "ok": bool(item.get("ok")),
-                "status": item.get("status", ""),
-                "rounds": item.get("rounds", 0),
-                "spent_usd": item.get("spent_usd", 0.0),
-                "elapsed_s": round(time.monotonic() - t0, 2),
-            })
+        res = run_queue(
+            repo_real, args.queue, base_ref=args.base, config=cfg,
+            slot=slot_path, core_dir=core, metrics_path=core / "metrics.jsonl",
+        )
     print(json.dumps(res, indent=2, ensure_ascii=False) if args.as_json else format_metrics_report(summarize_metrics(core / "metrics.jsonl")))
     return 0 if res.get("ok") else 1
 

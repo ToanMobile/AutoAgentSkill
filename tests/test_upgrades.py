@@ -207,9 +207,10 @@ class TestAuthorOfflineSandboxAndMetrics(unittest.TestCase):
             "/usr/local/bin/grok", effort="high", real_home="/Users/x",
             repo="/tmp/repo", prompt_file="/tmp/prompt.txt", diff_only=True,
         )
-        self.assertIn("--max-turns", cmd_diff_only)
         idx = cmd_diff_only.index("--tools")
-        self.assertEqual(cmd_diff_only[idx + 1], "")
+        self.assertEqual(cmd_diff_only[idx + 1], "read_file")
+        didx = cmd_diff_only.index("--disallowed-tools")
+        self.assertIn("read_file", cmd_diff_only[didx + 1])
 
         with tempfile.TemporaryDirectory() as td:
             repo, base = _make_repo(Path(td))
@@ -267,7 +268,7 @@ class TestAuthorOfflineSandboxAndMetrics(unittest.TestCase):
             )
             self.assertEqual(
                 scoped_cmd,
-                ["./gradlew", ":core:common:testDebugUnitTest", ":core:data:testDebugUnitTest", "--rerun", "--no-daemon"],
+                ["./gradlew", ":core:common:testDebugUnitTest", "--rerun", ":core:data:testDebugUnitTest", "--rerun", "--no-daemon"],
             )
             self.assertEqual(
                 scoped_globs,

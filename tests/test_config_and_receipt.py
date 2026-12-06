@@ -411,7 +411,10 @@ class TestAutoDetectAndResolveConfig(unittest.TestCase):
             cfg_nested = detect_repo_config(nested)
             self.assertEqual(cfg_nested.stack, "android")
             self.assertIn("CarConnect/app/libs", cfg_nested.cow_dirs)
-            self.assertEqual(cfg_nested.test_cmd, [])
+            self.assertEqual(
+                cfg_nested.test_cmd,
+                ["./CarConnect/gradlew", "-p", "CarConnect", "testDebugUnitTest", "--no-daemon"],
+            )
 
     def test_detect_unity_web_finos_rust_python_and_auto(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,19 +14,20 @@ _PATH_KEYS = ("file_path", "path", "notebook_path")
 
 _SECRET_PATH_RES = (
     (re.compile(r"(?:^|/)\.env(?:\.[^/\s'\"]+)?$"), "secret .env file"),
+    (re.compile(r"(?:^|/)\.envrc$"), "secret .envrc file"),
+    (re.compile(r"(?:^|/)keystore\.properties$", re.IGNORECASE), "keystore.properties"),
     (re.compile(r"\.(?:keystore|jks|p12)$", re.IGNORECASE), "keystore/signing file"),
     (re.compile(r"(?:^|/)google-services\.json$"), "google-services.json"),
     (re.compile(r"(?:^|/)GoogleService-Info\.plist$"), "GoogleService-Info.plist"),
     (re.compile(r"(?:^|/|~)\.ssh(?:/|$)"), "~/.ssh directory"),
 )
 _SECRET_CMD_RE = re.compile(
-    r"(?:^|[\s'\"=/])(?:\.env(?:\.[\w.-]+)?|[^\s'\"]+\.(?:keystore|jks|p12)|"
+    r"(?:^|[\s'\"=/])(?:\.env(?:\.[\w.-]+)?|\.envrc|keystore\.properties|[^\s'\"]+\.(?:keystore|jks|p12)|"
     r"google-services\.json|GoogleService-Info\.plist|~/\.ssh(?:/|\b)|/\.ssh(?:/|\b))"
 )
 _BASH_RULES = (
-    (re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(?:--force(?:-with-lease)?|\s-[A-Za-z]*f\b)"), "blocked git force push"),
-    (re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(?:\b(?:main|master)\b|:(?:refs/heads/)?(?:main|master)\b)"), "blocked git push to main/master"),
-    (re.compile(r"(?:^|\s)--no-verify(?:\s|$)"), "blocked --no-verify flag"),
+    (re.compile(r"\bgit\b[^;&|\n]*\bpush\b"), "blocked git push (only host land_task may push)"),
+    (re.compile(r"(?:^|[\s;|&])--no-verify(?=$|[\s;|&])"), "blocked --no-verify flag"),
     (re.compile(r"(?:^|[;&|\s])(?:fastlane|fastboot)\b|(?:\.?/)?gradlew?\b[^;&|\n]*\bpublish\w*"), "blocked release/device publisher command"),
     (re.compile(r"(?:^|[;&|\s])(?:export\s+|env\s+|unset\s+)?CLAUDE_CONFIG_DIR(?:=|\b)"), "blocked modifying CLAUDE_CONFIG_DIR"),
     (_SECRET_CMD_RE, "blocked touching secret/credential files or ~/.ssh"),
@@ -98,7 +99,7 @@ def check_tool_call(
         return True, ""
 
     if tool_name == "Bash":
-        command = str(tool_input.get("command") or "")
+        command = re.sub(r"\\\r?\n", " ", str(tool_input.get("command") or ""))
         for pattern, reason in _BASH_RULES:
             if pattern.search(command):
                 return False, reason
@@ -116,6 +117,7 @@ def check_tool_call(
         return True, ""
 
     core_real = os.path.realpath(os.path.expanduser(core_dir)) if core_dir else None
+    wt_real = os.path.realpath(os.path.expanduser(worktree)) if worktree else None
     for key in _PATH_KEYS:
         raw_path = tool_input.get(key)
         if not raw_path:
@@ -128,6 +130,8 @@ def check_tool_call(
             resolved = _norm_path(path_str, worktree)
             if core_real and _is_within(resolved, core_real):
                 return False, f"blocked editing file inside core_dir: {path_str}"
+            if wt_real and not _is_within(resolved, wt_real):
+                return False, f"blocked editing file outside worktree ({wt_real}): {path_str}"
             if os.path.basename(resolved) in PROTECTED_FILENAMES:
                 return False, f"blocked editing protected harness file: {path_str}"
     return True, ""
@@ -153,7 +157,9 @@ def main() -> int:
     )
     if allowed:
         return 0
-    print(json.dumps({"decision": "block", "reason": reason}))
+    payload = json.dumps({"decision": "block", "reason": reason})
+    print(payload, file=sys.stderr)
+    print(payload)
     return 2
 
 

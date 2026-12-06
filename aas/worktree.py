@@ -73,7 +73,14 @@ def _cow_copy(src: Path, dst: Path) -> bool:
 
 def _strip_unity_locks(wt_path: Path) -> list[str]:
     removed: list[str] = []
-    for rel in ("Temp/UnityLockfile", "Library/UnityLockfile", "Library/ArtifactDB-lock", "Library/SourceAssetDB-lock"):
+    for rel in (
+        "Temp/UnityLockfile",
+        "Library/UnityLockfile",
+        "Library/ArtifactDB-lock",
+        "Library/SourceAssetDB-lock",
+        "Library/EditorInstance.json",
+        "Library/EditorOnlyScriptingSettings.json",
+    ):
         p = wt_path / rel
         if p.exists() or p.is_symlink():
             try:

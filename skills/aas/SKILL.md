@@ -134,11 +134,11 @@ Both macOS Seatbelt (`author.sb`) and the `PreToolUse` hook (`guard_hook.py`) en
 
 ---
 
-## 7. Retry Round Discipline (`feedback.json`)
+## 7. Retry Round Discipline (Verification Feedback)
 
 When invoked on Round 2+ after a failed verification:
 
-1. **Read `feedback.json` first**: Review every Diff/Mobile Guard finding, Oracle failure, Reviewer `P0`/`P1` defect (with exact file and line), and any `FAIL`/`MISSING` AC.
+1. **Read the `Previous Verification Feedback` section in your prompt first**: Review every Diff/Mobile Guard finding, Oracle failure, Reviewer `P0`/`P1` defect (with exact file and line), Gate D visual failure, and any `FAIL`/`MISSING` AC.
 2. **Decode the failing gate before editing**:
    - *Diff/Mobile Guard failure* → remove the offending suppression, skipped test, backdoor, secret, or manifest violation cleanly.
    - *Oracle failure* → inspect why baseline replay passed or mutation sabotage survived; strengthen assertions to exercise the changed branch directly.
@@ -157,4 +157,4 @@ Before ending your turn, confirm:
 - [ ] Real build and full test suite pass locally with zero skipped tests and zero suppressed warnings.
 - [ ] For UI/UX changes: real success-state acceptance screenshot(s) captured outside git (`/tmp/aas-evidence-<slug>/`), secrets masked, validated by Gate D, and attached to your report.
 - [ ] `git diff` is minimal, clean, and free of secrets, debug leftovers, test-env backdoors, or locked-file edits.
-- [ ] **Interactive sessions** (outside AFK Seatbelt): run `aas verify --repo <worktree> --spec <spec-file> --base <base-sha> [--evidence /tmp/aas-evidence-<slug>]` before reporting completion. **AFK Seatbelt sessions**: never attempt `git push` or harness edits—leave verification and landing to `afk_loop.py`.
+- [ ] **Interactive sessions** (outside AFK Seatbelt): run `aas verify --repo <worktree> --spec <spec-file> --base <base-sha> [--evidence /tmp/aas-evidence-<slug>]` before reporting completion (**never** pass `--skip-review` or `--no-visual-check` to fake a PASS). **AFK Seatbelt sessions**: commit all changes inside the worktree, save UI screenshots to `AAS_EVIDENCE_DIR`, and never attempt `git push` or harness edits—leave verification and landing to `afk_loop.py`.

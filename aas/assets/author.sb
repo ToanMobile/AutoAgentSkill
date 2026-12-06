@@ -1,17 +1,18 @@
 (version 1)
-; Confines an AFK Author CLI call for AAS.
+; Confines an AFK Author CLI call or Oracle test runner for AAS v1.1.
 ; Strategy: Write Default-Deny + Read Vault-Deny + Destructive Exec-Deny + Anti-Ban Isolation.
 ; Benign system reads remain allowed so Gradle, Unity, Android SDK, npm, and pytest never stall.
 ;
 ; Parameters (all paths passed as os.path.realpath):
 ;   WORKTREE           - isolated git worktree the Author may read and modify
-;   TMP_DIR            - per-run temporary directory
+;   TMP_DIR            - per-run temporary directory (MUST be outside CORE_DIR)
 ;   HOME               - user's real home directory
 ;   CORE_DIR           - AAS harness directory (~/.aas), write-denied + .hmac_key read-denied
 ;   ALLOWED_CLAUDE_DIR - exact CLAUDE_CONFIG_DIR bound to this repo, or /nonexistent
 ;   SSH_AUTH_SOCK      - caller's SSH agent socket path, or /nonexistent
 ;   EXTRA_CACHE_1      - optional extra writable build cache path, or /nonexistent
 ;   EXTRA_CACHE_2      - optional extra writable build cache path, or /nonexistent
+;   OFFLINE            - "yes" to deny all outbound network, "no" otherwise
 
 (allow default)
 (define (home p) (string-append (param "HOME") p))
@@ -23,7 +24,12 @@
 (allow file-write*
   (subpath (param "WORKTREE"))
   (subpath (param "TMP_DIR"))
-  (subpath "/dev")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/tty")
+  (regex #"^/dev/(fd|ttys|pty)")
   (subpath "/private/tmp")
   (subpath (home "/.gradle"))
   (subpath (home "/.android"))
@@ -34,11 +40,14 @@
   (subpath (param "EXTRA_CACHE_1"))
   (subpath (param "EXTRA_CACHE_2")))
 
-; Last matching rule wins in SBPL: always deny writes to CORE_DIR and git hooks
-; even if they appear inside WORKTREE or /private/tmp.
+; Last matching rule wins in SBPL: always deny writes to CORE_DIR, Gradle init
+; scripts, and git config/hooks/info even when EXTRA_CACHE_1 is git-common-dir.
 (deny file-write*
   (subpath (param "CORE_DIR"))
-  (regex #"/\.git/hooks(/|$)"))
+  (subpath (home "/.gradle/init.d"))
+  (literal (home "/.gradle/gradle.properties"))
+  (regex #"/\.git/(hooks|config|info)(/|$)")
+  (regex #"/\.git/worktrees/[^/]+/config(\.worktree)?$"))
 
 ; ---------------------------------------------------------------------------
 ; 2. Read Vault-Deny & Anti-Ban Claude Profile Isolation
@@ -57,11 +66,16 @@
 (if (not (equal? (param "ALLOWED_CLAUDE_DIR") "/nonexistent"))
   (allow file-read-data (subpath (param "ALLOWED_CLAUDE_DIR"))))
 
-; Always deny harness HMAC key and credential/secret filenames everywhere
+; Always deny harness HMAC key, credential/secret filenames, and copying blocked binaries
 ; (placed after ALLOWED_CLAUDE_DIR re-allow so last-match keeps them unreadable).
 (deny file-read-data
   (literal (string-append (param "CORE_DIR") "/.hmac_key"))
+  (literal "/usr/bin/osascript")
+  (literal "/usr/bin/pbpaste")
+  (literal "/usr/bin/pbcopy")
   (regex #"/\.env(\.[^/]+)?$")
+  (regex #"/\.envrc$")
+  (regex #"/keystore\.properties$")
   (regex #"\.(keystore|jks|p12|pem)$")
   (regex #"/google-services\.json$")
   (regex #"/GoogleService-Info\.plist$"))
@@ -73,7 +87,7 @@
   (literal "/usr/bin/osascript")
   (literal "/usr/bin/pbpaste")
   (literal "/usr/bin/pbcopy")
-  (regex #"/(fastboot|dd|diskutil|gh|fastlane|eas)$"))
+  (regex #"/(osascript|pbpaste|pbcopy|fastboot|dd|diskutil|gh|fastlane|eas)$"))
 
 ; ---------------------------------------------------------------------------
 ; 4. Privileged Local Socket-Deny & Optional Author Offline Egress Lock

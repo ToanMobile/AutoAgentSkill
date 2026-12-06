@@ -234,7 +234,7 @@ class TestP2AuditFixes(unittest.TestCase):
             )
             self.assertEqual(
                 scoped,
-                ["./gradlew", ":core:common:testDebugUnitTest", ":core:data:testDebugUnitTest", "-x", "lint", "-P", "ci=true", "--rerun"],
+                ["./gradlew", ":core:common:testDebugUnitTest", "--rerun", ":core:data:testDebugUnitTest", "--rerun", "-x", "lint", "-P", "ci=true"],
             )
 
             # When base_test_count is explicitly set, run_warm_oracle must NOT narrow Gradle command

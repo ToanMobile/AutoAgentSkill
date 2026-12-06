@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -155,6 +156,8 @@ def verify_task(
     anti_flake: bool = True,
     evidence_paths: Sequence[str | Path] | None = None,
     require_visual_evidence: bool | None = None,
+    allowed_protected: Sequence[str] | None = None,
+    always_review: bool = False,
     hmac_key: bytes | None = None,
     hmac_key_path: str | Path = DEFAULT_HMAC_KEY_PATH,
     receipt_out: str | Path | None = None,
@@ -185,9 +188,10 @@ def verify_task(
 
     # Step 1: Deterministic Diff Guard
     protected = [*cfg.protected_paths, *cfg.extra_protected_paths]
+    allowed_prot = list(dict.fromkeys([*cfg.allowed_protected, *(allowed_protected or ())]))
     guard_res = run_guard(
         repo_path, base_ref, protected_paths=protected, prod_roots=cfg.prod_roots,
-        test_roots=cfg.test_roots, head_ref=head_ref, git_runner=git_runner,
+        test_roots=cfg.test_roots, allowed_protected=allowed_prot, head_ref=head_ref, git_runner=git_runner,
     )
     guard_stage = guard_res.to_dict()
 
@@ -221,11 +225,17 @@ def verify_task(
         )
         oracle_stage = compact_oracle_stage(asdict(oracle_res))
 
-    # Step 4: Blind Cross-Provider Review
+    # Step 4: Blind Cross-Provider Review (short-circuit when deterministic gates already failed)
+    upstream_ok = bool(spec_ok and guard_res.ok and mobile_res.ok and oracle_stage.get("ok"))
     if skip_review:
         review_stage: dict[str, Any] = {"ok": True, "skipped": True, "verdict": "SKIPPED", "findings": [], "errors": []}
     elif spec is None:
         review_stage = {"ok": False, "skipped": True, "verdict": "ERROR", "findings": [], "errors": ["Spec unreadable"]}
+    elif not upstream_ok and not always_review:
+        review_stage = {
+            "ok": False, "skipped": True, "verdict": "SKIPPED_UPSTREAM_FAIL",
+            "findings": [], "errors": ["Skipped blind review because spec/guard/mobile_guard/oracle failed"],
+        }
     else:
         verify_summary = {
             "guard_ok": guard_res.ok,
@@ -314,6 +324,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-anti-flake", action="store_true", help="Disable second oracle anti-flake rerun")
     run.add_argument("--evidence", action="append", default=[], help="Acceptance screenshot file or directory (required on UI diffs; repeatable)")
     run.add_argument("--no-visual-check", action="store_true", help="Disable Gate D visual acceptance screenshot requirement")
+    run.add_argument("--allow-protected", action="append", default=[], help="Explicitly allow edits to a protected path pattern (repeatable)")
+    run.add_argument("--always-review", action="store_true", help="Run blind review even if deterministic gates failed")
     run.add_argument("--core-dir", default=None, help="Core dir for metrics.jsonl (default: $AAS_HOME or ~/.aas)")
     run.add_argument("--no-metrics", action="store_true", help="Skip appending verify summary to metrics.jsonl")
     run.add_argument("--json", dest="as_json", action="store_true", help="Print full signed receipt as JSON")
@@ -350,7 +362,12 @@ def _append_verify_metric(core_dir: Path, signed: dict[str, Any], spec: str, ela
     try:
         core_dir.mkdir(parents=True, exist_ok=True)
         with open(core_dir / "metrics.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
 
@@ -383,6 +400,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         anti_flake=not args.no_anti_flake,
         evidence_paths=args.evidence,
         require_visual_evidence=False if args.no_visual_check else None,
+        allowed_protected=args.allow_protected,
+        always_review=args.always_review,
         hmac_key_path=args.hmac_key, receipt_out=args.receipt_out,
     )
     if not args.no_metrics:
@@ -391,7 +410,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.as_json:
         print(json.dumps(signed, indent=2, sort_keys=True))
     else:
-        status = "PASS" if signed["ok"] else "FAIL"
+        skipped_notes = []
+        if args.skip_review:
+            skipped_notes.append("review skipped")
+        if args.no_visual_check:
+            skipped_notes.append("visual check disabled")
+        partial = f" (PARTIAL: {', '.join(skipped_notes)})" if (signed["ok"] and skipped_notes) else ""
+        status = f"PASS{partial}" if signed["ok"] else "FAIL"
         print(f"AAS Verify: {status} (fp={signed['diff_fingerprint'][:12] or 'none'})")
         if signed["retry_feedback"]:
             print(signed["retry_feedback"])

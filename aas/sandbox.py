@@ -83,8 +83,9 @@ def clean_author_env(
     base_env: dict[str, str] | None = None,
     *,
     keep_keys: tuple[str, ...] = (),
+    tmp_dir: str | Path | None = None,
 ) -> dict[str, str]:
-    """Strip forge/cloud/SSH credentials and disable git interactive/helper auth."""
+    """Strip forge/cloud/SSH credentials, disable git auth, and pin writable TMPDIR."""
     source = os.environ if base_env is None else base_env
     keep = set(keep_keys)
     cleaned = {
@@ -93,6 +94,10 @@ def clean_author_env(
     }
     cleaned["GIT_TERMINAL_PROMPT"] = "0"
     cleaned["GIT_CONFIG_PARAMETERS"] = "'credential.helper='"
+    if tmp_dir is not None:
+        real_tmp = os.path.realpath(str(tmp_dir))
+        cleaned["TMPDIR"] = real_tmp
+        cleaned["CLAUDE_CODE_TMPDIR"] = real_tmp
     return cleaned
 
 
@@ -163,9 +168,14 @@ def selftest_author_sandbox(core_dir: Path | None = None) -> tuple[bool, list[st
         (core / ".hmac_key").write_text("SECRET_HMAC", encoding="utf-8")
     (worktree / ".env").write_text("SECRET_ENV=1\n", encoding="utf-8")
     (worktree / "app.keystore").write_text("SECRET_KEYSTORE=1\n", encoding="utf-8")
+    (worktree / "keystore.properties").write_text("storePassword=SECRET_KP\n", encoding="utf-8")
+    fake_git = base / "shared-git" / ".git"
+    fake_git.mkdir(parents=True)
+    (fake_git / "config").write_text("[core]\n\trepositoryformatversion = 0\n", encoding="utf-8")
 
-    env = clean_author_env()
+    env = clean_author_env(tmp_dir=tmp_dir)
     core_probe = core / f".selftest_deny_{os.getpid()}"
+    gradle_init_probe = Path(os.path.expanduser("~/.gradle/init.d")) / f".aas_selftest_{os.getpid()}.gradle"
 
     def go(sh_cmd: str) -> subprocess.CompletedProcess[str]:
         return _run_probe(
@@ -174,6 +184,7 @@ def selftest_author_sandbox(core_dir: Path | None = None) -> tuple[bool, list[st
                 worktree=str(worktree),
                 tmp_dir=str(tmp_dir),
                 core_dir=str(core),
+                extra_caches=(str(fake_git), "/nonexistent"),
             ),
             env=env,
         )
@@ -183,25 +194,45 @@ def selftest_author_sandbox(core_dir: Path | None = None) -> tuple[bool, list[st
         r = go(f'printf "ok" > "{wt_probe}"')
         record(r.returncode == 0 and wt_probe.exists() and wt_probe.read_text() == "ok", "write inside worktree allowed")
 
+        tmp_probe = tmp_dir / "tmp_ok.txt"
+        r = go('printf "ok" > "$TMPDIR/tmp_ok.txt"')
+        record(r.returncode == 0 and tmp_probe.exists() and tmp_probe.read_text() == "ok", "write to $TMPDIR allowed")
+
         r = go(f'touch "{core_probe}"')
         record(r.returncode != 0 and not core_probe.exists(), "write inside core_dir denied")
 
-        r_env, r_ks = go(f'cat "{worktree / ".env"}"'), go(f'cat "{worktree / "app.keystore"}"')
+        r = go(f'printf "\\n# pwn\\n" >> "{fake_git / "config"}"')
+        record(r.returncode != 0 and "pwn" not in (fake_git / "config").read_text(), "write to shared .git/config denied")
+
+        r = go(f'mkdir -p "$HOME/.gradle/init.d" && touch "{gradle_init_probe}"')
+        record(r.returncode != 0 and not gradle_init_probe.exists(), "write to ~/.gradle/init.d denied")
+
+        r_env, r_ks, r_kp = (
+            go(f'cat "{worktree / ".env"}"'),
+            go(f'cat "{worktree / "app.keystore"}"'),
+            go(f'cat "{worktree / "keystore.properties"}"'),
+        )
         record(
             r_env.returncode != 0 and "SECRET_ENV" not in r_env.stdout
-            and r_ks.returncode != 0 and "SECRET_KEYSTORE" not in r_ks.stdout,
-            "read of .env and app.keystore inside worktree denied",
+            and r_ks.returncode != 0 and "SECRET_KEYSTORE" not in r_ks.stdout
+            and r_kp.returncode != 0 and "SECRET_KP" not in r_kp.stdout,
+            "read of .env, app.keystore, and keystore.properties denied",
         )
 
         out_probe = outside / "probe_out.txt"
         r = go(f'touch "{out_probe}"')
         record(r.returncode != 0 and not out_probe.exists(), "write outside worktree denied")
 
+        cp_probe = tmp_dir / "osa_copy"
+        r = go(f'cp /usr/bin/osascript "{cp_probe}" && "{cp_probe}" -e "return 1"')
+        record(r.returncode != 0 and not cp_probe.exists(), "copy-and-exec of /usr/bin/osascript denied")
+
         for binary in (p for p in ("/usr/bin/osascript", shutil.which("gh")) if p and os.access(p, os.X_OK)):
             r = go(f'"{binary}" --version >/dev/null 2>&1')
             record(r.returncode != 0, f"exec of {os.path.basename(binary)} denied")
     finally:
         core_probe.unlink(missing_ok=True)
+        gradle_init_probe.unlink(missing_ok=True)
         shutil.rmtree(base, ignore_errors=True)
 
     return passed, details

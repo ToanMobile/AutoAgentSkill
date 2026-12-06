@@ -528,7 +528,8 @@ class TestWarmOracleRealGitRepo(unittest.TestCase):
         self.assertIn("if age >= 18:", (self.repo / "src" / "new_feature.py").read_text(encoding="utf-8"))
 
     def test_flaky_test_caught_by_anti_flake_rerun(self) -> None:
-        counter_file = self.root / "run_counter.txt"
+        self.junit_xml.parent.mkdir(parents=True, exist_ok=True)
+        counter_file = self.junit_xml.parent / "run_counter.txt"
         (self.repo / "src").mkdir()
         (self.repo / "tests").mkdir()
         (self.repo / "src" / "__init__.py").write_text("", encoding="utf-8")
