@@ -240,6 +240,20 @@ def _is_source_code_path(path: str) -> bool:
     return ("." + name.rsplit(".", 1)[-1]) in _PROD_CODE_EXTS
 
 
+def _is_colocated_test_path(path: str) -> bool:
+    """Return True only for unambiguous colocated test files inside an explicit prod_root."""
+    parts = path.split("/")
+    name = parts[-1]
+    stem = name.rsplit(".", 1)[0]
+    if any(p in {"__tests__", "androidTest", "integrationTest"} for p in parts[:-1]):
+        return True
+    return (
+        name.startswith("test_")
+        or any(m in name for m in ("_test.", ".test.", ".spec."))
+        or stem.endswith(("Test", "Tests"))
+    )
+
+
 def classify_files(
     changed: Sequence[str],
     prod_roots: Sequence[str] = (),
@@ -255,9 +269,14 @@ def classify_files(
             continue
         if test_roots and _matches_root(path, test_roots):
             test_files.append(path)
+        elif prod_roots and _matches_root(path, prod_roots):
+            if path not in exact_prod and _is_colocated_test_path(path):
+                test_files.append(path)
+            else:
+                prod_files.append(path)
         elif path not in exact_prod and is_test_path(path):
             test_files.append(path)
-        elif not prod_roots or _matches_root(path, prod_roots) or _is_source_code_path(path):
+        elif not prod_roots or _is_source_code_path(path):
             prod_files.append(path)
     return prod_files, test_files
 

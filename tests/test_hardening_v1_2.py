@@ -342,6 +342,41 @@ class TestHardeningV12(unittest.TestCase):
                 ["./gradlew", ":a:testDebugUnitTest", "--rerun", "--tests", "FooTest", ":b:testDebugUnitTest", "--rerun", "--tests", "FooTest"],
             )
 
+    def test_v1_2_1_ssh_push_allowed_in_land_task_and_prod_roots_not_swallowed_by_spec_dir(self) -> None:
+        # 1. land_task push must NOT pass core.sshCommand=false (would break git@github.com SSH remotes)
+        key = b"k" * 32
+        fp = "a" * 64
+        receipt = sign_receipt({"ok": True, "diff_fingerprint": fp}, key)
+        seen_cmds: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], cwd: Path, **kwargs: object) -> CmdResult:
+            seen_cmds.append(list(cmd))
+            return CmdResult(0, "https://github.com/org/repo/pull/1\n" if cmd[0] == "gh" else "")
+
+        res = land_task(
+            "/tmp/wt", base_ref="HEAD", branch="aas/ssh-ok", receipt_data=receipt, hmac_key=key,
+            config=RepoConfig(land_mode="pr"), run_cmd_fn=fake_runner, diff_fp_fn=lambda _w, _b: fp,
+        )
+        self.assertTrue(res["ok"], res)
+        push_cmd = seen_cmds[0]
+        self.assertIn("push", push_cmd)
+        self.assertNotIn("core.sshCommand=false", push_cmd)
+        self.assertIn("core.hooksPath=/dev/null", push_cmd)
+
+        # 2. prod files under spec/ or fixtures/ inside prod_roots stay prod; colocated *.test.ts stays test
+        prod, tests = classify_files(
+            [
+                "app/src/main/java/com/app/spec/PaymentGate.kt",
+                "src/fixtures/auth.ts",
+                "src/components/Button.test.tsx",
+                "Assets/Tests/PlayerTest.cs",
+            ],
+            prod_roots=["app/src/main/", "src/", "Assets/"],
+            test_roots=["app/src/test/", "Assets/Tests/"],
+        )
+        self.assertEqual(prod, ["app/src/main/java/com/app/spec/PaymentGate.kt", "src/fixtures/auth.ts"])
+        self.assertEqual(tests, ["src/components/Button.test.tsx", "Assets/Tests/PlayerTest.cs"])
+
 
 if __name__ == "__main__":
     unittest.main()

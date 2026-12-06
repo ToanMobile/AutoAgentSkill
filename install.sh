@@ -212,7 +212,7 @@ case "\$cmd" in
   run)      run_mod aas.afk_loop run "\$@" ;;
   report)   run_mod aas.afk_loop report "\$@" ;;
   version|-v|--version)
-    ver="\$(tr -d '\\r\\n' < "\$AAS_HOME/VERSION" 2>/dev/null || echo '1.2.0')"
+    ver="\$(tr -d '\\r\\n' < "\$AAS_HOME/VERSION" 2>/dev/null || echo '1.2.1')"
     echo "AAS v\$ver (\$AAS_HOME)"
     ;;
   help|-h|--help)
@@ -236,7 +236,7 @@ EOF
 chmod 755 "$BIN_PATH"
 echo "Installed CLI: $BIN_PATH"
 
-VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.2.0')"
+VER="$(tr -d '\r\n' < "$INSTALL_DIR/VERSION" 2>/dev/null || echo '1.2.1')"
 echo "Installed AAS v$VER into $INSTALL_DIR [$LOCK_STATUS]"
 
 if [[ "${#REPOS[@]}" -gt 0 ]]; then
@@ -302,7 +302,7 @@ else:
 
 if not cfg_out.exists():
     toml_lines = [
-        f'# AAS v1.2.0 immutable repo config for {repo.name}',
+        f'# AAS v1.2.1 immutable repo config for {repo.name}',
         f'# Stored outside author write scope: {cfg_out}',
         f'stack = "{stack}"',
         f'land_mode = "pr"',

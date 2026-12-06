@@ -499,7 +499,11 @@ def land_task(
     runner = run_cmd_fn or run_process_group
     review_force_pr = bool(stages.get("blind_review", {}).get("force_pr_only")) if isinstance(stages, dict) else False
     pr_only = config.finos_mode or config.no_auto_merge or config.land_mode == "pr" or review_force_pr
-    push_cmd = hardened_git_argv(wt, ["push", "-u", "origin", f"HEAD:refs/heads/{branch}"])
+    # Host-authorized push: keep hooks/fsmonitor disabled, but do NOT disable core.sshCommand (SSH remotes need it).
+    push_cmd = [
+        "git", "-C", str(wt), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "push", "-u", "origin", f"HEAD:refs/heads/{branch}",
+    ]
     push = runner(push_cmd, wt, timeout_sec=120) if run_cmd_fn else runner(push_cmd, wt, env=safe_git_env(), timeout_sec=120)
     if push.returncode != 0:
         return {"ok": False, "action": "pr" if pr_only else "merge", "branch": branch, "error": f"git push failed: {push.stderr.strip()}"}

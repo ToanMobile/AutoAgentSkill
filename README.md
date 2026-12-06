@@ -1,4 +1,4 @@
-# AAS (`v1.2.0`)
+# AAS (`v1.2.1`)
 
 **Agent-as-Brain + External Hardened Verifier (~3,800 LoC, Python 3.9+ stdlib only).**
 
@@ -12,7 +12,7 @@ AAS eliminates 9-station theater, 44 journal prefixes, and 129k-line per-repo co
 | --- | --- | --- |
 | **Hardcoded Rust State-Machine (`aaf`)** | Rigid deterministic workflow graph in Rust | Brittle when real builds, conflicts, or edge cases deviate from scripted transitions; high cost to adapt across stacks. |
 | **Bureaucratic Harness (`aas v0.11.1`)** | ~39k LoC Python + 9 stations + 44 journal markers + 129k lines copied into 3 repo folders | Heavy token tax, honor-system checklists agents game, bloated maintenance surface, pollutes target repositories. |
-| **AAS (`v1.2.0`)** | **Agent-as-Brain (~135-line skill) + External Court (~4,500 LoC stdlib, 160+ tests)** | Lets frontier models reason freely to solve real engineering problems, while an isolated host court enforces immutable proofs (build, Red→Green oracle, blind cross-provider review, HMAC receipt). |
+| **AAS (`v1.2.1`)** | **Agent-as-Brain (~135-line skill) + External Court (~4,500 LoC stdlib, 161 tests)** | Lets frontier models reason freely to solve real engineering problems, while an isolated host court enforces immutable proofs (build, Red→Green oracle, blind cross-provider review, HMAC receipt). |
 
 Zero third-party `pip` packages. Zero harness files copied into target repos.
 
@@ -51,7 +51,7 @@ Zero third-party `pip` packages. Zero harness files copied into target repos.
 1. **Immutable Spec & HMAC-SHA256 Signed Receipts** (`config.py`, `receipt.py`)
    Locks `SPEC.md` by exact UTF-8 SHA-256 and signs every verdict with `~/.aas/.hmac_key` (`chmod 600`, unreadable inside `author.sb`). `afk_loop.py` refuses to land any branch without a valid signature and matching diff fingerprint.
 2. **macOS Seatbelt Sandboxes & PreToolUse Hook** (`sandbox.py`, `author.sb`, `reviewer.sb`, `proxy.py`, `guard_hook.py`)
-   Confines Author writes to the task worktree + tool caches; denies `~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, keystores, `~/.aas/.hmac_key`, and sibling Claude profiles (anti-ban isolation); blocks `git push --force`, `--no-verify`, `fastlane`, and `fastboot`; routes read-only reviewers through an SSRF-blocking HTTPS-only CONNECT proxy.
+   Confines Author writes to the task worktree + isolated per-run tool caches; denies `~/.ssh`, `~/.aws`, `~/.gnupg`, `.env*`, keystores, `~/.aas/.hmac_key`, and sibling Claude profiles (anti-ban isolation); blocks `git push`, `--no-verify`, `fastlane`, `fastboot`, `open`, `osascript`, and `launchctl`; routes read-only reviewers through an SSRF-blocking HTTPS-only CONNECT proxy. *(Threat model: practical guardrails against accidental/shortcut AI agent mistakes on a solo dev Mac — not a kernel VM for hostile malware.)*
 3. **Deterministic Diff Guard & Mobile Policy Guard** (`guard.py`, `mobile_guard.py`, `diff_fingerprint.py`)
    Blocks `@Ignore`/`@Disabled`/`pytest.mark.skip`/`xit`, lint suppressions (`# noqa`, `eslint-disable`, `@SuppressWarnings`), empty `catch`/`except: pass`, deleted assertions, test-env backdoors, hardcoded secrets, edits to locked paths, and Android/iOS store-rejection traps (`debuggable=true`, missing `exported`, `targetSdk` floor, unsafe iOS ATS).
 4. **Warm In-Place Red→Green Oracle & JUnit XML Enforcement** (`oracle.py`)
