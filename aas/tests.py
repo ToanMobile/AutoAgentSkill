@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import signal
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+from ._util import AAS_HOME, defer_signals, run_cmd, run_git
+from .config import RepoConfig, main_repo_name
+
+_COMPILE_ERR_RE = re.compile(r"(SyntaxError|ImportError|ModuleNotFoundError|Compilation failed|Unresolved reference|error CS\d+)")
+
+
+def _with_state(repo: Path, fn: Any) -> Any:
+    path = AAS_HOME / "state" / f"{main_repo_name(repo)}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        fh.seek(0)
+        try:
+            data = json.loads(fh.read() or "{}")
+        except json.JSONDecodeError:
+            data = {}
+        res = fn(data)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(json.dumps(data, indent=2))
+        fh.flush()
+        os.fsync(fh.fileno())
+        return res
+
+
+def _enforce_cooldown(repo: Path, cooldown_sec: int) -> None:
+    if cooldown_sec <= 0:
+        return
+    wait = _with_state(repo, lambda d: max(0.0, cooldown_sec - (time.time() - float(d.get("last_run_ts", 0.0)))))
+    if wait > 0:
+        time.sleep(wait)
+
+
+def _record_run(repo: Path, key: str | None = None, baseline: int | None = None) -> int | None:
+    def _upd(data: dict[str, Any]) -> int | None:
+        if key is None or baseline is not None:
+            data["last_run_ts"] = time.time()
+        bases = data.setdefault("baselines", {})
+        if key and baseline is not None:
+            bases[key] = baseline
+        return bases.get(key) if key else None
+
+    return _with_state(repo, _upd)
+
+
+def _prepare_cmds(cfg: RepoConfig, test_args: str) -> list[list[str]]:
+    extra = shlex.split(test_args) if test_args else []
+    out: list[list[str]] = []
+    for raw in cfg.test_cmd:
+        cmd = list(raw)
+        exe = Path(cmd[0]).name
+        if exe.startswith("gradle") and "--no-build-cache" not in cmd:
+            cmd.append("--no-build-cache")
+        if extra:
+            if exe == "npm" and "--" not in cmd:
+                cmd.append("--")
+            cmd.extend(extra)
+        out.append(cmd)
+    return out
+
+
+def _fail_counts(error: str) -> dict[str, Any]:
+    return {"ok": False, "tests": 0, "failures": 0, "errors": 0, "skipped": 0, "error": error}
+
+
+def _parse_xml_reports(repo: Path, globs: list[str], run_start: float) -> dict[str, Any]:
+    files = {Path(h) for pat in globs for h in glob.glob(str(repo / pat), recursive=True) if Path(h).is_file()}
+    if not files:
+        return _fail_counts("no XML reports found")
+    tests = failures = errors = skipped = 0
+    for p in sorted(files):
+        if p.stat().st_mtime < run_start - 1.0:
+            return _fail_counts(f"stale XML: {p.name}")
+        try:
+            root = ET.parse(p).getroot()
+        except ET.ParseError as exc:
+            return _fail_counts(f"corrupt XML {p.name}: {exc}")
+        if root.tag == "test-run":
+            tests += int(root.attrib.get("total", 0))
+            failures += int(root.attrib.get("failed", 0))
+            errors += int(root.attrib.get("inconclusive", 0))
+            skipped += int(root.attrib.get("skipped", 0))
+            if root.attrib.get("result", "").lower().startswith("failed") and failures + errors == 0:
+                errors += 1
+        else:
+            for s in ([root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))):
+                tests += int(s.attrib.get("tests", 0))
+                failures += int(s.attrib.get("failures", 0))
+                errors += int(s.attrib.get("errors", 0))
+                skipped += int(s.attrib.get("skipped", 0))
+    return {"ok": True, "tests": tests, "failures": failures, "errors": errors, "skipped": skipped, "error": ""}
+
+
+def _sum_rx(rx: str, text: str) -> int:
+    return sum(int(m.group(1)) for m in re.finditer(rx, text))
+
+
+def _parse_stdout_counts(text: str, pass_pattern: str) -> dict[str, Any]:
+    if pass_pattern:
+        ms = list(re.finditer(pass_pattern, text))
+        if not ms:
+            return _fail_counts("pass_pattern matched 0 times")
+        passed = sum(int(m.group("passed")) for m in ms)
+        total = sum(int(m.group("total")) for m in ms)
+        return {
+            "ok": total > 0, "tests": total, "failures": max(0, total - passed),
+            "errors": 0, "skipped": 0, "error": "" if total else "total=0",
+        }
+    tests = _sum_rx(r"Ran\s+(\d+)\s+tests?\b", text)
+    if tests:
+        f, e, sk = _sum_rx(r"failures=(\d+)", text), _sum_rx(r"errors=(\d+)", text), _sum_rx(r"skipped=(\d+)", text)
+        return {"ok": True, "tests": tests, "failures": f, "errors": e, "skipped": sk, "error": ""}
+    nt = _sum_rx(r"(?:ℹ|#)\s*tests\s+(\d+)", text)
+    if nt:
+        nf, ns = _sum_rx(r"(?:ℹ|#)\s*fail\s+(\d+)", text), _sum_rx(r"(?:ℹ|#)\s*skipped\s+(\d+)", text)
+        return {"ok": True, "tests": nt, "failures": nf, "errors": 0, "skipped": ns, "error": ""}
+    p, f = _sum_rx(r"(\d+)\s+passed\b", text), _sum_rx(r"(\d+)\s+failed\b", text)
+    e, sk = _sum_rx(r"(\d+)\s+errors?\b", text), _sum_rx(r"(\d+)\s+skipped\b", text)
+    tot = p + f + e + sk
+    return {"ok": tot > 0, "tests": tot, "failures": f, "errors": e, "skipped": sk, "error": "" if tot else "0 tests parsed"}
+
+
+def _exec_suite(repo: Path, cmds: list[list[str]], cfg: RepoConfig, *, stop_on_fail: bool) -> dict[str, Any]:
+    if not cmds:
+        return {**_fail_counts("no test_cmd configured"), "rc": 2, "output": ""}
+    for pat in cfg.junit_xml_globs:
+        for hit in glob.glob(str(repo / pat), recursive=True):
+            if Path(hit).is_file():
+                Path(hit).unlink(missing_ok=True)
+    _enforce_cooldown(repo, cfg.cooldown_sec)
+    run_start = time.time()
+    outputs, rcs = [], []
+    for cmd in cmds:
+        res = run_cmd(cmd, repo, env={"PYTHONDONTWRITEBYTECODE": "1"}, timeout=600)
+        rcs.append(res.returncode)
+        outputs.append(res.stdout + "\n" + res.stderr)
+        if stop_on_fail and res.returncode != 0:
+            break
+    _record_run(repo)
+    combined = "\n".join(outputs)
+    parsed = (
+        _parse_xml_reports(repo, cfg.junit_xml_globs, run_start)
+        if cfg.junit_xml_globs else _parse_stdout_counts(combined, cfg.pass_pattern)
+    )
+    parsed["rc"] = next((r for r in rcs if r != 0), 0)
+    parsed["output"] = combined[-4000:]
+    return parsed
+
+
+def _run_with_base_checkout(repo: Path, base_sha: str, paths_a: list[str], paths_md: list[str], fn: Any) -> Any:
+    prev_term = None
+    try:
+        prev_term = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    except ValueError:
+        pass
+    cleanup = [p for p in paths_md if not (repo / p).exists()]
+    try:
+        for p in paths_a:
+            (repo / p).unlink(missing_ok=True)
+        if paths_md:
+            run_git(repo, ["checkout", base_sha, "--", *paths_md], check=True)
+        return fn()
+    finally:
+        with defer_signals():
+            run_git(repo, ["reset", "--hard", "HEAD"])
+            if cleanup:
+                run_git(repo, ["clean", "-fd", "--", *cleanup])
+            if prev_term is not None:
+                try:
+                    signal.signal(signal.SIGTERM, prev_term)
+                except ValueError:
+                    pass
+        if run_git(repo, ["status", "--porcelain"]).stdout.strip():
+            raise RuntimeError("Worktree dirty after base checkout restore")
+
+
+def run_tests(
+    repo: Path, base_sha: str, head_sha: str, cfg: RepoConfig, guard_res: dict[str, Any], *, red: bool = False, test_args: str = ""
+) -> dict[str, Any]:
+    cmds = _prepare_cmds(cfg, test_args)
+    if not cmds:
+        return {**_fail_counts("no test_cmd configured"), "rc": 2}
+    key = hashlib.sha256(json.dumps([base_sha, cmds, cfg.junit_xml_globs]).encode()).hexdigest()[:12]
+    skip_base = cfg.skip_base_run or cfg.finos_mode or bool(test_args)
+    raw = run_git(repo, ["diff", "--raw", "--no-renames", "-z", f"{base_sha}..{head_sha}"], text=False).stdout.split(b"\x00")
+    st_map: dict[str, str] = {}
+    for i in range(0, len(raw) - 1, 2):
+        parts = raw[i].decode("utf-8", errors="replace").lstrip(":").split()
+        if len(parts) >= 5:
+            st_map[raw[i + 1].decode("utf-8", errors="replace")] = parts[4][0]
+    if red:
+        prod = set(guard_res["prod_files"])
+        pa, pmd = [p for p in prod if st_map.get(p) == "A"], [p for p in prod if st_map.get(p) in ("M", "D")]
+        red_res = _run_with_base_checkout(repo, base_sha, pa, pmd, lambda: _exec_suite(repo, cmds, cfg, stop_on_fail=False))
+        if red_res["tests"] == 0 or (red_res["failures"] == 0 and bool(_COMPILE_ERR_RE.search(red_res["output"]))):
+            return {"ok": False, "error": "RED_COMPILE_ERROR", "red": red_res}
+        if red_res["failures"] + red_res["errors"] < 1:
+            return {"ok": False, "error": "RED check failed: tests still pass on base code", "red": red_res}
+    baseline = _record_run(repo, key)
+    if not skip_base and baseline is None:
+        all_a, all_md = [p for p, s in st_map.items() if s == "A"], [p for p, s in st_map.items() if s in ("M", "D")]
+        base_res = _run_with_base_checkout(repo, base_sha, all_a, all_md, lambda: _exec_suite(repo, cmds, cfg, stop_on_fail=True))
+        if base_res["ok"] and base_res["rc"] == 0:
+            baseline = _record_run(repo, key, base_res["tests"])
+    g = _exec_suite(repo, cmds, cfg, stop_on_fail=True)
+    ok = (
+        g["ok"] and g["rc"] == 0 and g["tests"] > 0 and g["failures"] + g["errors"] == 0
+        and g["skipped"] <= cfg.max_skipped_tests and (baseline is None or g["tests"] >= baseline)
+    )
+    err = g["error"] or (f"skipped {g['skipped']} > {cfg.max_skipped_tests}" if g["skipped"] > cfg.max_skipped_tests else "")
+    if not err and baseline is not None and g["tests"] < baseline:
+        err = f"test count regressed ({g['tests']} < baseline {baseline})"
+    return {"ok": ok, "error": err or ("" if ok else f"rc={g['rc']} f={g['failures']} e={g['errors']}"), "baseline": baseline, **g}

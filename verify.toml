@@ -1,0 +1,18 @@
+stack = "python"
+test_cmd = ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+junit_xml_globs = []
+prod_roots = ["aas/"]
+test_roots = ["tests/"]
+max_skipped_tests = 0
+skip_base_run = true
+protected_paths = [
+  "tests/test_loc_budget.py",
+  "THREAT_MODEL.md",
+  "verify.toml",
+]
+high_risk_paths = [
+  "aas/guard.py",
+  "aas/tests.py",
+  "aas/review.py",
+  "aas/verify.py",
+]
