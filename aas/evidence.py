@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from typing import Any, Sequence
+import zlib
 
 __all__ = [
     "VisualEvidenceResult",
@@ -69,11 +70,98 @@ def detect_ui_files(changed_files: Sequence[str]) -> list[str]:
     return ui
 
 
-def _parse_png_dims(data: bytes) -> tuple[int, int] | None:
-    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def _parse_and_check_png(data: bytes) -> tuple[int, int, bool] | None:
+    """Validate PNG IHDR + real IDAT zlib scanlines + blank-image check (pure stdlib).
+
+    Returns ``(width, height, is_blank)`` or ``None`` if forged/corrupted.
+    """
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
         return None
-    w, h = struct.unpack(">II", data[16:24])
-    return (int(w), int(h)) if w > 0 and h > 0 else None
+    w, h, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", data[16:29])
+    if w <= 0 or h <= 0 or comp != 0 or filt != 0 or color_type not in _PNG_CHANNELS or bit_depth not in (1, 2, 4, 8, 16):
+        return None
+
+    # Walk PNG chunks to gather IDAT payload and confirm IEND
+    pos = 8
+    n = len(data)
+    idat_parts: list[bytes] = []
+    saw_iend = False
+    while pos + 12 <= n:
+        clen = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8]
+        data_end = pos + 8 + clen
+        if data_end + 4 > n:
+            return None
+        if ctype == b"IDAT":
+            idat_parts.append(data[pos + 8:data_end])
+        elif ctype == b"IEND":
+            saw_iend = True
+            break
+        pos = data_end + 4
+    if not saw_iend or not idat_parts:
+        return None
+
+    channels = _PNG_CHANNELS[color_type]
+    bpp = max(1, (channels * bit_depth + 7) // 8)
+    stride = 1 + (w * channels * bit_depth + 7) // 8
+    expected = h * stride
+    # Guard against decompression bombs (> 128 MB uncompressed)
+    if interlace == 0 and expected > 128 * 1024 * 1024:
+        return None
+
+    try:
+        dec = zlib.decompressobj()
+        limit = (expected + 1) if interlace == 0 else (32 * 1024 * 1024)
+        raw = dec.decompress(b"".join(idat_parts), limit)
+        if not dec.eof:
+            return None
+    except zlib.error:
+        return None
+
+    if interlace == 0 and len(raw) != expected:
+        return None
+
+    is_blank = False
+    if interlace == 0 and h >= 2 and bit_depth == 8:
+        # Reconstruct row 0 (None or Sub filter) to check if row 0 is a single flat color
+        f0 = raw[0]
+        r0 = bytearray(raw[1:stride])
+        if f0 == 1:  # Sub filter
+            for i in range(bpp, len(r0)):
+                r0[i] = (r0[i] + r0[i - bpp]) & 0xFF
+        first_px = bytes(r0[:bpp])
+        row0_uniform = all(r0[i:i + bpp] == first_px for i in range(0, len(r0), bpp))
+        if row0_uniform:
+            # Sample up to 32 rows across the image to see if every sampled row is identical to row 0
+            step = max(1, h // 32)
+            all_same = True
+            for y in range(step, h, step):
+                off = y * stride
+                fy = raw[off]
+                ry = raw[off + 1:off + stride]
+                if fy == 2:  # Up filter: all-zero diff means exact copy of previous row
+                    if any(ry):
+                        all_same = False
+                        break
+                elif fy == 0:  # None filter
+                    if ry != r0:
+                        all_same = False
+                        break
+                else:
+                    # Reconstruct Sub/Avg/Paeth or treat as non-uniform unless all zeros
+                    if any(ry):
+                        all_same = False
+                        break
+            is_blank = all_same
+    return (int(w), int(h), is_blank)
+
+
+def _parse_png_dims(data: bytes) -> tuple[int, int] | None:
+    parsed = _parse_and_check_png(data)
+    return (parsed[0], parsed[1]) if parsed is not None else None
 
 
 def _parse_jpeg_dims(data: bytes) -> tuple[int, int] | None:
@@ -137,8 +225,11 @@ def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
     ext = p.suffix.lower()
     dims = None
     fmt = ""
+    is_blank = False
     if data[:8] == b"\x89PNG\r\n\x1a\n":
-        dims, fmt = _parse_png_dims(data), "png"
+        parsed_png = _parse_and_check_png(data)
+        if parsed_png is not None:
+            dims, fmt, is_blank = (parsed_png[0], parsed_png[1]), "png", parsed_png[2]
     elif data[:2] == b"\xff\xd8":
         dims, fmt = _parse_jpeg_dims(data), "jpeg"
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
@@ -153,6 +244,7 @@ def parse_image_metadata(path: str | Path) -> dict[str, Any] | None:
         "bytes": len(data),
         "mtime": st.st_mtime,
         "sha256": hashlib.sha256(data).hexdigest(),
+        "is_blank": is_blank,
     }
 
 
@@ -214,6 +306,9 @@ def validate_visual_evidence(
         if meta is None:
             rejects.append(f"{cand.name}: invalid or corrupted image header")
             continue
+        if meta.get("is_blank"):
+            rejects.append(f"{cand.name}: blank/single-color screenshot rejected")
+            continue
         if meta["bytes"] < min_bytes:
             rejects.append(f"{cand.name}: too small ({meta['bytes']} bytes < {min_bytes} bytes — likely blank)")
             continue
@@ -249,9 +344,20 @@ def capture_android_screenshot(out_path: str | Path, *, serial: str | None = Non
     if res.returncode != 0 or not res.stdout:
         err = res.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"adb screencap failed (exit {res.returncode}): {err or 'no device connected'}")
-    target.write_bytes(res.stdout)
+    # Validate PNG payload before writing to target so errors on stdout never leave a corrupt .png
+    parsed = _parse_and_check_png(res.stdout)
+    if parsed is None:
+        raise RuntimeError(f"Captured output is not a valid PNG ({len(res.stdout)} bytes)")
+    tmp_target = target.with_name(f".{target.name}.tmp.{time.time_ns()}")
+    try:
+        tmp_target.write_bytes(res.stdout)
+        tmp_target.replace(target)
+    except BaseException:
+        tmp_target.unlink(missing_ok=True)
+        raise
     meta = parse_image_metadata(target)
     if meta is None:
+        target.unlink(missing_ok=True)
         raise RuntimeError(f"Captured output is not a valid PNG ({len(res.stdout)} bytes)")
     return {"ok": True, **{k: meta[k] for k in ("path", "format", "width", "height", "bytes", "sha256")}}
 

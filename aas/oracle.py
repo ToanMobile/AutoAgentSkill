@@ -249,6 +249,18 @@ _GRADLE_ROOT_BUILD_FILES = frozenset({
     "build.gradle", "build.gradle.kts",
     "gradle.properties", "gradle/libs.versions.toml",
 })
+_GRADLE_FLAGS_WITH_ARG = frozenset({
+    "-x", "--exclude-task",
+    "-P", "--project-prop",
+    "-D", "--system-prop",
+    "--tests",
+    "-b", "--build-file",
+    "-c", "--settings-file",
+    "-p", "--project-dir",
+    "-I", "--init-script",
+    "-g", "--gradle-user-home",
+    "--console", "--warning-mode", "--configuration-cache-problems",
+})
 
 
 def _find_gradle_subproject(worktree: Path, rel_path: str) -> str | None:
@@ -281,10 +293,21 @@ def scope_gradle_test_cmd(
     wt = Path(worktree)
     if not ((wt / "settings.gradle.kts").is_file() or (wt / "settings.gradle").is_file()):
         return cmd, globs
-    # Keep explicit module-scoped tasks untouched
-    if any((not tok.startswith("-")) and ":" in tok for tok in cmd[1:]):
-        return cmd, globs
-    task_indices = [i for i, tok in enumerate(cmd[1:], 1) if not tok.startswith("-")]
+    # Identify real task indices while skipping option arguments (e.g. `-x lint`, `-P key=val`, `--tests Foo`)
+    task_indices: list[int] = []
+    skip_next = False
+    for i, tok in enumerate(cmd[1:], 1):
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in _GRADLE_FLAGS_WITH_ARG:
+            skip_next = True
+            continue
+        if tok.startswith("-"):
+            continue
+        if ":" in tok:
+            return cmd, globs
+        task_indices.append(i)
     if not task_indices:
         return cmd, globs
     modules: set[str] = set()
@@ -462,7 +485,10 @@ def run_warm_oracle(
 ) -> OracleResult:
     """Warm in-place oracle: HEAD green -> Red->Green proof (or 3-op sabotage) -> anti-flake rerun."""
     wt, runner, globs = Path(worktree), run_cmd_fn or run_cmd, list(junit_globs)
-    scoped_test, globs = scope_gradle_test_cmd(wt, list(test_cmd), globs, [*prod_files, *test_files])
+    if base_test_count is None:
+        scoped_test, globs = scope_gradle_test_cmd(wt, list(test_cmd), globs, [*prod_files, *test_files])
+    else:
+        scoped_test = list(test_cmd)
     eff_test = apply_cache_bust(scoped_test) if cache_bust else scoped_test
     targeted = _parse_cmd(targeted_test_cmd)
     eff_red = (apply_cache_bust(targeted) if cache_bust else targeted) if targeted else eff_test

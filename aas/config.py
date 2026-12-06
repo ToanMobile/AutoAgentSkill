@@ -210,11 +210,10 @@ def detect_repo_config(repo: str | Path) -> RepoConfig:
             reviewer_fallback=True,
         )
     if (repo_path / "gradlew").is_file() or any(repo_path.glob("*/gradlew")):
-        cow_dirs = [".gradle", "local.properties", "build", ".claude/settings.local.json"]
+        cow_dirs = [".gradle", "local.properties", ".claude/settings.local.json"]
         if (repo_path / "CarConnect" / "gradlew").is_file():
             cow_dirs.extend([
-                "CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/build",
-                "CarConnect/app/build", "CarConnect/app/libs", "shared/build",
+                "CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/app/libs",
             ])
         test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo_path / "gradlew").is_file() else []
         return RepoConfig(

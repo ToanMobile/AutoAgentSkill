@@ -43,23 +43,34 @@ def _init_git_repo(root: Path, name: str = "DemoApp") -> Path:
 
 
 def _make_valid_png(path: Path, width: int = 360, height: int = 640, pad_bytes: int = 6000) -> Path:
-    """Create a real valid PNG file with exact IHDR dimensions and >= pad_bytes size."""
+    """Create a genuine valid PNG with real width*height RGB scanlines."""
     sig = b"\x89PNG\r\n\x1a\n"
     ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     ihdr_crc = struct.pack(">I", zlib.crc32(b"IHDR" + ihdr_data) & 0xFFFFFFFF)
     ihdr = struct.pack(">I", len(ihdr_data)) + b"IHDR" + ihdr_data + ihdr_crc
-    # Minimal valid zlib stream in IDAT + tEXt padding so file size exceeds min_bytes cleanly
-    raw_scanline = b"\x00" + b"\x11\x22\x33"
-    idat_data = zlib.compress(raw_scanline)
+    rows = bytearray()
+    if pad_bytes < 500:
+        # Small non-blank pattern that compresses well below 5 KB for the min_bytes test
+        row_a = b"\x00" + (b"\x10\x20\x30" * width)
+        row_b = b"\x00" + (b"\x40\x50\x60" * width)
+        rows.extend(row_a)
+        rows.extend(row_b * (height - 1))
+        idat_data = zlib.compress(bytes(rows), level=9)
+    else:
+        # Varied deterministic RGB pattern whose real compressed IDAT exceeds 5 KB
+        for y in range(height):
+            rows.append(0)
+            for x in range(width):
+                rows.append((x * 7 + y * 13) & 0xFF)
+                rows.append((x * 3 ^ y * 11) & 0xFF)
+                rows.append((x * 17 + y * 5) & 0xFF)
+        idat_data = zlib.compress(bytes(rows), level=1)
     idat_crc = struct.pack(">I", zlib.crc32(b"IDAT" + idat_data) & 0xFFFFFFFF)
     idat = struct.pack(">I", len(idat_data)) + b"IDAT" + idat_data + idat_crc
-    txt_data = b"Comment\x00" + (b"X" * max(0, pad_bytes))
-    txt_crc = struct.pack(">I", zlib.crc32(b"tEXt" + txt_data) & 0xFFFFFFFF)
-    txt = struct.pack(">I", len(txt_data)) + b"tEXt" + txt_data + txt_crc
     iend_crc = struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
     iend = struct.pack(">I", 0) + b"IEND" + iend_crc
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(sig + ihdr + idat + txt + iend)
+    path.write_bytes(sig + ihdr + idat + iend)
     return path
 
 

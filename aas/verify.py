@@ -7,13 +7,14 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import Any, Sequence
 
 from . import __version__
 from .blind_review import CallProviderFn, ReviewResult, run_blind_review
-from .config import RepoConfig, load_config, load_spec, resolve_repo_config, verify_spec_hash
+from .config import RepoConfig, _main_repo_name, load_config, load_spec, resolve_repo_config, verify_spec_hash
 from .evidence import validate_visual_evidence
 from .guard import GitRunner, run_guard
 from .mobile_guard import run_mobile_guard
@@ -21,7 +22,27 @@ from .oracle import RunCmdFn, run_warm_oracle
 from .receipt import DEFAULT_HMAC_KEY_PATH, ensure_hmac_key, sign_receipt, write_receipt
 from .sandbox import selftest_author_sandbox, selftest_reviewer_sandbox
 
-__all__ = ["build_retry_feedback", "compact_oracle_stage", "main", "run_selftest", "verify_task"]
+__all__ = ["build_retry_feedback", "compact_oracle_stage", "main", "resolve_default_base_ref", "run_selftest", "verify_task"]
+
+
+def resolve_default_base_ref(repo: str | Path) -> str:
+    """Resolve a sensible diff base ref when --base is omitted (avoids empty HEAD..HEAD diffs)."""
+    repo_path = Path(repo).expanduser().resolve()
+
+    def _git_out(*args: str) -> str:
+        res = subprocess.run(
+            ["git", "-C", str(repo_path), *args],
+            capture_output=True, text=True, errors="replace", timeout=15, check=False,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    head_sha = _git_out("rev-parse", "HEAD")
+    for ref in ("main", "master", "origin/main", "origin/master"):
+        mb = _git_out("merge-base", "HEAD", ref)
+        if mb and mb != head_sha:
+            return mb
+    parent = _git_out("rev-parse", "HEAD~1")
+    return parent or "HEAD"
 
 
 def compact_oracle_stage(oracle_stage: dict[str, Any], *, max_files: int = 20) -> dict[str, Any]:
@@ -280,7 +301,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Run full verification pipeline and emit HMAC-signed receipt")
     run.add_argument("--repo", default=".", help="Target git worktree path (default: .)")
-    run.add_argument("--base", default="HEAD", help="Base commit SHA or ref (default: HEAD)")
+    run.add_argument("--base", default=None, help="Base commit SHA or ref (default: auto merge-base with main/master or HEAD~1)")
     run.add_argument("--head", default="HEAD", help="Head ref (default: HEAD)")
     run.add_argument("--spec", default="SPEC.md", help="Path to immutable SPEC.md (default: SPEC.md)")
     run.add_argument("--expected-spec-sha", default=None, help="Expected SHA-256 hex digest of SPEC.md")
@@ -307,10 +328,16 @@ def _append_verify_metric(core_dir: Path, signed: dict[str, Any], spec: str, ela
             if not (stages.get(name) or {}).get("ok", True):
                 fail_stage = name
                 break
+    repo_raw = Path(str(signed.get("repo") or ".")).expanduser()
+    try:
+        repo_resolved = repo_raw.resolve()
+    except OSError:
+        repo_resolved = repo_raw
+    repo_label = _main_repo_name(repo_resolved) or repo_resolved.name or "unknown"
     row = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "mode": "verify",
-        "repo": Path(str(signed.get("repo") or ".")).name,
+        "repo": repo_label,
         "spec": str(spec),
         "ok": bool(signed.get("ok")),
         "status": "pass" if signed.get("ok") else "fail",
@@ -348,8 +375,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     t0 = time.monotonic()
+    eff_base = args.base if args.base else resolve_default_base_ref(args.repo)
     signed = verify_task(
-        args.repo, args.base, args.spec,
+        args.repo, eff_base, args.spec,
         config_path=args.config, expected_spec_sha=args.expected_spec_sha, head_ref=args.head,
         skip_review=args.skip_review, prior_findings=prior, base_test_count=args.base_test_count,
         anti_flake=not args.no_anti_flake,

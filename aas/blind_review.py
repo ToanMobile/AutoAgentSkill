@@ -696,16 +696,32 @@ def run_blind_review(
     try:
         checkout_dir = prepare_clean_checkout(repo, head_ref, agent_dir / "checkout")
         used_providers = set(reviewers)
-        for seat_name in reviewers:
-            effort = "default" if seat_name in ("antigravity", "agy") else ("high" if is_high_risk else "medium")
-            seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, prompt, effort, checkout_dir)
+
+        def _maybe_retry_malformed(
+            seat_name: str,
+            seat: SeatResult,
+            promoted: list[ReviewFinding],
+            miss_acs: list[str],
+            unchk: list[str],
+            is_transport: bool,
+            base_prompt: str,
+            effort: str,
+        ) -> tuple[SeatResult, list[ReviewFinding], list[str], list[str], bool]:
             if (
                 config.reviewer_retry_malformed
                 and not is_transport
                 and seat.raw_error == "Malformed or empty reviewer JSON response"
             ):
-                retry_prompt = prompt + "\n\nIMPORTANT: Your previous response was not valid JSON. Output ONLY one raw JSON object matching the exact schema."
-                seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, retry_prompt, effort, checkout_dir)
+                retry_prompt = base_prompt + "\n\nIMPORTANT: Your previous response was not valid JSON. Output ONLY one raw JSON object matching the exact schema."
+                return _run_seat(seat_name, retry_prompt, effort, checkout_dir)
+            return seat, promoted, miss_acs, unchk, is_transport
+
+        for seat_idx, seat_name in enumerate(reviewers):
+            effort = "default" if seat_name in ("antigravity", "agy") else ("high" if is_high_risk else "medium")
+            seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, prompt, effort, checkout_dir)
+            seat, promoted, miss_acs, unchk, is_transport = _maybe_retry_malformed(
+                seat_name, seat, promoted, miss_acs, unchk, is_transport, prompt, effort,
+            )
 
             if (
                 is_transport
@@ -715,6 +731,9 @@ def run_blind_review(
             ):
                 diff_only_prompt = prompt + "\n\nIMPORTANT: Tools are disabled for this retry. Review strictly from the inline numbered diff above and emit the single JSON verdict immediately."
                 seat, promoted, miss_acs, unchk, is_transport = _run_seat(seat_name, diff_only_prompt, "diff-only", checkout_dir)
+                seat, promoted, miss_acs, unchk, is_transport = _maybe_retry_malformed(
+                    seat_name, seat, promoted, miss_acs, unchk, is_transport, diff_only_prompt, "diff-only",
+                )
 
             if is_transport and config.reviewer_fallback:
                 fb_name = (
@@ -731,6 +750,13 @@ def run_blind_review(
                     force_pr_only = True
                     errors.append(f"[{seat_name}] transport fallback -> {fb_name} ({orig_err})")
                     seat, promoted, miss_acs, unchk = fb_seat, fb_promoted, fb_miss, fb_unchk
+                elif len(reviewers) > 1 and (len(seats) > 0 or seat_idx < len(reviewers) - 1):
+                    # On multi-seat high-risk reviews, if another independent/adversarial seat is still reviewing,
+                    # degrade gracefully to PR-only rather than deadlocking on an unreachable secondary provider.
+                    fallback_used = True
+                    force_pr_only = True
+                    errors.append(f"[{seat_name}] transport degraded to remaining seat(s) ({seat.raw_error})")
+                    continue
 
             promoted_all.extend(promoted)
             missing_acs_set.update(miss_acs)

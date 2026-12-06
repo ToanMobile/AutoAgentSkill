@@ -257,9 +257,9 @@ elif (repo / "gradlew").is_file() or any(repo.glob("*/gradlew")):
     stack = "android"
     prod_roots = ["app/src/main/", "core/", "feature/", "shared/src/"]
     test_roots = ["app/src/test/", "src/test/"]
-    cow_dirs = [".gradle", "local.properties", "build", ".claude/settings.local.json"]
+    cow_dirs = [".gradle", "local.properties", ".claude/settings.local.json"]
     if (repo / "CarConnect" / "gradlew").is_file():
-        cow_dirs.extend(["CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/build", "CarConnect/app/build", "CarConnect/app/libs", "shared/build"])
+        cow_dirs.extend(["CarConnect/local.properties", "CarConnect/.gradle", "CarConnect/app/libs"])
     test_cmd = ["./gradlew", "testDebugUnitTest", "--rerun", "--no-daemon"] if (repo / "gradlew").is_file() else []
     junit_globs = ["**/build/test-results/**/*.xml"]
     heavy = True

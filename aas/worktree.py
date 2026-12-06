@@ -55,9 +55,12 @@ def _is_git_tracked(repo: Path, rel_path: str) -> bool:
 def _cow_copy(src: Path, dst: Path) -> bool:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
-        res = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=60, check=False)
-        if res.returncode == 0:
-            return True
+        try:
+            res = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=180, check=False)
+            if res.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
     try:
         if src.is_dir():
             shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
@@ -66,6 +69,19 @@ def _cow_copy(src: Path, dst: Path) -> bool:
         return True
     except OSError:
         return False
+
+
+def _strip_unity_locks(wt_path: Path) -> list[str]:
+    removed: list[str] = []
+    for rel in ("Temp/UnityLockfile", "Library/UnityLockfile", "Library/ArtifactDB-lock", "Library/SourceAssetDB-lock"):
+        p = wt_path / rel
+        if p.exists() or p.is_symlink():
+            try:
+                p.unlink()
+                removed.append(rel)
+            except OSError:
+                pass
+    return removed
 
 
 def create_worktree(
@@ -120,6 +136,8 @@ def create_worktree(
             continue
         if _cow_copy(src, dst):
             copied.append(norm)
+
+    _strip_unity_locks(wt_path)
 
     return {
         "ok": True,
