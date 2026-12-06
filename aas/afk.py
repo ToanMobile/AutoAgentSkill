@@ -6,7 +6,7 @@ from ._util import AAS_HOME, notify_telegram, read_json, resolve_commit, run_cmd
 from .review import _claude_config_dir
 from .worktree import wt_clean, wt_new
 _TTL_SEC, _META_KEYS = 86_400, {"repo", "base", "slug", "max_rounds", "author_cmd"}
-_DIRS = ("inbox", "processing", "done", "needs-approval", "blocked", "vision")
+_DIRS = ("inbox", "processing", "done", "needs-approval", "blocked", "vision", "tg_callbacks")
 _GIT_ID = ["-c", "user.name=aas-afk", "-c", "user.email=aas-afk@local"]
 def _atomic_json(path: Path, data: Any) -> None:
     (tmp := path.with_suffix(f"{path.suffix}.tmp.{os.getpid()}")).write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -34,8 +34,8 @@ def _send_photo(chat_id: str, jpeg: Path, caption: str) -> bool:
         f'--{b}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n{caption[:900]}\r\n'
         f'--{b}\r\nContent-Disposition: form-data; name="photo"; filename="{jpeg.name}"\r\nContent-Type: image/jpeg\r\n\r\n'
     )
-    body = head.encode() + jpeg.read_bytes() + f"\r\n--{b}--\r\n".encode()
-    return _tg_call("sendPhoto", multipart=(body, f"multipart/form-data; boundary={b}"))[0]
+    mp = (head.encode() + jpeg.read_bytes() + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}")
+    return _tg_call("sendPhoto", multipart=mp)[0]
 def _pack_cb(action: str, task_id: str, head_sha: str) -> str:
     return f"{action}:{hashlib.sha256(task_id.encode('utf-8')).hexdigest()[:16]}:{head_sha[:12]}"
 def _send_approval(rec: dict[str, Any]) -> None:
@@ -50,11 +50,14 @@ def _send_approval(rec: dict[str, Any]) -> None:
     txt = f"AAS cần duyệt [{tid}] ({rec.get('reason', '')})\nRepo: {Path(rec['repo']).name}@{sha[:8]}\n{rec.get('summary', '')}"
     _tg_call("sendMessage", {"chat_id": cid, "text": txt[:4000], "reply_markup": {"inline_keyboard": [[b1, b2]]}})
 def _open_pr(wt: Path, slug: str, title: str, body: str) -> tuple[bool, str]:
-    push = run_git(wt, ["push", "-u", "origin", f"aas/{slug}"], timeout=120)
-    if push.returncode != 0:
-        return False, f"git push failed: {push.stderr.strip()[:200]}"
-    pr = run_cmd(["gh", "pr", "create", "--title", title[:120], "--body", body[:3500]], wt, timeout=60)
-    return (True, pr.stdout.strip()) if pr.returncode == 0 else (False, f"gh pr failed: {pr.stderr.strip()[:200]}")
+    try:
+        push = run_git(wt, ["push", "-u", "origin", f"aas/{slug}"], timeout=120)
+        if push.returncode != 0:
+            return False, f"git push failed: {push.stderr.strip()[:200]}"
+        pr = run_cmd(["gh", "pr", "create", "--title", title[:120], "--body", body[:3500]], wt, timeout=60)
+        return (True, pr.stdout.strip()) if pr.returncode == 0 else (False, f"gh pr failed: {pr.stderr.strip()[:200]}")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, f"PR error: {type(exc).__name__}"
 def _finish_pr(qdir: Path, proc: Path, wt: Path, slug: str, tid: str, summary: str) -> tuple[bool, str]:
     pr_ok, info = _open_pr(wt, slug, f"feat(afk): {tid}", summary)
     os.rename(proc, qdir / ("done" if pr_ok else "blocked") / proc.name)
@@ -69,12 +72,11 @@ def _parse_task(path: Path) -> dict[str, Any]:
         else:
             body_start = idx + (0 if ln.strip() else 1)
             break
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", meta.get("slug") or path.stem).strip("._-")[:48] or "task"
-    rounds = int(meta["max_rounds"]) if meta.get("max_rounds", "").isdigit() else 3
+    slug = re.sub(r"\.{2,}", "-", re.sub(r"[^A-Za-z0-9._-]+", "-", meta.get("slug") or path.stem))[:48].strip("._-") or "task"
     return {
-        "id": path.stem, "repo": meta.get("repo", ""), "base": meta.get("base", "main"), "slug": slug,
-        "max_rounds": max(1, rounds), "author_cmd": meta.get("author_cmd", ""),
-        "spec": "\n".join(lines[body_start:]).strip() or path.read_text(encoding="utf-8"),
+        "id": path.stem, "repo": meta.get("repo", ""), "base": meta.get("base") or "main", "slug": slug,
+        "max_rounds": max(1, int(meta["max_rounds"]) if meta.get("max_rounds", "").isdigit() else 3),
+        "author_cmd": meta.get("author_cmd", ""), "spec": "\n".join(lines[body_start:]).strip() or path.read_text(encoding="utf-8"),
     }
 def _patch_fp(wt: Path, base_sha: str) -> str:
     diff = run_git(wt, ["diff", f"{base_sha}..HEAD"]).stdout
@@ -82,9 +84,7 @@ def _patch_fp(wt: Path, base_sha: str) -> str:
     return f"{(out.split() or [''])[0]}:{run_git(wt, ['rev-parse', 'HEAD^{tree}']).stdout.strip()}"
 def _recover_and_expire(qdir: Path) -> None:
     now = time.time()
-    for p in sorted((qdir / "processing").iterdir()):
-        if p.is_file():
-            os.rename(p, qdir / "blocked" / p.name)
+    [os.rename(p, qdir / "blocked" / p.name) for p in sorted((qdir / "processing").iterdir()) if p.is_file()]
     for p in sorted((qdir / "needs-approval").glob("*.json")):
         rec = read_json(p, {})
         if not isinstance(rec, dict) or now - float(rec.get("created_ts", 0)) <= _TTL_SEC:
@@ -95,24 +95,10 @@ def _recover_and_expire(qdir: Path) -> None:
                 if rec.get("repo") and rec.get("slug"):
                     wt_clean(Path(rec["repo"]), str(rec["slug"]), force=True)
             notify_telegram(f"AAS AFK expired (>24h TTL): {rec.get('id', p.stem)}")
-def _read_updates(qdir: Path, shared: bool, offset: int) -> list[dict[str, Any]]:
-    if not shared:
-        ok, data = _tg_call(f"getUpdates?timeout=0&offset={offset}")
-        return (data.get("result") or []) if ok and isinstance(data, dict) else []
-    drain, out = qdir / "tg_callbacks.drain", []
-    with contextlib.suppress(FileNotFoundError):
-        os.replace(qdir / "tg_callbacks.jsonl", drain)
-    if drain.is_file():
-        for ln in drain.read_text(encoding="utf-8", errors="replace").splitlines():
-            with contextlib.suppress(json.JSONDecodeError):
-                out.append(json.loads(ln))
-        drain.unlink(missing_ok=True)
-    return out
 def _edit_status(cid: str, cb: dict[str, Any], status: str) -> None:
     msg = cb.get("message") if isinstance(cb.get("message"), dict) else {}
-    mid = msg.get("message_id")
-    if mid and isinstance(msg.get("text"), str):
-        body = f"{msg['text'].split(chr(10) + chr(10) + '📌 ')[0]}\n\n📌 {status}"[:4000]
+    if (mid := msg.get("message_id")) and isinstance(msg.get("text"), str):
+        body = f"{msg['text'].split(chr(10) + chr(10) + '📌 ')[0][:3700]}\n\n📌 {status}"[:4000]
         _tg_call("editMessageText", {"chat_id": cid, "message_id": mid, "text": body, "reply_markup": {"inline_keyboard": []}})
 def _handle_cb(qdir: Path, cid: str, cb: dict[str, Any], parts: list[str]) -> bool:
     hits = [
@@ -121,6 +107,7 @@ def _handle_cb(qdir: Path, cid: str, cb: dict[str, Any], parts: list[str]) -> bo
         and str(r.get("head_sha", "")).startswith(parts[2])
     ]
     if len(hits) != 1:
+        _edit_status(cid, cb, f"{'✅ Đã duyệt' if parts[0] == 'a' else '❌ Đã từ chối'} · AAS đã nhận (không còn task chờ)")
         return False
     src, rec = hits[0]
     proc = qdir / "processing" / src.name
@@ -144,31 +131,40 @@ def _handle_cb(qdir: Path, cid: str, cb: dict[str, Any], parts: list[str]) -> bo
         notify_telegram(f"AAS AFK blocked (HEAD mismatch): {rec['id']}")
         return False
     return True
+def _iter_updates(qdir: Path, shared: bool, offset: int) -> list[tuple[Path | None, dict[str, Any]]]:
+    if not shared:
+        ok, data = _tg_call(f"getUpdates?timeout=0&offset={offset}")
+        return [(None, u) for u in (data.get("result") or []) if isinstance(u, dict)] if ok and isinstance(data, dict) else []
+    files = sorted((qdir / "tg_callbacks").glob("*.json"))
+    out = [(jf, obj) for jf in files if isinstance(obj := read_json(jf, None), dict)]
+    [jf.unlink(missing_ok=True) for jf in files if jf not in {x[0] for x in out}]
+    return out
 def _poll_telegram(qdir: Path) -> int:
     cid, shared = os.environ.get("AAS_TELEGRAM_CHAT_ID", ""), os.environ.get("AAS_TELEGRAM_SHARED_BOT") == "1"
     if not cid or not os.environ.get("AAS_TELEGRAM_BOT_TOKEN"):
         return 0
     off_path, handled = qdir / "tg_offset.json", 0
     offset = int((read_json(off_path, {}) or {}).get("offset", 0))
-    for upd in _read_updates(qdir, shared, offset):
+    for cb_file, upd in _iter_updates(qdir, shared, offset):
         if not shared:
             offset = max(offset, int(upd.get("update_id", 0)) + 1)
             _atomic_json(off_path, {"offset": offset})
         cb = upd.get("callback_query")
-        if not isinstance(cb, dict) or str(((cb.get("message") or {}).get("chat") or {}).get("id", "")) != str(cid):
-            continue
-        if not shared:
-            _tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
-        parts = str(cb.get("data", "")).split(":")
-        if len(parts) == 3 and parts[0] in ("a", "r") and len(parts[1]) == 16 and len(parts[2]) == 12:
-            handled += int(_handle_cb(qdir, cid, cb, parts))
+        if isinstance(cb, dict) and str(((cb.get("message") or {}).get("chat") or {}).get("id", "")) == str(cid):
+            if not shared:
+                _tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
+            parts = str(cb.get("data", "")).split(":")
+            if len(parts) == 3 and parts[0] in ("a", "r") and len(parts[1]) == 16 and len(parts[2]) == 12:
+                handled += int(_handle_cb(qdir, cid, cb, parts))
+        if cb_file is not None:
+            cb_file.unlink(missing_ok=True)
     return handled
 def _run_author(wt: Path, task: dict[str, Any], feedback: str) -> int:
     prompt = f"Task: {task['id']}\n\nSPEC:\n{task['spec']}\n" + (f"\nFeedback:\n{feedback}\nFix root cause." if feedback else "")
     if task["author_cmd"]:
         return run_cmd(shlex.split(task["author_cmd"]), wt, timeout=600, stdin_text=prompt).returncode
-    env = {"CLAUDE_CONFIG_DIR": str(cdir)} if (cdir := _claude_config_dir(wt)) else {}
-    return run_cmd(["claude", "-p", "--no-session-persistence"], wt, env=env, timeout=600, stdin_text=prompt).returncode
+    env, drop = ({"CLAUDE_CONFIG_DIR": str(cdir)}, ()) if (cdir := _claude_config_dir(wt)) else ({}, ("CLAUDE_CONFIG_DIR",))
+    return run_cmd(["claude", "-p", "--no-session-persistence"], wt, env=env, drop_keys=drop, timeout=600, stdin_text=prompt).returncode
 def _verify_cmd(wt: Path, base_sha: str, spec_file: Path, vdir: Path) -> list[str]:
     boot = "import runpy,sys;sys.path[:0]=[sys.argv[1]];sys.argv=['aas',*sys.argv[2:]];runpy.run_module('aas.verify',run_name='__main__')"
     return [sys.executable, "-I", "-B", "-c", boot, str(Path(__file__).resolve().parent.parent), "verify",
@@ -179,8 +175,7 @@ def _parse_verify_json(stdout: str, stderr: str) -> dict[str, Any]:
             return obj
     return {"summary": (stderr or stdout)[:300]}
 def _process_one_inbox(qdir: Path) -> bool:
-    items = sorted(p for p in (qdir / "inbox").glob("*.md") if p.is_file())
-    if not items:
+    if not (items := sorted(p for p in (qdir / "inbox").glob("*.md") if p.is_file())):
         return False
     proc = qdir / "processing" / items[0].name
     with contextlib.suppress(FileNotFoundError):
@@ -199,8 +194,7 @@ def _process_one_inbox(qdir: Path) -> bool:
             _run_author(wt, task, feedback)
             if run_git(wt, ["status", "--porcelain"]).stdout.strip():
                 run_git(wt, ["add", "-A"])
-                c_res = run_git(wt, [*_GIT_ID, "commit", "-m", f"chore(afk): {task['id']}"])
-                if c_res.returncode != 0:
+                if (c_res := run_git(wt, [*_GIT_ID, "commit", "-m", f"chore(afk): {task['id']}"])).returncode != 0:
                     feedback = f"git commit failed: {c_res.stderr[:200]}"
                     break
             if (fp := _patch_fp(wt, base_sha)) in seen_fp:
@@ -232,14 +226,17 @@ def _process_one_inbox(qdir: Path) -> bool:
 def afk_cli(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="aas afk")
     ap.add_argument("--queue-dir", default=str(AAS_HOME / "afk"))
-    ap.add_argument("--poll-only", action="store_true")
-    ap.add_argument("--once", action="store_true")
+    [ap.add_argument(f, action="store_true") for f in ("--poll-only", "--once")]
     args = ap.parse_args(argv)
     qdir = Path(args.queue_dir).resolve()
-    [ (qdir / sub).mkdir(parents=True, exist_ok=True) for sub in _DIRS ]
+    [(qdir / sub).mkdir(parents=True, exist_ok=True) for sub in _DIRS]
     with (qdir / "afk.lock").open("a+", encoding="utf-8") as fh:
-        with contextlib.suppress(BlockingIOError):
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for i in range(5 if args.poll_only else 1):
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                time.sleep(0.15) if (args.poll_only and i < 4) else None
+                continue
             try:
                 _recover_and_expire(qdir)
                 _poll_telegram(qdir)
@@ -247,4 +244,5 @@ def afk_cli(argv: list[str]) -> int:
                     pass
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            break
     return 0

@@ -107,16 +107,19 @@ def wt_new(repo: Path, slug: str, base: str = "HEAD") -> Path:
 
 
 def wt_clean(repo: Path, slug: str, *, force: bool = False) -> None:
+    if not _SLUG_RE.match(slug):
+        raise ValueError(f"Invalid slug: {slug}")
     main = main_repo_root(repo)
     wt_root = (main.parent / f"{main.name}-wt").resolve()
     wt = (wt_root / slug).resolve()
     cwd = Path.cwd().resolve()
     if wt == main.resolve() or wt.parent != wt_root or cwd.is_relative_to(wt):
         raise ValueError(f"Refusing to remove unsafe worktree target: {wt}")
-    args = ["worktree", "remove", "-f", "-f", str(wt)] if force else ["worktree", "remove", str(wt)]
-    res = run_git(main, args, timeout=180)
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or f"worktree remove failed: {wt}")
+    if wt.exists() or not force:
+        args = ["worktree", "remove", "-f", "-f", str(wt)] if force else ["worktree", "remove", str(wt)]
+        res = run_git(main, args, timeout=180)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"worktree remove failed: {wt}")
     br = run_git(main, ["branch", "-D" if force else "-d", f"aas/{slug}"])
     if br.returncode != 0:
         raise RuntimeError(f"Removed worktree but branch aas/{slug} kept ({br.stderr.strip()}); retry with --force")

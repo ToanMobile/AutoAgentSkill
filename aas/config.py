@@ -1,13 +1,10 @@
 from __future__ import annotations
-
 import argparse, re, tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-
 from ._util import AAS_HOME, run_git
-
-_SHELL_C_RE = re.compile(r"^-[A-Za-z]*c$")
+_SHELL_C_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 
 
 @dataclass
@@ -49,8 +46,10 @@ def _normalize_test_cmd(raw: Any) -> list[list[str]]:
         raise ValueError("test_cmd must be non-empty list[str] or list[list[str]]")
     for cmd in cmds:
         i = 0
-        while i < len(cmd) and (Path(cmd[i]).name == "env" or "=" in cmd[i]):
-            i += 1
+        while i < len(cmd) and (Path(cmd[i]).name == "env" or "=" in cmd[i] or cmd[i] in ("-i", "-u", "-0")):
+            i += 2 if cmd[i] == "-u" else 1
+        if i < len(cmd) and cmd[i].startswith("-S"):
+            raise ValueError(f"env -S forbidden in test_cmd: {cmd}")
         if i < len(cmd) and Path(cmd[i]).name in ("sh", "bash", "zsh") and any(_SHELL_C_RE.match(a) for a in cmd[i + 1:]):
             raise ValueError(f"Shell wrapper forbidden in test_cmd: {cmd}")
     return cmds

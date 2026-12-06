@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse, shutil, struct, subprocess, tempfile
 from pathlib import Path
 from typing import Any
-
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _STEP_DOWN = ((1568, 80), (1280, 65), (960, 50), (720, 40))
 
@@ -28,8 +27,9 @@ def snap_cli(argv: list[str]) -> int:
         print(f"Multiple adb devices online ({', '.join(online)}); pass --serial")
         return 2
     if serial:
-        res = subprocess.run(["adb", "-s", serial, "exec-out", "screencap", "-p"], capture_output=True, timeout=30)
-        if res.returncode != 0 or not res.stdout.startswith(b"\x89PNG"):
+        cmd = ["adb", "-s", serial, "exec-out", "screencap", "-p"]
+        res = subprocess.run(cmd, capture_output=True, timeout=30) if shutil.which("adb") else None
+        if not res or res.returncode != 0 or not res.stdout.startswith(b"\x89PNG"):
             print(f"adb screencap failed on {serial}")
             return 1
         out.write_bytes(res.stdout)
@@ -105,6 +105,6 @@ def verify_evidence(evidence_dir: Path | None, ui_files: list[str], vision_dir: 
     checks = [(img, *check_image(img)) for img in imgs]
     valid, errors = [i for i, ok, _ in checks if ok], [m for _, ok, m in checks if not ok]
     jpegs = normalize_for_vision(valid, vision_dir or Path(tempfile.mkdtemp(prefix="aas-v-"))) if valid and shutil.which("sips") else []
-    if valid and not jpegs:
-        errors.append("failed to normalize screenshot <=400KB")
+    if valid and len(jpegs) < min(len(valid), 4):
+        errors.append("failed to normalize all screenshots <=400KB")
     return {"ok": not errors and (not required or bool(jpegs)), "required": required, "jpegs": [str(p) for p in jpegs], "errors": errors}

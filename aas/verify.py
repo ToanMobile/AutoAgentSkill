@@ -72,16 +72,17 @@ def _run_verify(argv: list[str]) -> int:
     grp.add_argument("--panel", action="store_true")
     grp.add_argument("--single", action="store_true")
     args = ap.parse_args(argv)
+    as_json = args.as_json
     repo, head_sha = Path(args.repo).resolve(), ""
-    if run_git(repo, ["status", "--porcelain"]).stdout.strip():
-        return _err("DIRTY-TREE: commit changes first", head_sha, as_json)
     try:
+        if run_git(repo, ["status", "--porcelain"]).stdout.strip():
+            return _err("DIRTY-TREE: commit changes first", head_sha, as_json)
         base_sha = resolve_commit(repo, args.base)
         head_sha = resolve_commit(repo, "HEAD")
         cfg, cfg_src = load_config(repo, base_sha)
-    except ValueError as exc:
+        spec_p, ev_p = _auto_paths(repo, args.spec, args.evidence)
+    except Exception as exc:
         return _err(str(exc), head_sha, as_json)
-    spec_p, ev_p = _auto_paths(repo, args.spec, args.evidence)
     if not spec_p or not spec_p.is_file():
         return _err("Missing --spec file", head_sha, as_json)
     try:

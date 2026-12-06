@@ -26,7 +26,8 @@ def _claude_config_dir(repo: Path) -> Path | None:
     if not cfg_path.is_file():
         return None
     try:
-        acct = str(json.loads(cfg_path.read_text(encoding="utf-8")).get("account", "")).strip()
+        raw_obj = json.loads(cfg_path.read_text(encoding="utf-8"))
+        acct = str(raw_obj.get("account", "")).strip() if isinstance(raw_obj, dict) else ""
     except (OSError, json.JSONDecodeError):
         return None
     if not acct or not _ACCT_RE.match(acct):
@@ -138,11 +139,12 @@ def _call_claude_cli(repo: Path, prompt: str, timeout: int) -> dict[str, Any]:
     cdir = _claude_config_dir(repo)
     with tempfile.TemporaryDirectory(prefix="aas-rev-") as tmp:
         env = {"TMPDIR": tmp, **({"CLAUDE_CONFIG_DIR": str(cdir)} if cdir else {})}
+        drop = ("ANTHROPIC_API_KEY",) if cdir else ("ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR")
         cmd = [
             "claude", "-p", "--tools", "", "--strict-mcp-config",
             "--no-session-persistence", "--disable-slash-commands", "--output-format", "json",
         ]
-        res = run_cmd(cmd, Path(tmp), env=env, drop_keys=("ANTHROPIC_API_KEY",), timeout=timeout, stdin_text=prompt)
+        res = run_cmd(cmd, Path(tmp), env=env, drop_keys=drop, timeout=timeout, stdin_text=prompt)
     if res.returncode != 0:
         return {"verdict": "REJECT", "vision": "SKIPPED", "findings": [], "error": f"claude rc={res.returncode}"}
     parsed = _extract_json(res.stdout)
@@ -161,7 +163,7 @@ def _run_seat(repo: Path, provider: str, prompt: str, jpegs: list[Path], timeout
         return _call_claude_cli(repo, prompt, timeout)
     except (
         urllib.error.URLError, subprocess.TimeoutExpired, json.JSONDecodeError,
-        TimeoutError, OSError, KeyError, IndexError, TypeError, AttributeError,
+        TimeoutError, OSError, KeyError, IndexError, TypeError, AttributeError, ValueError, UnicodeDecodeError,
     ) as exc:
         return {"verdict": "REJECT", "vision": "SKIPPED", "findings": [], "error": f"{provider}: {type(exc).__name__}"}
 
@@ -184,7 +186,7 @@ def _safe_line(val: Any) -> int:
 
 
 def _merge_seats(seats: list[dict[str, Any]]) -> dict[str, Any]:
-    seen: set[tuple[str, int, str]] = set()
+    seen: set[tuple[str, int, str, str, str]] = set()
     merged, errors = [], []
     vision_rank, vision, any_reject = {"FAIL": 3, "PASS": 2, "SKIPPED": 1}, "SKIPPED", False
     for s in seats:
@@ -200,10 +202,11 @@ def _merge_seats(seats: list[dict[str, Any]]) -> dict[str, Any]:
             if not isinstance(f, dict):
                 continue
             sev = str(f.get("severity") or "P2").upper()
-            if str(f.get("kind", "")).upper() == "HOLLOW_TEST" and sev not in ("P0", "P1"):
+            kind = str(f.get("kind", "")).upper()
+            if kind == "HOLLOW_TEST" and sev not in ("P0", "P1"):
                 sev = "P1"
             ln = _safe_line(f.get("line"))
-            key = (str(f.get("file", "")), ln, sev)
+            key = (str(f.get("file", "")), ln, sev, kind, str(f.get("msg", ""))[:60])
             if key not in seen:
                 seen.add(key)
                 merged.append({**f, "severity": sev, "line": ln})
@@ -249,7 +252,7 @@ def run_review(
         s1 = _run_seat(repo, p1, prompt1, jpegs, cfg.reviewer_timeout_sec)
         seats = [s1]
         fs = s1.get("findings") if isinstance(s1.get("findings"), list) else []
-        p2_cnt = sum(1 for f in fs if isinstance(f, dict) and str(f.get("severity") or "").upper() == "P2")
+        p2_cnt = sum(1 for f in fs if isinstance(f, dict) and str(f.get("severity") or "P2").upper() == "P2")
         if not eff_single and p2_cnt >= 2:
             seats.append(_run_seat(repo, p2, prompt2, [], cfg.reviewer_timeout_sec))
     return _merge_seats(seats)

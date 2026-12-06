@@ -1,22 +1,16 @@
 from __future__ import annotations
-
-import fcntl, glob, hashlib, json, os, re, shlex, signal, subprocess, time, xml.etree.ElementTree as ET
+import fcntl, glob, hashlib, json, os, re, shlex, shutil, signal, subprocess, time, xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-
 from ._util import AAS_HOME, defer_signals, run_cmd, run_git
 from .config import RepoConfig, main_repo_name
-
 _COMPILE_ERR_RE = re.compile(r"(SyntaxError|ImportError|ModuleNotFoundError|Compilation failed|Unresolved reference|error CS\d+)")
-
-
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def _to_int(val: Any) -> int:
     try:
         return int(float(str(val)))
     except (ValueError, TypeError):
         return 0
-
-
 def _with_state(repo: Path, fn: Any) -> Any:
     path = AAS_HOME / "state" / f"{main_repo_name(repo)}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,16 +28,16 @@ def _with_state(repo: Path, fn: Any) -> Any:
         fh.flush()
         os.fsync(fh.fileno())
         return res
-
-
 def _enforce_cooldown(repo: Path, cooldown_sec: int) -> None:
     if cooldown_sec <= 0:
         return
-    wait = _with_state(repo, lambda d: max(0.0, cooldown_sec - (time.time() - float(d.get("last_run_ts", 0.0)))))
-    if wait > 0:
+    def _reserve(d: dict[str, Any]) -> float:
+        now = time.time()
+        target = max(now, float(d.get("last_run_ts", 0.0)) + cooldown_sec)
+        d["last_run_ts"] = target
+        return max(0.0, target - now)
+    if (wait := _with_state(repo, _reserve)) > 0:
         time.sleep(wait)
-
-
 def _record_run(repo: Path, key: str | None = None, baseline: int | None = None) -> int | None:
     def _upd(data: dict[str, Any]) -> int | None:
         if key is None or baseline is not None:
@@ -52,10 +46,7 @@ def _record_run(repo: Path, key: str | None = None, baseline: int | None = None)
         if key and baseline is not None:
             bases[key] = baseline
         return bases.get(key) if key else None
-
     return _with_state(repo, _upd)
-
-
 def _prepare_cmds(cfg: RepoConfig, test_args: str) -> list[list[str]]:
     extra = shlex.split(test_args) if test_args else []
     out: list[list[str]] = []
@@ -73,8 +64,6 @@ def _prepare_cmds(cfg: RepoConfig, test_args: str) -> list[list[str]]:
 
 def _fail_counts(error: str) -> dict[str, Any]:
     return {"ok": False, "tests": 0, "failures": 0, "errors": 0, "skipped": 0, "error": error}
-
-
 def _parse_xml_reports(repo: Path, globs: list[str], run_start: float) -> dict[str, Any]:
     files = {Path(h) for pat in globs for h in glob.glob(str(repo / pat), recursive=True) if Path(h).is_file()}
     if not files:
@@ -109,29 +98,34 @@ def _parse_xml_reports(repo: Path, globs: list[str], run_start: float) -> dict[s
 
 def _sum_rx(rx: str, text: str) -> int:
     return sum(int(m.group(1)) for m in re.finditer(rx, text))
-
-
 def _parse_stdout_counts(text: str, pass_pattern: str) -> dict[str, Any]:
+    clean = _ANSI_RE.sub("", text)
     if pass_pattern:
-        ms = list(re.finditer(pass_pattern, text))
-        if not ms:
-            return _fail_counts("pass_pattern matched 0 times")
-        passed = sum(int(m.group("passed")) for m in ms)
-        total = sum(int(m.group("total")) for m in ms)
+        try:
+            ms = list(re.finditer(pass_pattern, clean))
+            if not ms:
+                return _fail_counts("pass_pattern matched 0 times")
+            passed = sum(int(m.group("passed")) for m in ms)
+            total = sum(int(m.group("total")) for m in ms)
+        except (re.error, IndexError, ValueError) as exc:
+            return _fail_counts(f"bad pass_pattern: {exc}")
         return {
             "ok": total > 0, "tests": total, "failures": max(0, total - passed),
             "errors": 0, "skipped": 0, "error": "" if total else "total=0",
         }
-    ran = list(re.finditer(r"Ran\s+(\d+)\s+tests?\b", text))
+    ran = list(re.finditer(r"Ran\s+(\d+)\s+tests?\b", clean))
     if ran:
         tests = sum(int(m.group(1)) for m in ran)
-        f, e, sk = _sum_rx(r"failures=(\d+)", text), _sum_rx(r"errors=(\d+)", text), _sum_rx(r"skipped=(\d+)", text)
+        f, e, sk = _sum_rx(r"failures=(\d+)", clean), _sum_rx(r"errors=(\d+)", clean), _sum_rx(r"skipped=(\d+)", clean)
         return {"ok": tests > 0, "tests": tests, "failures": f, "errors": e, "skipped": sk, "error": "" if tests else "Ran 0 tests"}
-    nt = _sum_rx(r"(?:ℹ|#)\s*tests\s+(\d+)", text)
+    nt = _sum_rx(r"(?:ℹ|#)\s*tests\s+(\d+)", clean)
     if nt:
-        nf, ns = _sum_rx(r"(?:ℹ|#)\s*fail\s+(\d+)", text), _sum_rx(r"(?:ℹ|#)\s*skipped\s+(\d+)", text)
+        nf = _sum_rx(r"(?:ℹ|#)\s*(?:fail|cancelled)\s+(\d+)", clean)
+        ns = _sum_rx(r"(?:ℹ|#)\s*(?:skipped|todo)\s+(\d+)", clean)
         return {"ok": True, "tests": nt, "failures": nf, "errors": 0, "skipped": ns, "error": ""}
-    summary = "\n".join(ln for ln in text.splitlines() if re.search(r"(\bin\s+[\d.]+s\b|^\s*\d+\s+(passed|failed|skipped))", ln))
+    summary = "\n".join(
+        ln for ln in clean.splitlines() if re.search(r"(\bin\s+[\d.]+s\b|^\s*(?:Tests?:|\d+\s+(?:passed|failed|skipped)))", ln)
+    )
     p, f = _sum_rx(r"(\d+)\s+passed\b", summary), _sum_rx(r"(\d+)\s+failed\b", summary)
     e, sk = _sum_rx(r"(\d+)\s+errors?\b", summary), _sum_rx(r"(\d+)\s+skipped\b", summary)
     tot = p + f + e + sk
@@ -178,7 +172,11 @@ def _run_with_base_checkout(repo: Path, base_sha: str, paths_a: list[str], paths
     cleanup = [p for p in paths_md if not (repo / p).exists()]
     try:
         for p in paths_a:
-            (repo / p).unlink(missing_ok=True)
+            tp = repo / p
+            if tp.is_dir() and not tp.is_symlink():
+                shutil.rmtree(tp, ignore_errors=True)
+            else:
+                tp.unlink(missing_ok=True)
         if paths_md:
             run_git(repo, ["checkout", base_sha, "--", *paths_md], check=True)
         return fn()

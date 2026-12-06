@@ -96,10 +96,11 @@ def _parse_raw_diff(raw: bytes) -> list[dict[str, str]]:
     return entries
 
 
-def _added_lines_by_file(diff_text: str) -> dict[str, list[tuple[int, str]]]:
+def _added_lines_by_file(diff_bytes: bytes) -> dict[str, list[tuple[int, str]]]:
     by_file: dict[str, list[tuple[int, str]]] = {}
     cur, lineno, in_hunk = "", 0, False
-    for line in diff_text.splitlines():
+    for raw_ln in diff_bytes.split(b"\n"):
+        line = raw_ln.decode("utf-8", errors="replace").rstrip("\r")
         if line.startswith("diff --git "):
             cur, in_hunk = "", False
         elif not in_hunk and line.startswith("+++ "):
@@ -116,8 +117,6 @@ def _added_lines_by_file(diff_text: str) -> dict[str, list[tuple[int, str]]]:
                 lineno += 1
             elif line.startswith(" "):
                 lineno += 1
-            elif not line.startswith("-") and not line.startswith("\\"):
-                in_hunk = False
     return by_file
 
 
@@ -193,6 +192,8 @@ def _check_unity_meta(repo: Path, head_sha: str, cfg: RepoConfig, entries: list[
         return
     ls = run_git(repo, ["ls-tree", "-r", "--name-only", "-z", head_sha], text=False)
     head_files = {p.decode("utf-8", errors="replace") for p in ls.stdout.split(b"\x00") if p}
+    if cfg.stack == "" and not any(f.endswith(".meta") for f in head_files):
+        return
     head_dirs: set[str] = set()
     for f in head_files:
         cur = Path(f).parent
@@ -219,8 +220,10 @@ def _check_unity_meta(repo: Path, head_sha: str, cfg: RepoConfig, entries: list[
 
 def _run_custom_rules(cfg: RepoConfig, added: dict[str, list[tuple[int, str]]], findings: list[dict[str, Any]]) -> None:
     for rule in cfg.custom_rules:
-        rid, sev = str(rule.get("id", "CUSTOM")), str(rule.get("severity", "P1"))
-        pat, msg, paths = str(rule.get("pattern", "")), str(rule.get("message", rid)), rule.get("paths") or []
+        rid, sev = str(rule.get("id", "CUSTOM")), str(rule.get("severity", "P1")).upper()
+        pat, msg = str(rule.get("pattern", "")), str(rule.get("message", rid))
+        raw_p = rule.get("paths") or []
+        paths = [raw_p] if isinstance(raw_p, str) else list(raw_p)
         if not pat:
             findings.append({"id": "CONFIG-ERROR", "severity": "P0", "file": "verify.toml", "msg": f"{rid}: empty pattern"})
             continue
@@ -239,7 +242,7 @@ def _run_custom_rules(cfg: RepoConfig, added: dict[str, list[tuple[int, str]]], 
 
 def run_guard(repo: Path, base_sha: str, head_sha: str, cfg: RepoConfig) -> dict[str, Any]:
     raw = run_git(repo, ["diff", "--raw", "--full-index", "--no-renames", "-z", f"{base_sha}..{head_sha}"], text=False)
-    diff = run_git(repo, ["diff", "-U0", "--no-renames", f"{base_sha}..{head_sha}"])
+    diff = run_git(repo, ["diff", "-U0", "--no-renames", f"{base_sha}..{head_sha}"], text=False)
     if raw.returncode != 0 or diff.returncode != 0:
         return {
             "ok": False, "findings": [{"id": "GIT-DIFF", "severity": "P0", "file": "", "msg": "git diff failed"}],

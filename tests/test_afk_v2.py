@@ -145,20 +145,27 @@ class TestAfkV2(unittest.TestCase):
             parsed = amod._parse_task(tfile)
             self.assertIn("AC-1: keep me", parsed["spec"])
 
-            # Shared-bot mode drains tg_callbacks.jsonl without calling getUpdates (zero 409)
+            # Shared-bot mode drains tg_callbacks/*.json without calling getUpdates (zero 409)
             wt2 = amod.wt_new(repo, "shared-1", base)
             sha2 = amod.resolve_commit(wt2, "HEAD")
             (qdir / "needs-approval" / "shared-1.json").write_text(json.dumps({
                 "id": "shared-1", "repo": str(repo), "slug": "shared-1", "wt": str(wt2),
                 "base_sha": base, "head_sha": sha2, "summary": "ok", "created_ts": time.time(),
             }), encoding="utf-8")
-            (qdir / "tg_callbacks.jsonl").write_text(json.dumps({
-                "callback_query": {"id": "s1", "message": {"chat": {"id": 123}}, "data": amod._pack_cb("r", "shared-1", sha2)}
-            }) + "\n", encoding="utf-8")
+            (qdir / "tg_callbacks" / "100.json").write_text(json.dumps({
+                "callback_query": {"id": "s1", "message": {"chat": {"id": 123}, "message_id": 77, "text": "Task"}, "data": amod._pack_cb("r", "shared-1", sha2)}
+            }), encoding="utf-8")
+            tg_methods: list[str] = []
+            def fake_shared_tg(method: str, *_a: object, **_kw: object) -> tuple[bool, dict]:
+                assert not method.startswith("getUpdates"), "must not poll getUpdates"
+                tg_methods.append(method)
+                return True, {"ok": True}
             with mock.patch.dict(os.environ, {"AAS_TELEGRAM_BOT_TOKEN": "t", "AAS_TELEGRAM_CHAT_ID": "123", "AAS_TELEGRAM_SHARED_BOT": "1"}), \
-                 mock.patch.object(amod, "_tg_call", side_effect=AssertionError("must not poll getUpdates")), \
+                 mock.patch.object(amod, "_tg_call", side_effect=fake_shared_tg), \
                  mock.patch.object(amod, "notify_telegram"):
                 self.assertEqual(amod._poll_telegram(qdir), 1)
+            self.assertIn("editMessageText", tg_methods)
+            self.assertFalse((qdir / "tg_callbacks" / "100.json").exists())
             self.assertTrue((qdir / "blocked" / "shared-1.json").exists())
 
 

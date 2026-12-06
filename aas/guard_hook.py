@@ -1,13 +1,9 @@
 from __future__ import annotations
-
 import json, os, re, shlex, sys
 from pathlib import Path
 from typing import Any
-
 _PROTECTED_BRANCH_RE = re.compile(r"^(main|master|release/.*)$")
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-
-
 def _find_git_branch(start: Path) -> str | None:
     cur = start
     while not cur.exists() and cur != cur.parent:
@@ -32,34 +28,39 @@ def _find_git_branch(start: Path) -> str | None:
         return None
     head = head_file.read_text(encoding="utf-8", errors="replace").strip()
     return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else None
-
-
 def _dangerous_git_cmd(cmd: str) -> bool:
     for seg in re.split(r"&&|\|\||\n|[|;&]", cmd.replace("\\\n", " ")):
         try:
             toks = shlex.split(seg)
         except ValueError:
             toks = seg.split()
-        if not toks or Path(toks[0]).name != "git":
+        i = 0
+        while i < len(toks) and (Path(toks[i]).name == "env" or "=" in toks[i] or toks[i].startswith("-")):
+            i += 1
+        if i >= len(toks) or Path(toks[i]).name != "git":
             continue
-        sub = next((t for t in toks[1:] if not t.startswith("-")), "")
-        flags = set(toks[1:])
-        if "--no-verify" in flags or (sub in ("commit", "merge", "cherry-pick") and "-n" in flags):
+        rest, j = toks[i + 1:], 0
+        while j < len(rest) and rest[j].startswith("-"):
+            j += 2 if rest[j] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        if j >= len(rest):
+            continue
+        sub, args = rest[j], rest[j + 1:]
+        shorts = {ch for a in args if a.startswith("-") and not a.startswith("--") for ch in a[1:]}
+        if "--no-verify" in args or (sub in ("commit", "merge", "cherry-pick") and "n" in shorts):
             return True
-        if sub in ("push", "branch", "checkout", "switch", "clean", "reset") and (
-            "--force" in flags or "-f" in flags or "--force-with-lease" in flags
+        if sub == "reset" and "--hard" in args:
+            return True
+        if sub in ("push", "branch", "checkout", "switch", "clean") and (
+            "--force" in args or "f" in shorts or any(a.startswith("--force-with-lease") for a in args)
         ):
             return True
         if sub == "push":
-            for arg in toks[1:]:
-                if arg.startswith("-"):
-                    continue
-                target = arg.split(":")[-1].lstrip("+")
-                if _PROTECTED_BRANCH_RE.match(target):
-                    return True
+            for arg in args:
+                if not arg.startswith("-"):
+                    target = arg.split(":")[-1].lstrip("+").removeprefix("refs/heads/")
+                    if _PROTECTED_BRANCH_RE.match(target):
+                        return True
     return False
-
-
 def evaluate_event(event: dict[str, Any]) -> tuple[bool, str]:
     tool, inp = str(event.get("tool_name", "")), event.get("tool_input") or {}
     cwd = Path(str(event.get("cwd") or os.getcwd())).resolve()
@@ -76,8 +77,6 @@ def evaluate_event(event: dict[str, Any]) -> tuple[bool, str]:
     if tool == "Bash" and _dangerous_git_cmd(str(inp.get("command") or "")):
         return False, "Blocked dangerous git command (--force/-f/--no-verify/push protected branch)."
     return True, ""
-
-
 def hook_cli(_argv: list[str] | None = None) -> int:
     raw = sys.stdin.read()
     if not raw.strip():

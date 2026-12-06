@@ -67,8 +67,8 @@ fi
 mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/repos" "$INSTALL_DIR/state" "$(dirname "$BIN_PATH")"
 [[ -d "$INSTALL_DIR/aas" ]] && chmod -R u+w "$INSTALL_DIR/aas"
 rm -rf "$INSTALL_DIR/aas" "$INSTALL_DIR/skills"
-cp -R "$SRC_DIR/aas" "$SRC_DIR/skills" "$INSTALL_DIR/"
-chmod -R a-w "$INSTALL_DIR/aas"
+cp -R "$SRC_DIR/aas" "$SRC_DIR/skills" "$SRC_DIR/VERSION" "$INSTALL_DIR/"
+rm -rf "$INSTALL_DIR/aas/__pycache__" && chmod -R a-w "$INSTALL_DIR/aas"
 cat > "$BIN_PATH" <<'SH'
 #!/usr/bin/env bash
 exec python3 -I -B -c 'import os,runpy,sys;sys.path.insert(0,os.path.realpath(sys.argv[1]));sys.argv=["aas",*sys.argv[2:]];runpy.run_module("aas.verify",run_name="__main__")' "${AAS_HOME:-$HOME/.aas}" "$@"
