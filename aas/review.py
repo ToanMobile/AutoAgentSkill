@@ -11,9 +11,13 @@ from .guard import match_path_pattern
 _ACCOUNT_ALIASES = {"finos_toan": "finos", "finos_linh": "finos_team", "finos_toan_max": "max", "finos_lua": "finos_lua"}
 _ACCT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DIFF_BUDGET = 120_000
+_SYM_RE = re.compile(r"^[+-]\s*(?:async\s+)?(?:def|function|fun)\s+([A-Za-z_][A-Za-z0-9_]{2,})\b", re.M)
 _ROLE_PROMPTS = (
-    "Role 1 (AC / Logic / Hollow-Test): Verify every AC against the diff. Flag hollow tests (HOLLOW_TEST) as P1.",
-    "Role 2 (Security / Edge-case / Regression): Audit security, crash/race risks, and regressions outside the happy path.",
+    "Role 1 (AC / Contract / Logic / Tests): Verify every AC, cross-file caller/callee & schema contracts, and boundary/null/malformed "
+    "inputs. Flag missing/hollow negative tests on behavioral prod edits as HOLLOW_TEST P1 (exempt docs/refactor-only). Cite concrete "
+    "file:line + failing scenario for P0/P1 (counterparty may be outside diff); keep valid P2s; forbid style-only nits.",
+    "Role 2 (Security / Failure-Mode / State): Audit error/rollback/cleanup paths (partial writes, temp/lock cleanup), race/retry/timeout "
+    "risks, and security/injection/path boundaries. Cite file:line + failing scenario for P0/P1; keep valid P2s; forbid style-only nits.",
 )
 _SCHEMA_HINT = (
     'Return ONLY raw JSON: {"verdict":"PASS|REJECT","vision":"PASS|FAIL|SKIPPED",'
@@ -46,8 +50,8 @@ def _count_diff_lines(repo: Path, base_sha: str, head_sha: str, scoped: set[str]
     return total
 
 
-def build_diff_packet(repo: Path, base_sha: str, head_sha: str, scoped: set[str]) -> tuple[str, bool]:
-    raw = run_git(repo, ["diff", "-U3", "--no-renames", f"{base_sha}..{head_sha}"]).stdout
+def build_diff_packet(repo: Path, base_sha: str, head_sha: str, scoped: set[str], ctx: int = 3) -> tuple[str, bool]:
+    raw = run_git(repo, ["diff", f"-U{ctx}", "--no-renames", f"{base_sha}..{head_sha}"]).stdout
     chunks = re.split(r"(?=^diff --git )", raw, flags=re.M)
     pri: list[tuple[int, str, str]] = []
     for ch in chunks:
@@ -67,6 +71,32 @@ def build_diff_packet(repo: Path, base_sha: str, head_sha: str, scoped: set[str]
                 truncated = True
             break
     return "".join(out), truncated
+
+
+def _extra_context(repo: Path, head_sha: str, diff_text: str, prod_files: list[str], budget: int) -> str:
+    parts, prod_set = [], set(prod_files)
+    syms = sorted({m for m in _SYM_RE.findall(diff_text) if not m.startswith(("__", "test_")) and m != "main"})[:12]
+    if syms:
+        g = run_git(repo, ["grep", "-n", "-w", "-I", "-E", "-e", "|".join(syms), head_sha])
+        hits = sorted((ln.removeprefix(f"{head_sha}:") for ln in g.stdout.splitlines() if ln),
+                      key=lambda x: (x.split(":", 1)[0] in prod_set, x))[:35]
+        if hits and len(blk := "CALLERS (1-hop):\n" + "\n".join(hits)[:4000]) <= budget:
+            parts.append(blk)
+            budget -= len(blk)
+    files, omitted = [], 0
+    for fp in sorted(prod_files):
+        res = run_git(repo, ["show", f"{head_sha}:{fp}"])
+        if res.returncode == 0 and "\x00" not in res.stdout:
+            if len(blk := f"--- {fp} ---\n{res.stdout}") <= budget:
+                files.append(blk)
+                budget -= len(blk)
+            else:
+                omitted += 1
+    if files:
+        parts.append("FULL_FILES:\n" + "\n".join(files))
+    if omitted:
+        parts.append(f"FULL_FILES_OMITTED: {omitted} (budget)")
+    return "\n\n".join(parts)
 
 
 def _extract_json(raw: str, *, depth: int = 0) -> dict[str, Any] | None:
@@ -224,10 +254,14 @@ def run_review(
     *, panel: bool = False, single: bool = False, afk: bool = False, print_only: bool = False,
 ) -> dict[str, Any]:
     scoped = set(guard_res["prod_files"]) | set(guard_res["test_files"])
-    diff_text, truncated = build_diff_packet(repo, base_sha, head_sha, scoped)
+    diff_text, truncated = build_diff_packet(repo, base_sha, head_sha, scoped, ctx=8)
+    ctx_label = "-U8" if not truncated else "-U3 (fallback)"
+    if truncated:
+        diff_text, truncated = build_diff_packet(repo, base_sha, head_sha, scoped, ctx=3)
     if truncated:
         return {"ok": False, "verdict": "REJECT", "vision": "SKIPPED", "findings": [], "errors": ["prod/test diff >120KB"]}
-    base_prompt = f"SPEC:\n{spec_text}\n\nDIFF:\n{diff_text}\n\n{_SCHEMA_HINT}\n"
+    extra = _extra_context(repo, head_sha, diff_text, guard_res["prod_files"], max(0, _DIFF_BUDGET - len(diff_text)))
+    base_prompt = f"SPEC:\n{spec_text}\n\nDIFF_CONTEXT: {ctx_label}\nDIFF:\n{diff_text}\n\n{extra}\n\n{_SCHEMA_HINT}\n"
     if print_only:
         return {"ok": True, "verdict": "PRINT", "vision": "SKIPPED", "packet": base_prompt, "findings": [], "errors": []}
     lines = _count_diff_lines(repo, base_sha, head_sha, scoped)

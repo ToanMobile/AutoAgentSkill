@@ -149,6 +149,47 @@ class TestReviewAndVerifyV2(unittest.TestCase):
             self.assertEqual(merged["findings"][0]["severity"], "P1")
             self.assertEqual(merged["findings"][0]["line"], 10)
 
+    def test_review_packet_adaptive_context_callers_and_full_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = _init_repo(tmp)
+            filler = "\n".join(f"# pad line {i}" for i in range(18)) + "\n"
+            (repo / "src/a.py").write_text(f"{filler}def compute_total(x):\n    return x + 1\n{filler}", encoding="utf-8")
+            (repo / "src/caller.py").write_text("from src.a import compute_total\nval = compute_total(5)\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "setup")
+            base = _git(repo, "rev-parse", "HEAD")
+
+            (repo / "src/a.py").write_text(f"{filler}def compute_total(x, y=0):\n    return x + y\n{filler}", encoding="utf-8")
+            (repo / "src/bin.dat").write_bytes(b"\x00\x01\x02binary")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "change-sig")
+            head = _git(repo, "rev-parse", "HEAD")
+            guard_res = {
+                "prod_files": ["src/a.py", "src/bin.dat", "src/deleted.py"],
+                "test_files": [],
+                "all_files": ["src/a.py", "src/bin.dat", "src/deleted.py"],
+            }
+            pkt = rmod.run_review(repo, base, head, "AC-1", RepoConfig(), guard_res, [], print_only=True)["packet"]
+            self.assertIn("DIFF_CONTEXT: -U8", pkt)
+            self.assertIn("CALLERS (1-hop):", pkt)
+            self.assertIn("src/caller.py:2:val = compute_total(5)", pkt)
+            self.assertIn("FULL_FILES:\n--- src/a.py ---", pkt)
+            self.assertNotIn("--- src/bin.dat ---", pkt)
+            self.assertNotIn("--- src/deleted.py ---", pkt)
+
+            # Negative/boundary: budget tight enough that -U8 overflows -> transparent -U3 fallback + omitted label
+            u3_a = _git(repo, "diff", "-U3", "--no-renames", f"{base}..{head}", "--", "src/a.py")
+            u8_a = _git(repo, "diff", "-U8", "--no-renames", f"{base}..{head}", "--", "src/a.py")
+            self.assertGreater(len(u8_a), len(u3_a))
+            with mock.patch.object(rmod, "_DIFF_BUDGET", len(u3_a) + 10):
+                pkt2 = rmod.run_review(
+                    repo, base, head, "AC-1", RepoConfig(),
+                    {"prod_files": ["src/a.py"], "test_files": [], "all_files": ["src/a.py"]},
+                    [], print_only=True,
+                )["packet"]
+            self.assertIn("DIFF_CONTEXT: -U3 (fallback)", pkt2)
+            self.assertIn("FULL_FILES_OMITTED: 1 (budget)", pkt2)
+
 
 if __name__ == "__main__":
     unittest.main()

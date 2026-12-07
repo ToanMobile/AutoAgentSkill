@@ -1,14 +1,13 @@
-# Overnight AFK & Telegram Remote Approval Setup (`AAS v2.1.0`)
+# Overnight AFK & Telegram Remote Approval Setup (`AAS v2.1.2`)
 
 ## 1. OS User Isolation (Recommended for Overnight Runs)
 Create a dedicated non-admin macOS user `aas-afk` (System Settings → Users & Groups) so overnight tasks only have read/write access to repos explicitly cloned under `/Users/aas-afk/work/`. Never run unattended AFK against your personal `~/.ssh` or Keychain.
 
-## 2. Dedicated Telegram Approval Bot (Avoids `409 Conflict`)
-1. Talk to `@BotFather` → `/newbot` → create a **dedicated bot** for AAS (do **not** reuse `cc-switcher`'s bot token, or `getUpdates` will return `409 Conflict`).
-2. Get your numeric chat ID from `@userinfobot`.
-3. Export both variables only in the `launchd` plist (or `~/.aas/afk.env`, `chmod 600`):
+## 2. Telegram Approval Bot (Dedicated or Shared with `cc-switcher`)
+1. **Dedicated bot (default):** Create a bot via `@BotFather`, get your numeric chat ID, and store in `~/.aas/afk.env` (`chmod 600`):
    - `AAS_TELEGRAM_BOT_TOKEN`
    - `AAS_TELEGRAM_CHAT_ID`
+2. **Shared bot (with `cc-switcher`):** Keep `cc-switcher` as the sole `getUpdates` poller (avoids `409 Conflict`) and add `AAS_TELEGRAM_SHARED_BOT=1` to `~/.aas/afk.env`. `cc-switcher` writes atomic per-update callbacks to `~/.aas/afk/tg_callbacks/<update_id>.json`, updates Telegram UI immediately, and spawns `aas afk --poll-only`.
 
 ## 3. Drop Tasks into the Event Inbox
 Create `~/.aas/afk/inbox/<task-id>.md`:

@@ -1,4 +1,4 @@
-# AutoAgentSkill (`aas` v2.1.0)
+# AutoAgentSkill (`aas` v2.1.2)
 
 Lean, fail-closed verification & AFK harness for AI coding agents across macOS/Linux (Android, Unity 6, FinOS/Web, Python). Python 3.11+ stdlib only — zero external dependencies, strict anti-bloat LoC & AST locks (`≤ 2,000 LoC`, `≤ 1,450 AST` statements).
 
